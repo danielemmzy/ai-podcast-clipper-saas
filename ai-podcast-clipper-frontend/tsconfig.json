@@ -20,6 +20,9 @@
     "noEmit": true,
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    /* Node 24 runs tests/*.test.ts directly, and native ESM requires the
+       explicit .ts extension when a test imports a source module. */
+    "allowImportingTsExtensions": true,
     "jsx": "preserve",
     "plugins": [{ "name": "next" }],
     "incremental": true,

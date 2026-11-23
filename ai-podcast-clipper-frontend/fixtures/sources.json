@@ -1,0 +1,82 @@
+{
+  "note": "Evaluation slot sheet. URLs are intentionally empty: no source is selected, downloaded or processed until the operator approves a specific URL. See IMPLEMENTATION_PLAN.md section 14.",
+  "approvedByOperator": false,
+  "slots": [
+    {
+      "id": 1,
+      "category": "podcast",
+      "targetDurationSec": [5400, 7200],
+      "platform": "youtube",
+      "url": null,
+      "approved": false
+    },
+    {
+      "id": 2,
+      "category": "interview",
+      "targetDurationSec": [2700, 3600],
+      "platform": "youtube",
+      "url": null,
+      "approved": false
+    },
+    {
+      "id": 3,
+      "category": "movie-compilation",
+      "targetDurationSec": [3000, 4200],
+      "platform": "youtube",
+      "url": null,
+      "approved": false
+    },
+    {
+      "id": 4,
+      "category": "gaming-twitch",
+      "targetDurationSec": [5400, 7200],
+      "platform": "twitch",
+      "expectChat": true,
+      "url": null,
+      "approved": false
+    },
+    {
+      "id": 5,
+      "category": "gaming-youtube",
+      "targetDurationSec": [4500, 5400],
+      "platform": "youtube",
+      "expectChat": false,
+      "url": null,
+      "approved": false
+    },
+    {
+      "id": 6,
+      "category": "educational",
+      "targetDurationSec": [3600, 4500],
+      "platform": "youtube",
+      "url": null,
+      "approved": false
+    },
+    {
+      "id": 7,
+      "category": "documentary",
+      "targetDurationSec": [3600, 5400],
+      "platform": "youtube",
+      "url": null,
+      "approved": false
+    },
+    {
+      "id": 8,
+      "category": "short-control",
+      "targetDurationSec": [60, 300],
+      "platform": "youtube",
+      "url": null,
+      "approved": false
+    },
+    {
+      "id": 9,
+      "category": "long-stream",
+      "targetDurationSec": [24000, 26000],
+      "platform": "twitch",
+      "expectChat": true,
+      "url": null,
+      "approved": false,
+      "runsOnlyAfter": [1, 2, 3, 4, 5, 6, 7, 8]
+    }
+  ]
+}

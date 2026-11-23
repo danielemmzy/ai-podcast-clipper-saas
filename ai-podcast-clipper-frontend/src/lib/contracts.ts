@@ -1,0 +1,312 @@
+/**
+ * Wire contracts between the Next.js orchestrator and the Python worker.
+ *
+ * Both sides validate against these shapes. They are the only place a payload
+ * layout is defined, so a worker change cannot silently drift from the caller.
+ *
+ * Pure schemas — importing this module must not pull in env validation, S3, or
+ * Prisma, because it is also used by tests and by the worker's contract tests.
+ */
+
+import { z } from "zod";
+
+export const SOURCE_KINDS = ["UPLOAD", "YOUTUBE", "TWITCH"] as const;
+export const SourceKindSchema = z.enum(SOURCE_KINDS);
+export type SourceKind = z.infer<typeof SourceKindSchema>;
+
+export const ASR_ENGINES = ["local", "modal"] as const;
+export const AsrEngineSchema = z.enum(ASR_ENGINES);
+export type AsrEngine = z.infer<typeof AsrEngineSchema>;
+
+export const RUN_STATES = [
+  "queued",
+  "running",
+  "done",
+  "failed",
+  "cancelled",
+] as const;
+export const RunStateSchema = z.enum(RUN_STATES);
+export type RunState = z.infer<typeof RunStateSchema>;
+
+export const TERMINAL_RUN_STATES: readonly RunState[] = [
+  "done",
+  "failed",
+  "cancelled",
+];
+
+export function isTerminalRun(state: RunState): boolean {
+  return TERMINAL_RUN_STATES.includes(state);
+}
+
+/* ------------------------------------------------------------------ sources */
+
+export const ProbeRequestSchema = z.object({
+  kind: SourceKindSchema,
+  url: z.string().url().optional(),
+});
+export type ProbeRequest = z.infer<typeof ProbeRequestSchema>;
+
+export const SourceMetaSchema = z.object({
+  kind: SourceKindSchema,
+  providerId: z.string().min(1).optional(),
+  title: z.string().min(1),
+  durationSec: z.number().finite().positive(),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+  fps: z.number().positive().optional(),
+  sizeBytes: z.number().int().nonnegative().optional(),
+  thumbnailUrl: z.string().url().optional(),
+  language: z.string().min(2).max(16).optional(),
+  isLive: z.boolean().default(false),
+  isPrivate: z.boolean().default(false),
+  requiresAuth: z.boolean().default(false),
+  hasDrm: z.boolean().default(false),
+});
+export type SourceMeta = z.infer<typeof SourceMetaSchema>;
+
+export class UnprocessableSourceError extends Error {
+  readonly reason: string;
+  readonly detail: string;
+
+  constructor(reason: string, detail: string) {
+    super(`Source cannot be processed (${reason}): ${detail}`);
+    this.name = "UnprocessableSourceError";
+    this.reason = reason;
+    this.detail = detail;
+  }
+}
+
+/**
+ * Refuse before a single byte is downloaded. There is deliberately no override
+ * flag: DRM, private and subscriber-only content are out of scope by design.
+ */
+export function assertProcessableSource(meta: SourceMeta): void {
+  if (meta.isLive) {
+    throw new UnprocessableSourceError(
+      "live",
+      "this is an active livestream; wait until a VOD exists",
+    );
+  }
+  if (meta.hasDrm) {
+    throw new UnprocessableSourceError(
+      "drm",
+      "DRM-protected content is never processed",
+    );
+  }
+  if (meta.isPrivate) {
+    throw new UnprocessableSourceError(
+      "private",
+      "the source is not publicly accessible",
+    );
+  }
+  if (meta.requiresAuth) {
+    throw new UnprocessableSourceError(
+      "requires-auth",
+      "subscriber-only or login-gated content is out of scope",
+    );
+  }
+}
+
+/* ------------------------------------------------------------------- chunks */
+
+export const ScanChunkRequestSchema = z
+  .object({
+    sourceId: z.string().min(1),
+    chunkId: z.string().min(1),
+    startSec: z.number().finite().nonnegative(),
+    endSec: z.number().finite().positive(),
+    asr: AsrEngineSchema,
+    /** Present only when `asr` is "modal" and an approval was recorded. */
+    approvalId: z.string().min(1).optional(),
+  })
+  .refine((value) => value.endSec > value.startSec, {
+    message: "endSec must be greater than startSec",
+    path: ["endSec"],
+  });
+export type ScanChunkRequest = z.infer<typeof ScanChunkRequestSchema>;
+
+export const RunHandleSchema = z.object({
+  runId: z.string().min(1),
+  state: RunStateSchema,
+  /** 0..1, best effort. */
+  progress: z.number().min(0).max(1).default(0),
+  stage: z.string().min(1).optional(),
+  error: z.string().min(1).optional(),
+});
+export type RunHandle = z.infer<typeof RunHandleSchema>;
+
+export const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_-]{1,64}:\d+$/;
+
+export const IdempotencyKeySchema = z
+  .string()
+  .regex(IDEMPOTENCY_KEY_PATTERN, "expected '<chunkId>:<attempt>'");
+export type IdempotencyKey = z.infer<typeof IdempotencyKeySchema>;
+
+/* ------------------------------------------------------------------ segment */
+
+export const SegmentProofSchema = z
+  .object({
+    requestedStartSec: z.number().finite().nonnegative(),
+    requestedEndSec: z.number().finite().positive(),
+    actualStartSec: z.number().finite().nonnegative(),
+    actualEndSec: z.number().finite().positive(),
+    durationSec: z.number().finite().positive(),
+    vcodec: z.string().min(1),
+    acodec: z.string().min(1),
+  })
+  .refine((value) => value.actualEndSec > value.actualStartSec, {
+    message: "actualEndSec must be greater than actualStartSec",
+    path: ["actualEndSec"],
+  });
+export type SegmentProof = z.infer<typeof SegmentProofSchema>;
+
+export class SegmentVerificationError extends Error {
+  readonly detail: string;
+
+  constructor(detail: string) {
+    super(`Downloaded segment failed verification: ${detail}`);
+    this.name = "SegmentVerificationError";
+    this.detail = detail;
+  }
+}
+
+/**
+ * A segment is only trusted when its measured duration matches what was asked
+ * for, within tolerance. This is the check that prevents a 30 s range request
+ * silently becoming a 2 s fragment and poisoning the transcript.
+ */
+export function assertSegmentProof(
+  proof: SegmentProof,
+  toleranceSec = 2,
+): void {
+  const requested = proof.requestedEndSec - proof.requestedStartSec;
+  const delta = Math.abs(proof.durationSec - requested);
+
+  if (delta > toleranceSec) {
+    throw new SegmentVerificationError(
+      `requested ${requested.toFixed(1)} s but got ${proof.durationSec.toFixed(1)} s (${delta.toFixed(1)} s off)`,
+    );
+  }
+  if (proof.actualStartSec < 0) {
+    throw new SegmentVerificationError("negative start timestamp");
+  }
+}
+
+/* --------------------------------------------------------------- candidates */
+
+export const SIGNAL_KEYS = [
+  "transcript",
+  "audio",
+  "visual",
+  "chat",
+  "modelConfidence",
+] as const;
+
+export const SignalsSchema = z.object({
+  transcript: z.number().min(0).max(1),
+  audio: z.number().min(0).max(1),
+  visual: z.number().min(0).max(1),
+  chat: z.number().min(0).max(1),
+  modelConfidence: z.number().min(0).max(1),
+});
+export type Signals = z.infer<typeof SignalsSchema>;
+
+export const CandidateDraftSchema = z
+  .object({
+    startSec: z.number().finite().nonnegative(),
+    endSec: z.number().finite().positive(),
+    hook: z.string().min(1).max(300),
+    title: z.string().min(1).max(200),
+    description: z.string().min(1).max(2_000),
+    category: z.string().min(1).max(64),
+    signals: SignalsSchema,
+    confidence: z.number().min(0).max(1),
+    evidence: z.object({
+      transcript: z.string().max(4_000).optional(),
+      audioNotes: z.string().max(1_000).optional(),
+      visualNotes: z.string().max(1_000).optional(),
+      chatNotes: z.string().max(1_000).optional(),
+      uncertainty: z.string().max(1_000).optional(),
+    }),
+  })
+  .refine((value) => value.endSec > value.startSec, {
+    message: "endSec must be greater than startSec",
+    path: ["endSec"],
+  });
+export type CandidateDraft = z.infer<typeof CandidateDraftSchema>;
+
+export const DiscoveryResponseSchema = z.object({
+  candidates: z.array(CandidateDraftSchema).max(20),
+  notes: z.string().max(2_000).optional(),
+});
+export type DiscoveryResponse = z.infer<typeof DiscoveryResponseSchema>;
+
+/* ------------------------------------------------------------------ render */
+
+export const CaptionChunkSchema = z
+  .object({
+    text: z.string().min(1),
+    startSec: z.number().finite().nonnegative(),
+    endSec: z.number().finite().positive(),
+  })
+  .refine((value) => value.endSec > value.startSec, {
+    message: "endSec must be greater than startSec",
+    path: ["endSec"],
+  });
+export type CaptionChunkPayload = z.infer<typeof CaptionChunkSchema>;
+
+export const RenderRequestSchema = z
+  .object({
+    sourceId: z.string().min(1),
+    candidateId: z.string().min(1),
+    startSec: z.number().finite().nonnegative(),
+    endSec: z.number().finite().positive(),
+    width: z.number().int().positive().default(1080),
+    height: z.number().int().positive().default(1920),
+    captions: z.array(CaptionChunkSchema),
+  })
+  .refine((value) => value.endSec > value.startSec, {
+    message: "endSec must be greater than startSec",
+    path: ["endSec"],
+  });
+export type RenderRequest = z.infer<typeof RenderRequestSchema>;
+
+/* ------------------------------------------------------------------ health */
+
+export const HealthSchema = z.object({
+  ffmpeg: z.boolean(),
+  ffprobe: z.boolean(),
+  ytdlp: z.boolean(),
+  fonts: z.boolean(),
+  diskFreeMb: z.number().nonnegative(),
+  asrLocal: z.boolean(),
+  asrRemote: z.boolean(),
+});
+export type Health = z.infer<typeof HealthSchema>;
+
+/* ----------------------------------------------------------------- helpers */
+
+export interface ParseSuccess<T> {
+  ok: true;
+  value: T;
+}
+
+export interface ParseFailure {
+  ok: false;
+  issues: { path: string; message: string }[];
+}
+
+export function parseOrThrow<T>(
+  schema: z.ZodType<T>,
+  input: unknown,
+  label: string,
+): T {
+  const result = schema.safeParse(input);
+  if (!result.success) {
+    const issues = result.error.issues
+      .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
+      .join("; ");
+    throw new Error(`${label} failed validation — ${issues}`);
+  }
+  return result.data;
+}

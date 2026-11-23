@@ -1,7 +1,8 @@
 import { env } from "~/env";
 import { inngest } from "./client";
 import { db } from "~/server/db";
-import { ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
+import { s3Bucket, s3Client } from "~/server/s3";
+import { ListObjectsV2Command } from "@aws-sdk/client-s3";
 
 export const processVideo = inngest.createFunction(
   {
@@ -142,16 +143,8 @@ export const processVideo = inngest.createFunction(
 );
 
 async function listS3ObjectsByPrefix(prefix: string) {
-  const s3Client = new S3Client({
-    region: env.AWS_REGION,
-    credentials: {
-      accessKeyId: env.AWS_ACCESS_KEY_ID,
-      secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
-    },
-  });
-
   const listCommand = new ListObjectsV2Command({
-    Bucket: env.S3_BUCKET_NAME,
+    Bucket: s3Bucket,
     Prefix: prefix,
   });
 

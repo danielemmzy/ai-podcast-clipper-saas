@@ -12,6 +12,7 @@ datasource db {
     // https://next-auth.js.org/adapters/prisma#create-the-prisma-schema
     // https://www.prisma.io/docs/reference/api-reference/prisma-schema-reference#string
     url      = env("DATABASE_URL")
+    directUrl = env("DATABASE_URL_UNPOOLED")
 }
 
 model Post {
@@ -69,6 +70,7 @@ model User {
 
     uploadedFiles UploadedFile[]
     clips Clip[]
+    sources Source[]
 }
 
 model UploadedFile {
@@ -98,10 +100,16 @@ model Clip {
     uploadedFile UploadedFile? @relation(fields: [uploadedFileId], references: [id], onDelete: Cascade)
     uploadedFileId String?
 
+    // Nullable so the existing single-shot pipeline keeps producing rows that
+    // the current dashboard already understands.
+    candidate Candidate? @relation(fields: [candidateId], references: [id], onDelete: SetNull)
+    candidateId String?
+
     user User @relation(fields: [userId], references: [id], onDelete: Cascade)
     userId String
 
     @@index([s3Key])
+    @@index([candidateId])
 }
 
 model VerificationToken {
@@ -110,4 +118,299 @@ model VerificationToken {
     expires    DateTime
 
     @@unique([identifier, token])
+}
+
+// ---------------------------------------------------------------------------
+// Long-video pipeline (Phase 0). Additive: no existing table is altered except
+// Clip.candidateId, which is nullable. Nothing here is applied to Neon yet.
+// ---------------------------------------------------------------------------
+
+enum SourceKind {
+    UPLOAD
+    YOUTUBE
+    TWITCH
+}
+
+enum StorageMode {
+    PERSISTED_UPLOAD
+    EPHEMERAL_URL
+}
+
+enum SourceStatus {
+    CREATED
+    PROBING
+    READY
+    SCANNING
+    PAUSED_QUOTA
+    PAUSED_APPROVAL
+    REVIEW
+    RENDERING
+    DONE
+    FAILED
+}
+
+enum SectionStatus {
+    PENDING
+    SCANNING
+    CANDIDATES
+    COMPLETED
+    FAILED
+}
+
+enum ChunkStatus {
+    PENDING
+    FETCHING
+    TRANSCRIBING
+    ANALYSING
+    CANDIDATES
+    COMPLETED
+    FAILED
+    SKIPPED
+}
+
+enum CandidateStatus {
+    PROPOSED
+    APPROVED
+    REJECTED
+    RENDERED
+    RENDER_FAILED
+}
+
+enum RenderStatus {
+    QUEUED
+    RENDERING
+    DONE
+    FAILED
+}
+
+enum ApprovalKind {
+    MODAL_SECTION
+    GEMINI_SECTION
+    EVAL_RUN
+}
+
+model Source {
+    id          String       @id @default(cuid())
+    userId      String
+    kind        SourceKind
+    storageMode StorageMode
+    status      SourceStatus @default(CREATED)
+
+    url          String?
+    providerId   String?
+    title        String?
+    channel      String?
+    thumbnailUrl String?
+    durationSec  Int?
+    width        Int?
+    height       Int?
+    fps          Float?
+    sizeBytes    BigInt?
+    language     String?
+
+    brief         String?
+    category      String?
+    targetClips   Int      @default(5)
+    minClipSec    Int      @default(20)
+    maxClipSec    Int      @default(45)
+    aspect        String   @default("9:16")
+    sectionSec    Int      @default(7200)
+    chunkSec      Int      @default(600)
+    overlapSec    Int      @default(30)
+    maxPerChunk   Int      @default(3)
+    maxCandidates Int      @default(40)
+
+    costCapUsd        Decimal   @default(0.10) @db.Decimal(10, 4)
+    spentUsd          Decimal   @default(0) @db.Decimal(10, 4)
+    rightsConfirmedAt DateTime?
+    sourceDeletedAt   DateTime?
+    lastError         String?
+    createdAt         DateTime  @default(now())
+    updatedAt         DateTime  @updatedAt
+
+    user       User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+    sections   Section[]
+    chunks     Chunk[]
+    candidates Candidate[]
+    approvals  Approval[]
+    artifacts  Artifact[]
+    audit      AuditEvent[]
+
+    @@unique([userId, kind, providerId])
+    @@index([userId, status])
+}
+
+model Section {
+    id             String        @id @default(cuid())
+    sourceId       String
+    index          Int
+    startSec       Int
+    endSec         Int
+    status         SectionStatus @default(PENDING)
+    candidateCount Int           @default(0)
+    scannedAt      DateTime?
+    lastError      String?
+
+    source    Source     @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+    chunks    Chunk[]
+    approvals Approval[]
+
+    @@unique([sourceId, index])
+}
+
+model Chunk {
+    id         String      @id @default(cuid())
+    sourceId   String
+    sectionId  String
+    index      Int
+    startSec   Int
+    endSec     Int
+    status     ChunkStatus @default(PENDING)
+    attempts   Int         @default(0)
+    runId      String?
+    lastError  String?
+
+    audioKey         String?
+    audioDurationSec Float?
+    audioBytes       Int?
+    transcriptKey    String?
+    transcriptHash   String?
+    wordCount        Int?
+    sceneCount       Int?
+    rmsPeak          Float?
+
+    startedAt   DateTime?
+    verifiedAt  DateTime?
+    completedAt DateTime?
+
+    source     Source      @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+    section    Section     @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+    candidates Candidate[]
+
+    @@unique([sourceId, index])
+    @@index([status, startedAt])
+}
+
+model Candidate {
+    id       String @id @default(cuid())
+    sourceId String
+    chunkId  String
+
+    startSec    Float
+    endSec      Float
+    hook        String
+    title       String
+    description String
+    category    String
+    score       Float  @default(0)
+    scores      Json
+    evidence    Json
+
+    status       CandidateStatus @default(PROPOSED)
+    rank         Int?
+    dedupeGroup  String?
+    mergedIntoId String?
+    userStartSec Float?
+    userEndSec   Float?
+
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    source     Source      @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+    chunk      Chunk       @relation(fields: [chunkId], references: [id], onDelete: Cascade)
+    feedback   Feedback[]
+    renderJobs RenderJob[]
+    clips      Clip[]
+
+    @@index([sourceId, status, score])
+}
+
+model Feedback {
+    id          String   @id @default(cuid())
+    candidateId String
+    action      String
+    fromStart   Float?
+    fromEnd     Float?
+    toStart     Float?
+    toEnd       Float?
+    reason      String?
+    createdAt   DateTime @default(now())
+
+    candidate Candidate @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+}
+
+model RenderJob {
+    id          String       @id @default(cuid())
+    candidateId String
+    status      RenderStatus @default(QUEUED)
+    outputKey   String?
+    durationSec Float?
+    width       Int?
+    height      Int?
+    attempts    Int          @default(0)
+    error       String?
+    startedAt   DateTime?
+    completedAt DateTime?
+
+    candidate Candidate @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+
+    @@index([status])
+}
+
+model Approval {
+    id                  String       @id @default(cuid())
+    sourceId            String
+    sectionId           String?
+    kind                ApprovalKind
+    operation           String
+    estimatedCostUsd    Decimal      @db.Decimal(10, 4)
+    estimatedRuntimeSec Int
+    approvedAt          DateTime?
+    approvedBy          String?
+    consumedAt          DateTime?
+    note                String?
+
+    source  Source   @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+    section Section? @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+
+    @@index([sourceId, kind, consumedAt])
+}
+
+model QuotaLedger {
+    id          String   @id @default(cuid())
+    provider    String
+    periodStart DateTime
+    requests    Int      @default(0)
+    tokensIn    BigInt   @default(0)
+    tokensOut   BigInt   @default(0)
+    gpuSeconds  Float    @default(0)
+    usdSpent    Decimal  @default(0) @db.Decimal(10, 4)
+
+    @@unique([provider, periodStart])
+}
+
+model Artifact {
+    id        String   @id @default(cuid())
+    sourceId  String
+    chunkId   String?
+    kind      String
+    s3Key     String
+    bytes     BigInt
+    sha256    String?
+    createdAt DateTime @default(now())
+
+    source Source @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+
+    @@index([sourceId, kind])
+}
+
+model AuditEvent {
+    id        String   @id @default(cuid())
+    sourceId  String?
+    actor     String
+    action    String
+    detail    Json
+    createdAt DateTime @default(now())
+
+    source Source? @relation(fields: [sourceId], references: [id], onDelete: SetNull)
 }

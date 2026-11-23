@@ -1,0 +1,26 @@
+{
+  "note": "Synthetic word timings for Phase 0 tests and UI work. Not from any real source.",
+  "language": "en",
+  "words": [
+    { "start": 0.0, "end": 0.32, "word": "So" },
+    { "start": 0.32, "end": 0.58, "word": "the" },
+    { "start": 0.58, "end": 0.9, "word": "plan" },
+    { "start": 0.9, "end": 1.24, "word": "was" },
+    { "start": 1.24, "end": 1.7, "word": "simple." },
+    { "start": 1.9, "end": 2.2, "word": "We" },
+    { "start": 2.2, "end": 2.5, "word": "had" },
+    { "start": 2.5, "end": 2.8, "word": "one" },
+    { "start": 2.8, "end": 3.3, "word": "job," },
+    { "start": 3.4, "end": 3.7, "word": "one" },
+    { "start": 3.7, "end": 4.1, "word": "window," },
+    { "start": 4.2, "end": 4.6, "word": "and" },
+    { "start": 4.6, "end": 5.0, "word": "no" },
+    { "start": 5.0, "end": 5.5, "word": "second" },
+    { "start": 5.5, "end": 5.9, "word": "chances." },
+    { "start": 6.2, "end": 6.5, "word": "Then" },
+    { "start": 6.5, "end": 6.9, "word": "the" },
+    { "start": 6.9, "end": 7.4, "word": "power" },
+    { "start": 7.4, "end": 7.8, "word": "went" },
+    { "start": 7.8, "end": 8.3, "word": "out." }
+  ]
+}

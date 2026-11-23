@@ -1,0 +1,49 @@
+{
+  "note": "Recorded-shape discovery response for FakeGemini. Synthetic content, not a real model output.",
+  "candidates": [
+    {
+      "startSec": 0,
+      "endSec": 30.9,
+      "hook": "The plan had exactly one window and no second chances",
+      "title": "One window, no second chances",
+      "description": "A short setup that establishes the stakes before the failure.",
+      "category": "podcast",
+      "signals": {
+        "transcript": 0.72,
+        "audio": 0.3,
+        "visual": 0.1,
+        "chat": 0,
+        "modelConfidence": 0.68
+      },
+      "confidence": 0.68,
+      "evidence": {
+        "transcript": "So the plan was simple. We had one job, one window, and no second chances.",
+        "audioNotes": "steady speech, no peaks",
+        "visualNotes": "single camera, no cuts",
+        "uncertainty": "needs the payoff that follows to stand alone"
+      }
+    },
+    {
+      "startSec": 6.2,
+      "endSec": 38.5,
+      "hook": "Then the power went out",
+      "title": "The power cut",
+      "description": "An unexpected interruption changes the situation mid-explanation.",
+      "category": "podcast",
+      "signals": {
+        "transcript": 0.61,
+        "audio": 0.55,
+        "visual": 0.2,
+        "chat": 0,
+        "modelConfidence": 0.6
+      },
+      "confidence": 0.6,
+      "evidence": {
+        "transcript": "Then the power went out.",
+        "audioNotes": "abrupt stop in speech",
+        "visualNotes": "frame darkens",
+        "uncertainty": "very short on its own"
+      }
+    }
+  ]
+}

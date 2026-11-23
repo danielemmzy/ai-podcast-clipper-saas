@@ -1,0 +1,287 @@
+# Tickets
+
+**Date:** 2026-11-22
+**Status:** backlog only. **Nothing here has started.** Every ticket is gated on explicit approval (§6).
+**Derived from:** `IMPLEMENTATION_PLAN.md` (phases, schema, contracts) and `CLOUD_EXECUTION_OPTIONS.md` §0.1 (the five settled decisions).
+
+---
+
+## 0. How to use this file
+
+- A ticket is the unit of **approval**, not just of work. Nothing is built, downloaded, installed or dispatched until the ticket is approved.
+- Ordering inside a milestone is dependency order. Milestones do not overlap: M2 does not start until M1's acceptance criteria hold.
+- Each ticket lists its **spend**. "None" means $0 and no network media. Only M4 can spend credits, and only inside the $24 cap.
+- If a ticket turns out to need something not stated here — a new package, a model, a paid call, a schema change — it stops and reports instead of improvising.
+
+### 0.1 Decision traceability
+
+| Decision | Where it lands |
+|---|---|
+| 1. Option 4 hybrid: thin laptop, Modal analysis, Inngest, Neon, B2 | M2, M4, M7 |
+| 2. Modal free credits only, no overage | T-019, O-01 |
+| 3. Local render, one portable FFmpeg in `tools/ffmpeg/` | T-001, T-002, T-007, T-008, T-027 |
+| 4. Proceed on current disk, enforced by preflight | T-003, T-004, T-027, T-028 |
+| 5. Colab experimental only (`experiments/`) | T-032 |
+| $24 hard monthly cap, measured seconds, manual confirm | T-019 |
+| FFmpeg audit negative (no usable binary) | T-001 |
+
+### 0.2 Non-negotiable invariants
+
+These are acceptance criteria for **every** ticket, not separate work:
+
+1. No entire source video is ever downloaded to the laptop. Ranges only.
+2. No ML models or datasets are ever stored locally.
+3. No write begins below its calculated disk requirement.
+4. One media operation at a time — no parallel downloads or renders.
+5. Nothing renders without an `APPROVED` candidate row.
+6. A chunk/segment is never marked complete without verified audio, transcript, metadata and `ffprobe`-confirmed timestamps/duration.
+7. Retries never duplicate records and never re-spend credits for work already persisted.
+8. Processing is resumable after any interruption; completed work is never discarded.
+9. No paid fallback, ever — on quota exhaustion the pipeline pauses and explains.
+10. The app never deletes personal files or clears Windows folders. It only removes directories it created.
+
+---
+
+## 1. M1 — Toolchain and disk safety
+
+*Decisions 3 and 4. Everything else depends on this milestone.*
+
+### T-000 · Commit the current tree as a checkpoint
+**Size:** S · **Spend:** none · **Depends on:** approval
+The repo's last commit is "MIT license"; Phase 0 and every doc since are uncommitted. There is no rollback point before implementation begins.
+**Acceptance:** working tree committed (or a branch/tag created) so M1 can be reverted cleanly; no file contents changed.
+**Risk:** none, but it touches git history — needs your yes.
+
+### T-001 · Portable FFmpeg, pinned and verified
+**Size:** M · **Spend:** $0 (bandwidth only) · **Depends on:** T-000, explicit approval to write ~200 MB
+The audit (§1.5 of `CLOUD_EXECUTION_OPTIONS.md`) found no usable FFmpeg. Playwright's build has no H.264, AAC, libass or `ffprobe`.
+**Files:** `tools/ffmpeg/{ffmpeg.exe,ffprobe.exe,CHECKSUMS.txt}`, `scripts/install-ffmpeg.mjs`, `scripts/check-tools.mjs`
+**Acceptance:**
+- A pinned release URL and its published checksum are written down **before** extraction; a mismatch aborts and removes the staging directory.
+- Preflight runs first: `requirementFor("installTools")` = 456 MiB (200 + 256 margin). Below that, it refuses and says how much is missing.
+- Download → extract to a project-local staging dir → verify → move into `tools/ffmpeg/`. A partial install is impossible: no file lands in `tools/ffmpeg/` unless the whole build verified.
+- Only `ffmpeg.exe` and `ffprobe.exe` are kept. `ffplay.exe`, docs and extra DLLs are deleted.
+- `ffmpeg -encoders` reports `libx264` and `aac`; `-filters` reports `ass` (or `subtitles`); `ffprobe -version` works.
+- `check-tools.mjs` flips both from "missing" to "ok" and prints the resolved path.
+**Tests:** checksum-mismatch abort; interrupted extraction leaves no `tools/ffmpeg/`; resolver error is typed, not `ENOENT`.
+**Open:** the exact build (gyan.dev full vs BtbN) is a one-line choice at execution time; both are ~150–200 MB and libass-enabled.
+
+### T-002 · FFmpeg resolution and typed failures
+**Size:** S · **Spend:** none · **Depends on:** T-001
+**Why:** a missing binary must fail at preflight with an actionable message, not mid-render with a spawn error.
+**Acceptance:** one resolver, order = `FFMPEG_PATH`/`FFPROBE_PATH` env override → `tools/ffmpeg/` → `PATH`. It never downloads and never installs. `check-tools` shows which source won. Missing → typed `ToolMissingError` naming the ticket that fixes it.
+
+### T-003 · Recalibrate and harden disk preflight
+**Size:** M · **Spend:** none · **Depends on:** T-002
+**Why:** `disk.ts` was written when analysis ran locally, so it reserves a 900 MiB `chunkWorkingSet` the laptop no longer needs. The gate must describe the adopted split.
+**Files:** `src/lib/pipeline/disk.ts`, its tests
+**Acceptance:**
+- Local stages are `installTools` (200 MiB), `render` (160 MiB), `safetyMargin` (256 MiB), and a new `upload`/temp stage if needed.
+- `analysis` stops gating the laptop and becomes a **remote-side** check (a container writes its own chunk); the local gate never blocks on disk the laptop will not use.
+- Free space is measured at call time, never cached across operations.
+- Refusal message states stage, required, free, shortfall, and non-destructive options. It never offers to delete anything.
+- Boundary tests: exactly at requirement (pass), 1 byte under (refuse), negative/0 free (refuse, no divide-by-zero).
+**Tests:** existing disk suite plus the boundaries above; assert no `fs.rm` in the module.
+
+### T-004 · Temp lifecycle and project-only sweep
+**Size:** S · **Spend:** none · **Depends on:** T-003
+**Acceptance:** each render gets `<project>/.tmp/render/<renderId>/`. It is deleted only after the upload is verified (size + ETag). A failed render keeps its directory and records why. The sweep only removes directories under `.tmp/` older than a configured age, refuses any path outside that root, and never follows symlinks.
+
+---
+
+## 2. M2 — Async orchestration and local render
+
+*Decision 1's control plane, decision 3's renderer. No GPU, no network media.*
+
+### T-005 · Replace `step.fetch` with dispatch-and-poll
+**Size:** L · **Spend:** none · **Depends on:** T-004
+**Why:** `src/inngest/functions.ts:62` holds an HTTP request open through `step.fetch` and fails with `invalid status code: 408`. The gateway contract already models the replacement.
+**Files:** `src/inngest/functions.ts`, new `src/inngest/functions/scan-chunk.ts`
+**Acceptance:** dispatch returns `202` + `runId` immediately; polling happens in short `step.run` calls with a deadline; **no step holds a request longer than ~30 s**; a slow worker cannot pin an Inngest step; the old function stays gated by `FEATURE_SOURCE_V2` until cutover.
+**Tests:** fake gateway that sleeps 45 s → dispatch returns, poll continues, no step exceeds 30 s (assert on recorded durations); worker never finishing → deadline error, chunk `FAILED`, retryable.
+
+### T-006 · Reconcile stuck chunks
+**Size:** M · **Spend:** none · **Depends on:** T-005
+**Acceptance:** cron requeues non-terminal chunks past their stale window with backoff 30 s → 120 s → 480 s, capped at 15 min; skips `PENDING` with `startedAt === null`; respects `maxAttempts`; `COMPLETED`/`SKIPPED` are terminal, `FAILED` is retryable; re-enqueue is idempotent (idempotency key includes attempt). Never duplicates `Chunk`/`Candidate` rows.
+**Tests:** kill mid-run then reconcile → exactly one new attempt; double reconcile in the same tick → one requeue.
+
+### T-007 · Local renderer core
+**Size:** L · **Spend:** $0 (CPU) · **Depends on:** T-001, T-004
+**Open sub-decision:** Node spawning FFmpeg directly (recommended — Node already exists, no Python runtime needed on the laptop, and perception stays remote) **or** a Python module in the existing backend venv, which the plan originally named `app/media/render.py`. Pick one before starting; the recommended path needs no new runtime.
+**Acceptance:** 1080×1920, H.264 High, yuv420p, AAC 128 kbps, `+faststart`; duration ≤45 s and within ±0.2 s of the approved interval; crop/pad policy documented and deterministic; one render at a time; refuses when FFmpeg is missing or disk is short; progress is observable.
+**Tests:** fixture render → exact dimensions, duration tolerance, audio+video streams present; second concurrent request is rejected; disk-short request never spawns ffmpeg.
+
+### T-008 · Burned captions: ASS, ≤5 words, Anton
+**Size:** M · **Spend:** none · **Depends on:** T-007, O-03
+**Acceptance:** every ASS event has ≤5 words; max 2 lines; word timings come from the persisted transcript, not re-ASR; safe margins respected for 9:16; no caption crosses a clip boundary; a missing font fails loudly — never a silent fallback face.
+**Tests:** generated ASS fixture → assert max words per event, line count, monotonic timings; missing-font case exits non-zero with a clear message.
+
+### T-009 · `ffprobe` verification before completion
+**Size:** S · **Spend:** none · **Depends on:** T-007
+**Acceptance:** before a `RenderJob` becomes `DONE`, `ffprobe` confirms container, duration (±0.2 s), width/height, and that both audio and video streams exist. A mismatch marks `RENDER_FAILED` with the probe output attached. The same check verifies a downloaded segment's real timestamps before a chunk is called complete.
+**Tests:** truncated file → fail; audio-only file → fail; correct file → pass.
+
+### T-010 · Upload rendered clip, then clean up
+**Size:** S · **Spend:** none · **Depends on:** T-009
+**Acceptance:** upload to B2 with the existing S3 client (path-style + CRC32 workaround intact); verify size/ETag; write the `Artifact` row; only then delete the temp directory. Upload failure keeps the file and retries without re-rendering.
+
+---
+
+## 3. M3 — Ingestion adapters
+
+*Decision 1's boundaries: public sources only, no DRM, no private/subscriber-only, no auth circumvention.*
+
+### T-011 · Adapter registry and probe contract
+**Size:** M · **Spend:** none · **Depends on:** T-005
+**Acceptance:** `{base,registry,fixture}` with one interface; adding a provider requires no change outside the adapter directory; probe returns kind, duration, title, providerId or a typed rejection (`LIVE`, `PRIVATE`, `DRM`, `UNKNOWN`); fixture adapter works offline.
+**Tests:** registry resolves each kind; unknown kind rejected; fixture probe is deterministic.
+
+### T-012 · YouTube adapter
+**Size:** M · **Spend:** $0 (bandwidth) · **Depends on:** T-011
+**Acceptance:** probe via `yt-dlp -J`; segment fetch via `--download-sections "*start-end"`; rejects live/private/members-only/DRM instead of trying workarounds; audio extracted to mono 16 kHz; the fetched range's duration is verified within ±2 s; nothing but audio/transcript persists.
+**Tests:** local HTTP fixture server returns a video → duration within tolerance; simulated 403 → typed failure, no retry loop.
+
+### T-013 · Twitch VOD adapter + chat replay
+**Size:** M · **Spend:** $0 · **Depends on:** T-011
+**Acceptance:** VOD probe and range fetch as above; chat replay parsed into per-chunk message density; chat failure returns `None` and the pipeline continues (chat is a signal, never a dependency).
+
+### T-014 · Upload path + source creation UI
+**Size:** M · **Spend:** none · **Depends on:** T-011
+**Acceptance:** uploads already in B2 are read by **ranged GET** for the approved segment; the UI requires an explicit rights confirmation before a source becomes `READY`; a private/unlisted URL cannot be submitted as public.
+
+---
+
+## 4. M4 — Chunked ASR on Modal
+
+*Decision 2. The only milestone that spends credits. Every dispatch passes T-019 first.*
+
+### T-015 · Split the Modal app: `transcribe_chunk`
+**Size:** L · **Spend:** bounded, ≤$0.10 for the measurement run · **Depends on:** T-005
+**Why:** the current app has `timeout=900`, `retries=0`, `fastapi_endpoint`, and `download_file()` pulling the whole video.
+**Acceptance:** new entry point transcribes **one 10-minute chunk**; input is a range/section, not a whole file; no `fastapi_endpoint` held open; one section per container call (up to 12 chunks) so model load is amortised; the existing `main.py` stays untouched until cutover; timeout and retries match chunk size, not "900 s or bust".
+**Tests:** 60 s fixture through the real path; assert no `download_file` of a whole object; assert call count for a 4-chunk section.
+
+### T-016 · `spawn()` + poll gateway client
+**Size:** M · **Spend:** none (contract only) · **Depends on:** T-015
+**Acceptance:** `gateway.ts` dispatches via `spawn`, returns a call id, polls status, maps failures to `GatewayRejectedError`/`GatewayUnavailableError`; never blocks a request; a container death is a failed call, not a lost chunk.
+
+### T-017 · `/v1/health` and pre-dispatch readiness
+**Size:** S · **Spend:** none · **Depends on:** T-016
+**Acceptance:** health returns build id, model id, and whether the volume cache is warm; dispatch refuses if health fails; health never triggers a paid action.
+
+### T-018 · Persist transcripts once, reuse forever
+**Size:** M · **Spend:** none · **Depends on:** T-016
+**Acceptance:** transcript + word timings + intermediate evidence persisted per chunk; a second pass or a retry after a later failure performs **zero** ASR calls (assert call count); global timestamps are offset correctly across overlaps.
+
+### T-019 · $24 Modal ledger and dispatch gate
+**Size:** L · **Spend:** none to build · **Depends on:** T-016
+**Acceptance:**
+- Month-to-date spend is the sum of **measured GPU seconds × the rate actually used**, never the estimate.
+- The fit check includes estimated cold starts and retries: dispatch is refused unless `estimate ≤ 24 − month_to_date`.
+- Hard refuse at the threshold. The UI cannot click past it; only an explicit config edit changes the cap.
+- A separate "Modal dashboard checked" confirmation is required per dispatch and stored as an approval row.
+- Ledger carries the period key and resets only on the verified renewal anchor (`modalCreditPeriodStart`). Unverified anchor → pause, do not guess a calendar month.
+- `cost.ts` gains the T4/other rate rows and a measured-seconds path; `quota.ts` keeps its pause-never-fallback behaviour.
+**Tests:** estimate exactly equal to remaining (pass), 1 cent over (refuse); confirmed dashboard + insufficient budget (still refuse); missing confirmation (refuse); anchor unset at boundary (pause, no reset); measured 300 s at L40S adds $0.1626 exactly.
+
+### T-020 · Measure realtime factor, then decide
+**Size:** S · **Spend:** one bounded run, ≤$0.10 · **Depends on:** T-019
+**Acceptance:** measured RTF recorded per model/GPU; **≥40×** → proceed; **<25×** → stop and report that the $0.10/source-hour target is not met; between 25× and 40× → report and ask, do not silently accept. No conclusion from a benchmark is treated as a guarantee.
+
+---
+
+## 5. M5 — Signals, discovery, ranking
+
+### T-021 · Scene and loudness signals
+**Size:** M · **Spend:** none · **Depends on:** T-018
+**Acceptance:** per-chunk scene boundaries and audio energy computed remotely; stored as evidence, not as candidates; deterministic on the same input.
+
+### T-022 · Gemini discovery with quota pause
+**Size:** L · **Spend:** free tier only · **Depends on:** T-021
+**Acceptance:** ≤3 candidates per chunk, ≤40 per source enforced in the DB; malformed model JSON fails the chunk with no partial insert; quota exhaustion → `PAUSED_QUOTA` + banner explaining what is blocked and when it resets; **no paid model is ever substituted** (assert no network call after exhaustion); data-use disclosure shown before the first call.
+
+### T-023 · Dedupe, rank, and cap to 3–8
+**Size:** M · **Spend:** none · **Depends on:** T-022
+**Acceptance:** overlap >50% merges keeping the higher score; ranking is deterministic (stable tie-break), diversity-aware, and respects the 3–8 target after validation; 7 h layout yields 4 sections and 42 chunks.
+
+---
+
+## 6. M6 — Review
+
+### T-024 · Source detail and section progress
+**Size:** M · **Spend:** none · **Depends on:** T-023
+**Acceptance:** sections 1–2 h are visible with per-section and per-chunk state; a paused/quota state explains itself; no fake progress.
+
+### T-025 · Review and approval
+**Size:** L · **Spend:** none · **Depends on:** T-024
+**Acceptance:** approve / nudge / reject writes exact `Feedback` rows; approval is server-enforced — a render request without an `APPROVED` candidate is rejected before any ffmpeg spawn; an approval cannot be consumed twice; boundary nudges snap to word boundaries.
+
+### T-026 · Second pass without re-transcription
+**Size:** M · **Spend:** free tier only · **Depends on:** T-025
+**Acceptance:** re-ranking a source reuses persisted transcripts and evidence; ASR call count is zero on the second pass; new candidates respect the same caps.
+
+---
+
+## 7. M7 — Render at scale and retention
+
+### T-027 · Sequential render queue with per-clip preflight
+**Size:** M · **Spend:** $0 · **Depends on:** T-010, T-025
+**Acceptance:** approved clips render **one at a time** in a durable queue; each clip runs preflight before fetching its range; a disk-short clip pauses the queue with an explanation rather than starting; resume after restart re-enters at the first unfinished clip; peak local usage stays within the 160 MiB working set plus margin.
+
+### T-028 · Retention sweep and the irreversibility warning
+**Size:** S · **Spend:** none · **Depends on:** T-027
+**Acceptance:** retention deletes only artefacts the app created, per an explicit setting; the UI warns that for URL sources a deleted upstream VOD makes approved-but-unrendered candidates unrecoverable; the sweep never touches source rows or user files.
+
+### T-029 · B2 storage guard
+**Size:** S · **Spend:** none · **Depends on:** T-028
+**Acceptance:** usage is reported before upload; crossing the 10 GB free allowance pauses with a clear message and a list of what can be pruned; no automatic deletion of anything the user might want.
+
+---
+
+## 8. M8 — Evaluation
+
+### T-030 · Eval harness on 8 sources
+**Size:** L · **Spend:** bounded Modal + free tier · **Depends on:** T-027, O-02
+**Acceptance:** 8 sources, each ≤2 h, run unattended through the real pipeline; per-source cost, duration, chunk failures and candidate quality recorded; top-3 vs baseline ≥70% wins on human labels; total spend reported against the $24 ledger.
+
+### T-031 · One 7-hour stream
+**Size:** M · **Spend:** bounded, ~$0.10–0.50 measured · **Depends on:** T-030 passing
+**Acceptance:** 42 chunks / 4 sections complete with zero duplicate rows; interruption mid-run resumes without re-ASR; measured cost within the estimate; ledger after the run still under $24.
+
+---
+
+## 9. Experiments (never in the pipeline)
+
+### T-032 · `experiments/whisper-compare.ipynb`
+**Size:** S · **Spend:** $0 · **Depends on:** nothing
+**Acceptance:** header states "experimental — not a worker"; input is a ≤60 s sample already in B2; compares 2–3 model settings and prints word timings plus RTF; no inbound server, no webhook, no polling loop, no Inngest reference; no app code imports it; no paid Colab tier; any model or dataset download asks first. Nothing from this notebook is referenced by production code except as a documented finding.
+
+---
+
+## 10. Operator tasks
+
+| ID | Task | Blocks | Notes |
+|---|---|---|---|
+| O-01 | Set `modalCreditPeriodStart` from the Modal dashboard's actual renewal date | T-019 boundary behaviour | Until set, the ledger pauses at the boundary instead of resetting |
+| O-02 | Approve the eight eval URLs (≤2 h each) | T-030 | `fixtures/sources.json` is all `null`, `approvedByOperator: false` |
+| O-03 | Allow the Anton font download (~100 KB, OFL) | T-008 | Captions need it; the renderer must not substitute a default face |
+| O-04 | Optional: free ~1 GB (TEMP / Disk Cleanup) | nothing | Cheap insurance; not required. The app never does this itself |
+
+---
+
+## 11. Documentation debts
+
+Known stale text, to fix in a single doc pass — **not** part of any ticket above:
+
+- `IMPLEMENTATION_PLAN.md` §4 conclusion: "4 GB floor, 25 GB comfortable" describes local ASR. The adopted design's floor is ~1.6 GB.
+- §12 Phase 1 file list still names `app/media/render.py`, `app/main.py` `/v1/render`, and `scripts/install-tools.ps1`. Rendering is local (T-007) and tools are installed by T-001.
+- §12 Phase 6 exit criterion "peak disk < 700 MB" assumed remote render; the local figure is 160 MiB working set + margin.
+- §13 lists ffmpeg as "must install"; it is now a pinned portable build in the project.
+- §12 Phase 3 names `modal_transcribe.py`; T-015 uses `transcribe_chunk`.
+- Appendix A's 113-test count will move with M1/M2; keep it a dated snapshot rather than a live number.
+
+---
+
+## 12. The gate
+
+Nothing above starts without an explicit yes. The first two tickets that touch disk — **T-000** (a commit) and **T-001** (the ~200 MB FFmpeg download) — need their own approval, in that order. No GPU job, no paid API call, no dependency install, no schema push, and no code change happens before that.

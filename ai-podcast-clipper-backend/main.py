@@ -7,19 +7,15 @@ import subprocess
 import time
 import uuid
 import boto3
-import cv2
+from botocore.config import Config
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-import ffmpegcv
 import modal
 import numpy as np
 from pydantic import BaseModel
 import os
-from google import genai
 
-import pysubs2
 from tqdm import tqdm
-import whisperx
 
 
 class ProcessVideoRequest(BaseModel):
@@ -43,10 +39,41 @@ volume = modal.Volume.from_name(
 
 mount_path = "/root/.cache/torch"
 
+# WhisperX and the alignment model are downloaded by huggingface_hub. Without
+# this, every cold start re-downloads several GB because only /root/.cache/torch
+# is the mounted volume. Keep HF's cache inside that volume instead.
+os.environ.setdefault("HF_HOME", f"{mount_path}/huggingface")
+os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+
+
 auth_scheme = HTTPBearer()
 
 
+def get_s3_client():
+    """S3 client that also works with S3-compatible storage such as Backblaze B2."""
+    endpoint = os.environ.get("S3_ENDPOINT") or None
+    config = Config(
+        signature_version="s3v4",
+        s3={"addressing_style": "path"},
+        # botocore >= 1.36 adds CRC32 checksums to every request by default,
+        # which some S3-compatible providers reject.
+        request_checksum_calculation="when_required",
+        response_checksum_validation="when_required",
+    )
+    return boto3.client(
+        "s3",
+        region_name=os.environ.get("AWS_REGION"),
+        endpoint_url=endpoint,
+        config=config,
+    )
+
+
 def create_vertical_video(tracks, scores, pyframes_path, pyavi_path, audio_path, output_path, framerate=25):
+    # Imported lazily so `modal deploy` can import this module without the
+    # full GPU stack installed locally.
+    import cv2
+    import ffmpegcv
+
     target_width = 1080
     target_height = 1920
 
@@ -148,6 +175,8 @@ def create_vertical_video(tracks, scores, pyframes_path, pyavi_path, audio_path,
 
 
 def create_subtitles_with_ffmpeg(transcript_segments: list, clip_start: float, clip_end: float, clip_video_path: str, output_path: str, max_words: int = 5):
+    import pysubs2
+
     temp_dir = os.path.dirname(output_path)
     subtitle_path = os.path.join(temp_dir, "temp_subtitles.ass")
 
@@ -299,15 +328,18 @@ def process_clip(base_dir: str, original_video_path: str, s3_key: str, start_tim
     create_subtitles_with_ffmpeg(transcript_segments, start_time,
                                  end_time, vertical_mp4_path, subtitle_output_path, max_words=5)
 
-    s3_client = boto3.client("s3")
+    s3_client = get_s3_client()
     s3_client.upload_file(
-        subtitle_output_path, "ai-podcast-clipper", output_s3_key)
+        subtitle_output_path, os.environ["S3_BUCKET_NAME"], output_s3_key)
 
 
 @app.cls(gpu="L40S", timeout=900, retries=0, scaledown_window=20, secrets=[modal.Secret.from_name("ai-podcast-clipper-secret")], volumes={mount_path: volume})
 class AiPodcastClipper:
     @modal.enter()
     def load_model(self):
+        import whisperx
+        from google import genai
+
         print("Loading models")
 
         self.whisperx_model = whisperx.load_model(
@@ -320,11 +352,25 @@ class AiPodcastClipper:
 
         print("Transcription models loaded...")
 
+        # Make the freshly downloaded weights survive this container, so the
+        # next run only pays for loading them instead of downloading again.
+        try:
+            volume.commit()
+        except Exception as exc:
+            print(f"Volume commit skipped: {type(exc).__name__}")
+
         print("Creating gemini client...")
-        self.gemini_client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-        print("Created gemini client...")
+        # Preview models (e.g. gemini-3-flash-preview) only exist on the v1beta
+        # endpoint; the SDK default of v1 returns 404 NOT_FOUND for them.
+        self.gemini_client = genai.Client(
+            api_key=os.environ["GEMINI_API_KEY"],
+            http_options={"api_version": "v1beta"},
+        )
+        print("Created gemini client (api v1beta)...")
 
     def transcribe_video(self, base_dir: str, video_path: str) -> str:
+        import whisperx
+
         audio_path = base_dir / "audio.wav"
         extract_cmd = f"ffmpeg -i {video_path} -vn -acodec pcm_s16le -ar 16000 -ac 1 {audio_path}"
         subprocess.run(extract_cmd, shell=True,
@@ -350,40 +396,84 @@ class AiPodcastClipper:
 
         segments = []
 
+        # whisperx 3.3.5 omits "start"/"end" for words it could not align (they
+        # are only added when the value is not NaN), so index them defensively.
         if "word_segments" in result:
             for word_segment in result["word_segments"]:
+                if "start" not in word_segment or "end" not in word_segment:
+                    continue
                 segments.append({
                     "start": word_segment["start"],
                     "end": word_segment["end"],
                     "word": word_segment["word"],
                 })
 
+        # Fall back to sentence-level segments if no word survived alignment.
+        if not segments:
+            for segment in result.get("segments", []):
+                if segment.get("start") is None or segment.get("end") is None:
+                    continue
+                segments.append({
+                    "start": segment["start"],
+                    "end": segment["end"],
+                    "word": segment.get("text", ""),
+                })
+
+        print(f"Aligned {len(segments)} transcript segments")
+
         return json.dumps(segments)
 
-    def identify_moments(self, transcript: dict):
-        response = self.gemini_client.models.generate_content(model="gemini-2.5-flash-preview-04-17", contents="""
-    This is a podcast video transcript consisting of word, along with each words's start and end time. I am looking to create clips between a minimum of 30 and maximum of 60 seconds long. The clip should never exceed 60 seconds.
+    def _generate_moments(self, prompt: str) -> str:
+        """Call Gemini with retries plus a fallback model.
 
-    Your task is to find and extract stories, or question and their corresponding answers from the transcript.
-    Each clip should begin with the question and conclude with the answer.
-    It is acceptable for the clip to include a few additional sentences before a question if it aids in contextualizing the question.
+        Observed here: gemini-3.8-flash intermittently answers 503 UNAVAILABLE
+        ("high demand") while gemini-3-flash-preview answers 200 in ~1s on the
+        v1beta endpoint. Throwing away an already-paid transcription pass on a
+        transient API error is wasteful, so retry the configured model twice,
+        then fall back to a second known-good model rather than the same one.
+        """
+        primary = os.environ.get("GEMINI_MODEL", "gemini-3-flash-preview")
+        last_error = None
+        for model in [primary, "gemini-3.5-flash-lite"]:
+            for attempt in range(2):
+                try:
+                    response = self.gemini_client.models.generate_content(
+                        model=model, contents=prompt)
+                    text = (response.text or "").strip()
+                    if text:
+                        print(
+                            f"Identified moments with {model} (attempt {attempt + 1})")
+                        print(f"Identified moments response: {text}")
+                        return text
+                    last_error = RuntimeError(f"{model} returned empty text")
+                except Exception as exc:
+                    last_error = exc
+                    print(
+                        f"Gemini {model} attempt {attempt + 1} failed: {type(exc).__name__}")
+                time.sleep(3)
+        raise RuntimeError(f"Gemini moment detection failed: {last_error}")
+
+    def identify_moments(self, transcript: dict):
+        prompt = """
+    This is a video transcript consisting of words, along with each word's start and end time. I am looking to create clips between a minimum of 30 and maximum of 60 seconds long. The clip should never exceed 60 seconds. If the whole transcript is shorter than 120 seconds, a clip may be as short as 15 seconds so that a complete moment still fits.
+
+    Your task is to find and extract self-contained moments that make sense on their own: a story, a question and its corresponding answer, or a standout exchange or play with a clear beginning and end. For interview-style content, each clip should begin with the question and conclude with the answer; a few additional sentences before a question are acceptable if they contextualize it.
 
     Please adhere to the following rules:
     - Ensure that clips do not overlap with one another.
     - Start and end timestamps of the clips should align perfectly with the sentence boundaries in the transcript.
     - Only use the start and end timestamps provided in the input. modifying timestamps is not allowed.
     - Format the output as a list of JSON objects, each representing a clip with 'start' and 'end' timestamps: [{"start": seconds, "end": seconds}, ...clip2, clip3]. The output should always be readable by the python json.loads function.
-    - Aim to generate longer clips between 40-60 seconds, and ensure to include as much content from the context as viable.
+    - Prefer clips between 40-60 seconds and include as much relevant context as viable. Use the shorter minimum only when the source material is short.
 
     Avoid including:
     - Moments of greeting, thanking, or saying goodbye.
-    - Non-question and answer interactions.
+    - Intros, outros, sponsor reads, and dead air.
 
     If there are no valid clips to extract, the output should be an empty list [], in JSON format. Also readable by json.loads() in Python.
 
-    The transcript is as follows:\n\n""" + str(transcript))
-        print(f"Identified moments response: ${response.text}")
-        return response.text
+    The transcript is as follows:\n\n""" + str(transcript)
+        return self._generate_moments(prompt)
 
     @modal.fastapi_endpoint(method="POST")
     def process_video(self, request: ProcessVideoRequest, token: HTTPAuthorizationCredentials = Depends(auth_scheme)):
@@ -399,8 +489,8 @@ class AiPodcastClipper:
 
         # Download video file
         video_path = base_dir / "input.mp4"
-        s3_client = boto3.client("s3")
-        s3_client.download_file("ai-podcast-clipper", s3_key, str(video_path))
+        s3_client = get_s3_client()
+        s3_client.download_file(os.environ["S3_BUCKET_NAME"], s3_key, str(video_path))
 
         # 1. Transcription
         transcript_segments_json = self.transcribe_video(base_dir, video_path)

@@ -1,20 +1,35 @@
 tqdm
-torch
-opencv-python
+# --- Pinned ML stack -------------------------------------------------------
+# Newer resolutions break the image in three independent ways:
+#   1. whisperx 3.5+ requires torch>=2.7.1, whose torch.load defaults to
+#      weights_only=True; pyannote's VAD checkpoint then fails to unpickle
+#      (Unsupported global: omegaconf.listconfig.ListConfig).
+#   2. torchaudio >= 2.9 removed torchaudio.AudioMetaData, which pyannote's
+#      io module imports at module load time.
+# 3. ctranslate2 4.5+ requires cuDNN 9 while the base image ships libcudnn8.
+# This set is internally consistent: whisperx 3.3.5 needs torch>=2.5.1 and
+# ctranslate2<5. ctranslate2 4.4.0 is the last cuDNN 8 release.
+torch==2.5.1
+torchaudio==2.5.1
+torchvision==0.20.1
+whisperx==3.3.5
+pyannote-audio==3.4.0
+faster-whisper==1.1.1
+ctranslate2==4.4.0
+numpy==2.1.3
+# ---------------------------------------------------------------------------
+opencv-python<5
 ffmpegcv
-numpy
 python_speech_features
 scipy
-scenedetect
+scenedetect>=0.6.7,<0.7
 scikit-learn
 gdown
-torchvision
 pandas
-transformers
+transformers<5
 accelerate
 datasets
 google-genai
 pysubs2
 boto3
 fastapi[standard]
-whisperx
