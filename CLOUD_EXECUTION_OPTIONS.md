@@ -14,7 +14,7 @@
 | Is the existing Modal worker usable? | **Yes, after four concrete changes.** It is already deployed, already has B2 and Gemini secrets, and is the only option here that runs unattended and survives a disconnect. |
 | Do we need to move orchestration to the cloud too? | **No.** Next.js + Inngest + Neon are tiny. Only the media data plane is heavy. |
 | **Architecture chosen** | **Option 4 (hybrid), with rendering local.** Thin laptop — Next.js, Prisma, Inngest dev, review UI, one portable FFmpeg. Modal does range fetch, ASR, scene/loudness and face analysis. Neon holds state, B2 holds artefacts. Colab is one optional notebook in `experiments/`, never in the pipeline. |
-| **Is freeing 4 GB on C: genuinely necessary?** | **No.** The adopted design needs **~1.6 GB** free, and 1.59 GB was measured at the decision date. 4 GB was the requirement for *local ASR*, which is not part of this design. Freeing ~1 GB is cheap insurance, not a precondition. |
+| **Is freeing 4 GB on C: genuinely necessary?** | **No.** The adopted design's **total footprint is ~1.6 GB** — that is occupancy, and it includes the already-present `node_modules`. The largest single operation needs only **~620 MiB** free, against a **1 GiB operating reserve**. 4 GB was the requirement for *local ASR*, which is not part of this design. |
 
 The short version: **the laptop should be a control and review surface, not an analysis computer.** The repo is already 80% built that way. The one exception the decisions introduced is rendering: it stays local, because it is short, needs no GPU, and produces the artefact a human has to look at anyway.
 
@@ -28,7 +28,7 @@ These supersede §13. **None of them has been implemented.**
 |---|---|---|
 | 1 | **Architecture: Option 4 hybrid** — thin local laptop, Modal for media analysis, Inngest for durable orchestration, Neon for state, Backblaze B2 for artefacts. | No new services. The heavy data plane lives on Modal; the laptop keeps the control plane and the review surface. |
 | 2 | **Modal: existing free credits only.** No intentional overage, no new subscription, no spending-limit increase. | Every GPU dispatch is gated on remaining allowance, not on good intentions. |
-| 3 | **Rendering: local**, using one portable FFmpeg build in a project-local `tools/ffmpeg/` folder. No system install; nothing reinstalled. | ~200 MB on disk. The laptop must be awake for the render step only, not for analysis. |
+| 3 | **Rendering: local**, using one portable FFmpeg build in a project-local `tools/ffmpeg/` folder. No system install; nothing reinstalled. | ~200 MiB of binaries, budgeted at 224 MiB. The laptop must be awake for the render step only, not for analysis. |
 | 4 | **Disk: proceed with the current C: space**, enforced by preflight. | Every write is preceded by a measurement and a requirement calculation. Refuse rather than squeeze. |
 | 5 | **Colab: experiments only.** One optional notebook under `experiments/`, never in the pipeline. | No Inngest integration, no app dispatch, no fallback worker, no paid upgrades. |
 
@@ -36,7 +36,7 @@ Two further constraints were fixed at the same time:
 
 **Modal hard cap — $24 of the $30 monthly allowance, $6 held as buffer.** The app tracks month-to-date spend from **measured GPU seconds × the applicable rate** (not from the pre-job estimate, which is used only for the fit check), refuses any dispatch whose estimate — including cold starts and retries — would cross the remaining budget, and separately requires a manual "Modal dashboard checked" confirmation before each dispatch. The cap cannot be raised from code; it is a configuration value only the operator edits. The ledger resets against the **real credit renewal period**, not an assumed calendar boundary, and holds the period key so an unverified anchor pauses rather than guesses.
 
-**FFmpeg audit result — negative.** No usable FFmpeg exists on this machine (§1.5). The only binary present is Playwright's stripped VP9-only build: no H.264, no AAC, no libass, no `ffprobe`. Decision 3 therefore means exactly one portable build is downloaded once into the project, checksum-verified, and reduced to `ffmpeg.exe` + `ffprobe.exe`.
+**FFmpeg audit — corrected 2026-11-23.** The first pass (§1.5) missed a working build inside the project's own Python venv: `imageio_ffmpeg` ships a 9.0.2 essentials binary (100.5 MiB) with libx264, AAC, libass and `drawtext` — but **no `ffprobe`**, and in a path `pip install` can replace. Decision 3 still means one portable, project-owned pair: gyan 9.1 essentials, downloaded once, SHA-256 verified against the publisher's checksum, selectively extracted to `ffmpeg.exe` + `ffprobe.exe`. The venv binary is left untouched.
 
 ---
 
@@ -52,7 +52,7 @@ Two further constraints were fixed at the same time:
 | Node | v24.12.0 (runs `.ts` tests natively) |
 | Frontend on disk | 866.8 MB total — `node_modules` 688.4 MB, `.next` 176.4 MB |
 
-Free space readings taken across two days: **1.01 GB**, **3.82 GB**, **1.23 GB**, **1.59 GB**. Nothing in this repo changed by 2.8 GB, so something on the machine (pagefile/temp growth) reclaims and re-takes space. That volatility is the reason the preflight measures at run time instead of trusting a constant, and the reason §6 treats 1.6 GB as a line to check rather than a guarantee.
+Free space readings taken across two days: **1.01 GB**, **3.82 GB**, **1.23 GB**, **1.59 GB**, and **3.68 GiB** on 2026-11-23 after Windows reclaimed `TEMP`. Nothing in this repo changed by 2.8 GB, so something on the machine reclaims and re-takes space. That volatility is the reason the preflight measures at run time instead of trusting a constant, and the reason §6 separates total footprint from free space.
 
 ### 1.2 What runs where today
 
@@ -97,29 +97,20 @@ From the official Colab FAQ (`research.google.com/colaboratory/faq.html`), read 
 
 A job dispatcher that hands work to a Colab VM and collects results is, in plain terms, a remote-controlled distributed worker. That is the exact category the free tier reserves the right to terminate.
 
-### 1.5 FFmpeg audit (2026-11-22) — negative
+### 1.5 FFmpeg audit (2026-11-22, corrected 2026-11-23)
 
-Decision 3 depends on a working FFmpeg, so this was checked before anything else. Read-only scan of: `PATH` and `where.exe`, the Windows uninstall registry (HKLM, WOW6432Node, HKCU), `C:\ffmpeg`, `Program Files` and `Program Files (x86)`, Chocolatey, WinGet links, Scoop, `%LOCALAPPDATA%\Programs`, `AppData`, Downloads / Desktop / Documents (folders *and* archives), `node_modules`, the project's Python virtualenvs, `imageio-ffmpeg` bundles, and WSL.
+Decision 3 depends on a working FFmpeg, so this was checked before anything else. Read-only scan of: `PATH` and `where.exe`, the Windows uninstall registry (HKLM, WOW6432Node, HKCU), `C:\ffmpeg`, `Program Files` and `Program Files (x86)`, Chocolatey, WinGet links, Scoop, `%LOCALAPPDATA%\Programs`, `AppData`, Downloads / Desktop / Documents (folders *and* archives), `node_modules`, WSL — and, after the first pass proved incomplete, the project's own `ai-podcast-clipper-backend/.venv`.
 
-Exactly one binary exists:
+**The first pass was wrong.** It checked two adjacent virtualenvs but not this project's, and concluded that no FFmpeg existed. Two builds do exist:
 
-```
-C:\Users\SAMSUNG\AppData\Local\ms-playwright\ffmpeg-1013\ffmpeg-win64.exe   3,998,720 bytes
-```
+| Binary | Size | Verdict |
+|---|---|---|
+| `…\ms-playwright\ffmpeg-1013\ffmpeg-win64.exe` | 3,998,720 B | `--disable-everything`: VP9/mjpeg/png/webm only. No H.264, AAC, libass, `drawtext` or `ffprobe`. **Unusable.** |
+| `…\ai-podcast-clipper-backend\.venv\Lib\site-packages\imageio_ffmpeg\binaries\ffmpeg-win-x86_64-v9.0.2.exe` | 105,423,872 B | gyan 9.0.2 essentials, static: libx264, AAC, libass, `drawtext`, `scale`/`crop`/`pad`. **Works — but has no `ffprobe`**, and lives where `pip install` can replace it. |
 
-It is Playwright's internal recorder build, configured with `--disable-everything` and re-enabled only for mjpeg decode, VP9/libvpx, png, webm and image2. Therefore:
+So the honest statement is: a capable encoder already exists on this machine; a **project-owned, version-pinned `ffmpeg.exe` + `ffprobe.exe` pair does not**.
 
-| Need | Present? |
-|---|---|
-| H.264 encode (libx264) | **no** |
-| AAC encode | **no** |
-| `libass` / `ass` / `subtitles` filter | **no** |
-| `drawtext` | **no** |
-| `ffprobe` (for segment verification) | **no** — the file does not exist |
-
-It cannot render a 9:16 H.264 clip, cannot burn Anton captions, and cannot verify a downloaded segment's real duration. It is also replaced or removed whenever Playwright updates. **It is not usable and will not be used.**
-
-The consequence is recorded in §0.1: one portable full build, downloaded once into `ai-podcast-clipper-saas/tools/ffmpeg/`, checksum-verified, `ffplay.exe` deleted, `ffmpeg.exe` + `ffprobe.exe` kept. This is the only download the adopted architecture adds, and it is preflight-gated like every other write.
+The consequence is recorded in §0.1: gyan 9.1 essentials, one 113.93 MiB archive, SHA-256 verified against the publisher's checksum, **selectively** extracted so only `ffmpeg.exe` and `ffprobe.exe` land in `ai-podcast-clipper-saas/tools/ffmpeg/`. The venv binary is left untouched as a fallback. This is the only download the adopted architecture adds, and it is preflight-gated like every other write.
 
 ---
 
@@ -128,7 +119,7 @@ The consequence is recorded in §0.1: one portable full build, downloaded once i
 | | Control plane | Data plane — analysis | Data plane — render |
 |---|---|---|---|
 | What | Next.js, Prisma, Inngest, approval UI, DB rows | range fetch, ASR, scene detect, face track | one approved 20–45 s clip, 9:16, burned captions |
-| Size | kilobytes of state | gigabytes of media, minutes of GPU | tens of MB in, a few MB out |
+| Size | kilobytes of state | gigabytes of media, minutes of GPU | tens of MB in, ~30 MB out |
 | Needs | always-on-ish, durable | bursty, disposable, survives disconnect | laptop awake for seconds; restartable |
 | Where it lives (**decided**) | laptop + Neon + Inngest | Modal | **laptop, portable FFmpeg** |
 
@@ -138,7 +129,7 @@ Three transfer rules follow from the existing design and apply to every option:
 
 - **URL sources:** the analysis worker fetches only `[start, end]` with `yt-dlp --download-sections`, straight from YouTube/Twitch. The video never lands on the laptop, and never lands in B2. Only audio (3–7 MB), transcript (0.3–1 MB) and rendered clips (3–8 MB) are stored.
 - **Uploads:** the file is already in B2; the worker streams the chunk range, or the app issues a presigned ranged GET for the approved segment.
-- **Render:** the laptop pulls only the approved `[start, end]` range (3–8 MB), writes one output under a temp directory, uploads it, and deletes the directory. It never downloads the source.
+- **Render:** the laptop pulls only the approved `[start, end]` range (20–45 MB at typical 1080p bitrates), writes one output under a temp directory, uploads it, and deletes the directory. It never downloads the source.
 
 That is how "no whole-video download to my laptop" is satisfied without new infrastructure.
 
@@ -312,30 +303,44 @@ This is Option 2's control plane with one deliberate difference: **the laptop re
 |---|---|---|
 | Next.js, Prisma, Inngest dev, browser, approval UI, **probe + render via portable ffmpeg** | range fetch, ASR, scene/loudness, face track | Neon, B2 |
 
-### Exact local disk arithmetic
+### Disk arithmetic: footprint vs free space
+
+Two different numbers are easy to confuse, so they are separated here.
+
+**Total project footprint** — everything the repository may occupy at once on disk:
 
 | Component | Bytes |
 |---|---|
-| `node_modules` (already there) | 688 MB |
-| `.next` build cache (measured 176 MB; allow growth) | 300 MB |
-| Portable FFmpeg (`ffmpeg.exe` + `ffprobe.exe`, `ffplay` deleted) | 200 MB |
-| Render working set for one 45 s 9:16 clip (source range + audio + ASS + output) | 160 MB |
-| Safety margin | 256 MB |
-| **Total to keep free** | **1,604 MiB ≈ 1.57 GB — plan for 1.6 GB** |
+| `node_modules` (already present) | 688 MiB |
+| `.next` ceiling (176 MiB present; +124 MiB allowed) | 300 MiB |
+| Portable FFmpeg pair (`ffmpeg.exe` + `ffprobe.exe`) | 224 MiB |
+| Render working set, one 45 s 9:16 clip | 160 MiB |
+| Safety margin | 256 MiB |
+| **Total footprint** | **1,628 MiB ≈ 1.6 GB** |
 
-That is the honest figure, and it is higher than the "0.6–0.9 GB" in the first draft of this document — that draft assumed rendering stayed on Modal. Measured free space at the decision date was **1.59 GB**, so the machine sits **exactly on the line**. The preflight, not this table, decides each operation, and §1.1 explains why a table can never be trusted here.
+**Free space actually required at a moment in time** — only the bytes not already on disk:
 
-What keeps it survivable at the line:
+| Situation | Free space |
+|---|---|
+| Install FFmpeg (224 working set + 256 margin) | **480 MiB** |
+| Render one clip (160 + 256) | **416 MiB** |
+| Render while the dev server grows `.next` (+124) | **~604 MiB** |
+| Peak during a full-archive extraction (if selective extraction fails) | **~672 MiB** |
+| **Operating reserve to leave untouched** | **1,024 MiB** |
 
-- **One clip at a time.** The 160 MB render working set never multiplies.
+So the machine does **not** need 1.6 GB free — that is occupancy. It needs ~620 MiB for the largest single operation, and 1 GiB as a reserve. Measured free space at the decision date was 1.59 GiB, and 3.68 GiB on 2026-11-23, both comfortably above the reserve; the earlier "exactly on the line" reading was an artefact of conflating the two figures.
+
+What keeps it survivable:
+
+- **One clip at a time.** The 160 MiB render working set never multiplies.
 - **Project-local temp directories**, deleted after the clip is uploaded to B2 and the upload verified. A failed render leaves its directory for inspection; a successful one leaves nothing.
-- **No whole-video download, ever.** A render pulls only the approved `[start, end]` range, which is 3–8 MB of source for a 45 s clip.
-- **No models or datasets on this disk.** ASR weights live in the Modal Volume. The only large addition is the 200 MB FFmpeg build, downloaded once.
-- **Refuse, don't squeeze.** If measured free space is below the calculated requirement, the operation does not start; it pauses and reports what would need to be freed.
+- **No whole-video download, ever.** A render pulls only the approved `[start, end]` range: 20–45 MB at typical 1080p bitrates.
+- **No models or datasets on this disk.** ASR weights live in the Modal Volume. The only large addition is the 224 MiB FFmpeg pair, downloaded once.
+- **Refuse, don't squeeze.** If measured free space is below the calculated requirement — or below the 1 GiB reserve — the operation does not start; it pauses and reports what would need to be freed.
 
 ### Transfer
 
-Only `[start, end]` is fetched from the origin, audio and transcript go to B2, and the laptop pulls just the approved range — 3–8 MB — to render. Nothing else large lands here.
+Only `[start, end]` is fetched from the origin, audio and transcript go to B2, and the laptop pulls just the approved range — 20–45 MB at typical 1080p bitrates — to render. Nothing else large lands here.
 
 ### Why this is still the best fit
 
@@ -348,7 +353,7 @@ Only `[start, end]` is fetched from the origin, audio and transcript go to B2, a
 
 ### What local rendering costs you
 
-- ~200 MB permanent (FFmpeg) plus ~160 MB transient per clip.
+- ~200 MiB permanent (the FFmpeg pair, budgeted at 224 MiB) plus ~160 MiB transient per clip.
 - The laptop must be awake and idle enough to encode for a few seconds to a minute per clip.
 - The FFmpeg build becomes something the project owns and pins. It is checksum-verified once and never auto-updated, because a silent FFmpeg upgrade is exactly how "it worked yesterday" happens.
 - If the build is ever lost, rendering blocks until it is restored — but analysis, review and ranking keep working, because they do not depend on it.
@@ -373,7 +378,7 @@ Accepting Modal's **$30 credit allowance with a card behind it** as the only "fr
 | Free limits | unpublished, variable, 12 h cap | $30/mo credits, then billed | free allowance, then billed; card required | $30/mo credits, hard-stopped at $24 |
 | New service | yes (policy dependency) | no | yes (host, registry) | no |
 | Architecture change | large, unverifiable | 4 focused changes | largest | 4 focused changes + local renderer |
-| Local disk needed | ~1.6 GB | ~1.6 GB | ~0.6 GB | **~1.6 GB** |
+| Local footprint / free needed | 2.0 GB / 1.0 GB | 1.6 GB / 0.6 GB | 1.2 GB / 0.4 GB | **1.6 GB / 0.6 GB** |
 
 ---
 
@@ -417,21 +422,22 @@ No paid Google Cloud resource is recommended. If one is ever needed, it will com
 
 ## 10. Is freeing 4 GB on C: genuinely necessary?
 
-**No.** The number came from a design where the laptop does everything, including local ASR:
+**No.** The number came from a design where the laptop does everything, including local ASR. The table below separates the two figures that matter:
 
-| Design | Free space needed | 1.59 GB (measured) | 1.9 GB | 4 GB |
+| Design | Total footprint | Largest single operation | 1.59 GiB (measured) | 4 GB |
 |---|---|---|---|---|
-| Local ASR + local render (original plan) | ~2.5 GB | no | no | yes |
-| Remote ASR + **local render (adopted)** | **~1.6 GB** | **on the line** | yes | yes |
-| Remote ASR + remote render | ~1.3 GB | yes | yes | yes |
-| All-cloud incl. orchestration | ~0.6 GB | yes | yes | yes |
+| Local ASR + local render (original plan) | ~2.0 GB | ~1.0 GB | yes, thin | yes |
+| Remote ASR + **local render (adopted)** | **1,628 MiB** | **~604 MiB** (1 GiB reserve) | yes | yes |
+| Remote ASR + remote render | ~1,244 MiB | ~380 MiB | yes | yes |
+| All-cloud incl. orchestration | ~0.3 GB | ~256 MiB | yes | yes |
 
 So:
 
-- **4 GB is not required** for the adopted hybrid. It buys comfort, not capability.
-- **1.59 GB is exactly at the requirement**, which is why decision 4 is *proceed with preflight* rather than *proceed and hope*. The preflight is what converts "on the line" into a safe operating point: it measures, computes, and refuses.
-- **~1 GB of headroom is still worth having** opportunistically, because free space on this machine has swung from 1.01 to 3.82 to 1.23 to 1.59 GB in two days, and a render that aborts halfway wastes the work.
-- Freeing space is **cheap and reversible**: TEMP held 2.41 GB at the last measurement and is the obvious first target; Windows Disk Cleanup and `npm cache clean --force` are next. **None of that is done automatically** — the app never deletes personal files or clears Windows folders, and this investigation did not either.
+- **4 GB is not required** for the adopted hybrid, and neither is 1.6 GB of *free* space. The 1.6 GB is the repository's total footprint, most of which (`node_modules`) is already on disk.
+- **The binding constraint is the reserve, not the footprint.** 1 GiB free is the operating floor; the largest single operation plus margin is ~604 MiB.
+- **1.59 GiB measured at the decision date cleared the reserve by ~570 MiB**, and 3.68 GiB on 2026-11-23 clears it by 2.7 GiB. The earlier claim that the machine sat "exactly on the line" was wrong, and is corrected here.
+- **~1 GB of headroom is still worth having** opportunistically, because free space on this machine has swung from 1.01 to 3.82 to 1.23 to 1.59 GiB to 3.68 GiB in three days, and a render that aborts halfway wastes the work.
+- Freeing space is **cheap and reversible**: `TEMP` held 2.41 GB at one measurement and 1.43 GB at another, so Windows is already reclaiming it. **None of that is done automatically** — the app never deletes personal files or clears Windows folders, and this investigation did not either.
 - Freeing 4 GB becomes **genuinely necessary only if** you later decide to run `faster-whisper` locally, or to hold a whole uploaded video on this machine. Both remain avoidable.
 
 ---
@@ -441,7 +447,7 @@ So:
 **Option 4 as described in §6 is the design.** The order below is dependency order, not calendar order, and every step is gated on explicit approval; the ticket breakdown lives in `TICKETS.md`.
 
 1. **Laptop stays thin for analysis.** Next.js + Prisma + Inngest dev + review UI. No torch, no ASR models, no local media pipeline. The only local media tool is the pinned portable FFmpeg in `tools/ffmpeg/`.
-2. **FFmpeg first, because rendering depends on it.** One portable build, checksum-verified, reduced to `ffmpeg.exe` + `ffprobe.exe`, wired into preflight so the app reports honestly when it is missing.
+2. **FFmpeg first, because rendering depends on it.** One portable build (gyan 9.1 essentials, 113.93 MiB archive), SHA-256 verified against the publisher, selectively extracted so only `ffmpeg.exe` + `ffprobe.exe` land in `tools/ffmpeg/`, wired into preflight so the app reports honestly when either is missing.
 3. **Disk preflight before every write.** Measure free space, compute the requirement for the specific operation (download, extract, render, temp), refuse if short, and never delete personal files to make room.
 4. **Modal split** (Phase 3 scope): `transcribe_chunk`, range download, `spawn()` + poll, one section per container call, `/v1/health`. Rendering is **not** part of this split — it is local.
 5. **$24 ledger and dispatch gate.** Measured GPU seconds × the rate actually used, cold starts and retries included in the fit check, hard refuse at the threshold, manual dashboard confirmation per dispatch, reset only on the verified renewal anchor.
@@ -480,4 +486,4 @@ Measurement commands used were read-only: disk/volume queries, directory sizes, 
 | Anton font | Captions need it; it is not installed. | Approve one ~100 KB OFL download (TICKETS.md O-03). Until it exists, the renderer fails loudly rather than substituting a default face. |
 | Existing `step.fetch` 408 | `src/inngest/functions.ts:62` still holds a request open through `step.fetch`. | Replaced by dispatch-and-poll (TICKETS.md). |
 
-**Approval gate:** nothing in `TICKETS.md` starts until you say so. The first two tickets — **T-000** (commit the current tree as a rollback point) and **T-001** (the ~200 MB FFmpeg build) — need their own explicit yes because they change the repo and write to disk. No GPU job, no paid call, no dependency install, no code change before that.
+**Approval gate:** nothing in `TICKETS.md` beyond **T-000** and **T-001** starts without your explicit yes. T-000 (rollback commit, `9a1082a`) and T-001 (the 113.93 MiB FFmpeg archive) are approved and executed. No GPU job, no paid call, no dependency install, and no schema change has happened.

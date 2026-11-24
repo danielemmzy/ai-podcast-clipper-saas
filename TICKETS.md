@@ -46,46 +46,53 @@ These are acceptance criteria for **every** ticket, not separate work:
 
 *Decisions 3 and 4. Everything else depends on this milestone.*
 
-### T-000 · Commit the current tree as a checkpoint
+### T-000 · Commit the current tree as a checkpoint — **DONE**
 **Size:** S · **Spend:** none · **Depends on:** approval
-The repo's last commit is "MIT license"; Phase 0 and every doc since are uncommitted. There is no rollback point before implementation begins.
-**Acceptance:** working tree committed (or a branch/tag created) so M1 can be reverted cleanly; no file contents changed.
-**Risk:** none, but it touches git history — needs your yes.
+The repo's last commit was "MIT license"; Phase 0 and every doc since were uncommitted. There was no rollback point before implementation began.
+**Result:** commit `9a1082a` — "checkpoint: phase 0 pipeline core, docs and architecture decisions", 59 files, +8,341 / −66, 728 KB. No `.env`, `.modal`, key or private-key file was staged. The nested `ai-podcast-clipper-backend/asd` gitlink remains dirty, as before.
 
-### T-001 · Portable FFmpeg, pinned and verified
-**Size:** M · **Spend:** $0 (bandwidth only) · **Depends on:** T-000, explicit approval to write ~200 MB
-The audit (§1.5 of `CLOUD_EXECUTION_OPTIONS.md`) found no usable FFmpeg. Playwright's build has no H.264, AAC, libass or `ffprobe`.
-**Files:** `tools/ffmpeg/{ffmpeg.exe,ffprobe.exe,CHECKSUMS.txt}`, `scripts/install-ffmpeg.mjs`, `scripts/check-tools.mjs`
+### T-001 · Portable FFmpeg, pinned and verified — **DONE**
+**Size:** M · **Spend:** $0 (bandwidth only) · **Depends on:** T-000, explicit approval to write ~224 MiB
+The corrected audit (§1.5 of `CLOUD_EXECUTION_OPTIONS.md`) found a working 9.0.2 encoder inside the backend `.venv` but **no `ffprobe`** anywhere, and nothing project-owned or version-pinned.
+**Files:** `tools/ffmpeg/{ffmpeg.exe,ffprobe.exe,INSTALL.txt}`, `scripts/install-ffmpeg.mjs`, `scripts/check-tools.mjs`
+**Pinned source:** `https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip` (119,467,219 B = 113.93 MiB), SHA-256 `b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd`, published at the sibling `.zip.sha256` URL. No GPG signature is published; HTTPS + SHA-256 is the available integrity check.
 **Acceptance:**
-- A pinned release URL and its published checksum are written down **before** extraction; a mismatch aborts and removes the staging directory.
-- Preflight runs first: `requirementFor("installTools")` = 456 MiB (200 + 256 margin). Below that, it refuses and says how much is missing.
-- Download → extract to a project-local staging dir → verify → move into `tools/ffmpeg/`. A partial install is impossible: no file lands in `tools/ffmpeg/` unless the whole build verified.
-- Only `ffmpeg.exe` and `ffprobe.exe` are kept. `ffplay.exe`, docs and extra DLLs are deleted.
-- `ffmpeg -encoders` reports `libx264` and `aac`; `-filters` reports `ass` (or `subtitles`); `ffprobe -version` works.
-- `check-tools.mjs` flips both from "missing" to "ok" and prints the resolved path.
+- The release URL and published checksum are written down **before** extraction; a mismatch aborts and removes the staging directory.
+- Preflight runs first: `requirementFor("installTools")` = 480 MiB (224 + 256 margin), **and** `hasOperatingReserve()` must hold (1 GiB stays free after the write). Below either, it refuses and says how much is missing.
+- Download → verify → extract to a project-local staging dir → verify capabilities → move into `tools/ffmpeg/`. A partial install is impossible: no file lands in `tools/ffmpeg/` unless the whole build verified.
+- Only `ffmpeg.exe` and `ffprobe.exe` are kept. `ffplay.exe`, docs and extra DLLs are discarded during extraction, never written.
+- `ffmpeg -encoders` reports `libx264` and `aac`; `-filters` reports `ass`, `subtitles`, `drawtext`, `scale`, `crop`, `pad`; `ffprobe -version` works.
+- A generated 1 s test clip is rendered and then probed end to end.
+- The original `imageio_ffmpeg` binary in the backend `.venv` is left untouched.
+- `check-tools.mjs` teaches itself `tools/ffmpeg/` and flips both from "missing" to "ok" (T-002).
 **Tests:** checksum-mismatch abort; interrupted extraction leaves no `tools/ffmpeg/`; resolver error is typed, not `ENOENT`.
-**Open:** the exact build (gyan.dev full vs BtbN) is a one-line choice at execution time; both are ~150–200 MB and libass-enabled.
+**Resolved:** gyan 9.1 essentials was chosen over BtbN (195.95 MiB) and over reusing the venv binary (no `ffprobe`, `pip`-replaceable).
 
-### T-002 · FFmpeg resolution and typed failures
+### T-002 · FFmpeg resolution and typed failures — **DONE**
 **Size:** S · **Spend:** none · **Depends on:** T-001
 **Why:** a missing binary must fail at preflight with an actionable message, not mid-render with a spawn error.
 **Acceptance:** one resolver, order = `FFMPEG_PATH`/`FFPROBE_PATH` env override → `tools/ffmpeg/` → `PATH`. It never downloads and never installs. `check-tools` shows which source won. Missing → typed `ToolMissingError` naming the ticket that fixes it.
+**Result:** `src/lib/pipeline/tools.ts` (`resolveTool`, `findProjectToolsDir`, `ToolMissingError`, ticket `T-001`) plus `src/lib/pipeline/disk-space.ts` (`measureFreeBytes`, PowerShell-backed on Windows, `statfs` elsewhere, typed `DiskMeasurementError`). `check-tools.mjs` now prints `project: <path>` for both binaries and `measured via powershell`; a broken env override fails loudly instead of falling back. 14 new tests.
 
-### T-003 · Recalibrate and harden disk preflight
+### T-003 · Recalibrate and harden disk preflight — **DONE**
 **Size:** M · **Spend:** none · **Depends on:** T-002
 **Why:** `disk.ts` was written when analysis ran locally, so it reserves a 900 MiB `chunkWorkingSet` the laptop no longer needs. The gate must describe the adopted split.
 **Files:** `src/lib/pipeline/disk.ts`, its tests
 **Acceptance:**
-- Local stages are `installTools` (200 MiB), `render` (160 MiB), `safetyMargin` (256 MiB), and a new `upload`/temp stage if needed.
+- Local stages are `installTools` (224 MiB), `render` (160 MiB), `safetyMargin` (256 MiB), and a new `upload`/temp stage if needed.
+- `OPERATING_RESERVE` = 1,024 MiB is enforced as a post-write check, separate from the per-stage gate: an operation refuses if it would leave less than 1 GiB free.
+- The module never treats the 1,628 MiB **total footprint** as free-space demand. Only new bytes are gated: install 480 MiB, render 416 MiB, render with `.next` growth ~604 MiB, worst-case full extraction ~672 MiB.
 - `analysis` stops gating the laptop and becomes a **remote-side** check (a container writes its own chunk); the local gate never blocks on disk the laptop will not use.
 - Free space is measured at call time, never cached across operations.
 - Refusal message states stage, required, free, shortfall, and non-destructive options. It never offers to delete anything.
 - Boundary tests: exactly at requirement (pass), 1 byte under (refuse), negative/0 free (refuse, no divide-by-zero).
 **Tests:** existing disk suite plus the boundaries above; assert no `fs.rm` in the module.
+**Result:** `REMOTE_STAGES` + `isRemoteStage` make `analysis` a reported requirement rather than a local gate; `preflightDisk` now returns `gated` and only enforces remote-only stages when `scope: "remote"` is passed. `check-tools` gates `render` only and prints an INFO line for analysis. Boundary tests added for `render` and `installTools` (exact pass, 1 byte under refuses), plus a source assertion that `disk.ts` imports no `node:fs` and contains no `rm`/`unlink`/`rmdir`. Budgets unchanged (900/160/400/224/256) and now locked by assertions. Live measurement is unchanged: `disk.ts` stays pure and `measureFreeBytes` keeps no cache.
 
-### T-004 · Temp lifecycle and project-only sweep
+### T-004 · Temp lifecycle and project-only sweep — **DONE**
 **Size:** S · **Spend:** none · **Depends on:** T-003
 **Acceptance:** each render gets `<project>/.tmp/render/<renderId>/`. It is deleted only after the upload is verified (size + ETag). A failed render keeps its directory and records why. The sweep only removes directories under `.tmp/` older than a configured age, refuses any path outside that root, and never follows symlinks.
+**Result:** `src/lib/pipeline/temp.ts` — strict render ids (`[A-Za-z0-9][A-Za-z0-9_-]{0,63}`), `assertInsideTempRoot` containment re-check, `.clipper-temp` ownership marker written by `createRenderDir`, symlink refusal in both cleanup and sweep, idempotent cleanup (`absent` on second call), `recordRenderFailure` writes `FAILED.txt` and keeps the directory, and `sweepTempRoot` handles only `.tmp/render/*` and `.tmp/ffmpeg-install-<pid>` with a default 24 h window. `install-ffmpeg.mjs` now marks its staging directory. Caller contract: pass `uploadVerified: true` only after size + ETag are checked (T-007 supplies that).
 
 ---
 
@@ -107,7 +114,7 @@ The audit (§1.5 of `CLOUD_EXECUTION_OPTIONS.md`) found no usable FFmpeg. Playwr
 
 ### T-007 · Local renderer core
 **Size:** L · **Spend:** $0 (CPU) · **Depends on:** T-001, T-004
-**Open sub-decision:** Node spawning FFmpeg directly (recommended — Node already exists, no Python runtime needed on the laptop, and perception stays remote) **or** a Python module in the existing backend venv, which the plan originally named `app/media/render.py`. Pick one before starting; the recommended path needs no new runtime.
+**Decided:** **Node spawns FFmpeg** via `child_process` with an **argv array and no shell** (paths contain spaces). No Python renderer: the backend `main.py` builds a `modal.App(...)` at import time and its render path lives in a Modal class, and the local venv has no `torch`/`whisperx`/`ffmpegcv` — reusing it would fight decision 1. Safeguards: `windowsHide: true`, progress from `-progress pipe:1` (never stderr scraping), an explicit timeout, and `taskkill /pid <pid> /T /F` on abort so no orphan encoder holds the temp file open.
 **Acceptance:** 1080×1920, H.264 High, yuv420p, AAC 128 kbps, `+faststart`; duration ≤45 s and within ±0.2 s of the approved interval; crop/pad policy documented and deterministic; one render at a time; refuses when FFmpeg is missing or disk is short; progress is observable.
 **Tests:** fixture render → exact dimensions, duration tolerance, audio+video streams present; second concurrent request is rejected; disk-short request never spawns ffmpeg.
 
@@ -265,7 +272,7 @@ The audit (§1.5 of `CLOUD_EXECUTION_OPTIONS.md`) found no usable FFmpeg. Playwr
 | O-01 | Set `modalCreditPeriodStart` from the Modal dashboard's actual renewal date | T-019 boundary behaviour | Until set, the ledger pauses at the boundary instead of resetting |
 | O-02 | Approve the eight eval URLs (≤2 h each) | T-030 | `fixtures/sources.json` is all `null`, `approvedByOperator: false` |
 | O-03 | Allow the Anton font download (~100 KB, OFL) | T-008 | Captions need it; the renderer must not substitute a default face |
-| O-04 | Optional: free ~1 GB (TEMP / Disk Cleanup) | nothing | Cheap insurance; not required. The app never does this itself |
+| O-04 | Optional: free ~1 GB (TEMP / Disk Cleanup) | nothing | Cheap insurance; not required. Largest single operation is ~604 MiB. The app never does this itself |
 
 ---
 
@@ -273,7 +280,7 @@ The audit (§1.5 of `CLOUD_EXECUTION_OPTIONS.md`) found no usable FFmpeg. Playwr
 
 Known stale text, to fix in a single doc pass — **not** part of any ticket above:
 
-- `IMPLEMENTATION_PLAN.md` §4 conclusion: "4 GB floor, 25 GB comfortable" describes local ASR. The adopted design's floor is ~1.6 GB.
+- `IMPLEMENTATION_PLAN.md` §4 conclusion: "4 GB floor, 25 GB comfortable" describes local ASR. The adopted design's **total footprint** is ~1,628 MiB and its largest single operation needs ~604 MiB free, against a 1 GiB operating reserve. The earlier "~1.6 GB floor" conflated footprint with free space; corrected in `CLOUD_EXECUTION_OPTIONS.md` §6 and §10.
 - §12 Phase 1 file list still names `app/media/render.py`, `app/main.py` `/v1/render`, and `scripts/install-tools.ps1`. Rendering is local (T-007) and tools are installed by T-001.
 - §12 Phase 6 exit criterion "peak disk < 700 MB" assumed remote render; the local figure is 160 MiB working set + margin.
 - §13 lists ffmpeg as "must install"; it is now a pinned portable build in the project.
@@ -284,4 +291,4 @@ Known stale text, to fix in a single doc pass — **not** part of any ticket abo
 
 ## 12. The gate
 
-Nothing above starts without an explicit yes. The first two tickets that touch disk — **T-000** (a commit) and **T-001** (the ~200 MB FFmpeg download) — need their own approval, in that order. No GPU job, no paid API call, no dependency install, no schema push, and no code change happens before that.
+Nothing above starts without an explicit yes. **T-000** (commit `9a1082a`) and **T-001** (gyan 9.1 FFmpeg pair) are approved and executed. Every later ticket — starting with T-002 — needs its own approval. No GPU job, no paid API call, no dependency install, no schema push, and no further code change happens before that.

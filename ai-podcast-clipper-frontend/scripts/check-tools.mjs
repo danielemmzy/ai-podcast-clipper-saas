@@ -13,12 +13,14 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, statfsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 
+import { measureFreeBytes } from "../src/lib/pipeline/disk-space.ts";
 import { formatBytes, preflightDisk } from "../src/lib/pipeline/disk.ts";
+import { resolveTool, ToolMissingError } from "../src/lib/pipeline/tools.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(here, "..");
@@ -59,12 +61,6 @@ function probe(command, args = ["--version"]) {
   }
 }
 
-/** Free bytes on the volume that holds `target`, measured now. */
-function freeBytesAt(target) {
-  const stats = statfsSync(target);
-  return Number(stats.bavail) * Number(stats.bsize);
-}
-
 /** True if an Anton font file is installed in any of the usual Windows places. */
 function findAntonFont() {
   const candidates = [
@@ -93,11 +89,30 @@ function row(name, requiredFor, present, detail) {
 }
 
 // --- media tools -----------------------------------------------------------
-const ffmpeg = probe("ffmpeg", ["-version"]);
-row("ffmpeg", "Phase 1 render", ffmpeg.present, ffmpeg.detail);
+// The resolver decides which copy wins: env override, then the project-local
+// pair, then PATH. Reporting the source is the point — "present" alone hides
+// whether the portable pair is actually the one being used.
+function mediaToolRow(name, requiredFor) {
+  try {
+    const resolved = resolveTool(name);
+    const result = probe(resolved.path, ["-version"]);
+    row(
+      name,
+      requiredFor,
+      result.present,
+      `${resolved.source}: ${resolved.path} — ${result.detail}`,
+    );
+  } catch (error) {
+    if (error instanceof ToolMissingError) {
+      row(name, requiredFor, false, error.message);
+      return;
+    }
+    throw error;
+  }
+}
 
-const ffprobe = probe("ffprobe", ["-version"]);
-row("ffprobe", "Phase 1 segment verification", ffprobe.present, ffprobe.detail);
+mediaToolRow("ffmpeg", "Phase 1 render");
+mediaToolRow("ffprobe", "Phase 1 segment verification");
 
 const ytdlp = probe("yt-dlp", ["--version"]);
 row("yt-dlp", "Phase 1 URL adapters", ytdlp.present, ytdlp.detail);
@@ -125,8 +140,10 @@ if (python.present) {
 row("faster-whisper", "Phase 3 local ASR (optional)", asrPresent, asrDetail);
 
 // --- disk ------------------------------------------------------------------
-const freeBytes = freeBytesAt(projectRoot);
-const analysis = preflightDisk({ stage: "analysis", freeBytes });
+// Measured now, through the Windows-aware helper. Node's statfs is not used.
+// Only local stages gate: analysis runs on the remote worker.
+const reading = measureFreeBytes(projectRoot);
+const freeBytes = reading.bytes;
 const render = preflightDisk({ stage: "render", freeBytes });
 
 // --- output ----------------------------------------------------------------
@@ -148,10 +165,9 @@ for (const r of rows) {
 }
 
 console.log("");
-console.log(`disk free at project volume: ${formatBytes(freeBytes)}`);
-for (const verdict of [analysis, render]) {
-  console.log(`  ${verdict.ok ? "PASS" : "FAIL"}  ${verdict.message}`);
-}
+console.log(`disk free at project volume: ${formatBytes(freeBytes)} (measured via ${reading.source})`);
+console.log(`  ${render.ok ? "PASS" : "FAIL"}  ${render.message}`);
+console.log("  INFO  analysis runs on the remote worker; laptop free space does not gate it.");
 
 const missingPhase1 = rows.filter(
   (r) => r.requiredFor.startsWith("Phase 1") && !r.present,
@@ -167,10 +183,10 @@ if (missingPhase1.length === 0) {
   );
 }
 
-if (!analysis.ok) {
-  console.log("Analysis gate: refuses to start until there is more free space.");
+if (!render.ok) {
+  console.log("Render gate: refuses to start until there is more free space.");
 }
 
-if (strict && (missingPhase1.length > 0 || !analysis.ok)) {
+if (strict && (missingPhase1.length > 0 || !render.ok)) {
   process.exitCode = 1;
 }
