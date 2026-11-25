@@ -1,0 +1,97 @@
+# Batch plan
+
+Dependency-aware grouping of the remaining tickets. Written after **M2**
+(`52cbe15`), which closed T-005 and T-006.
+
+The rule this file encodes: stop only for money, missing operator input, or a
+risk that needs authorisation. Everything else proceeds in the largest batch
+that is safe to land together.
+
+---
+
+## 1. Dependency graph (only what is not done)
+
+```
+M1 (T-000..T-004) ......................... DONE
+M2 (T-005, T-006) ......................... DONE
+                                            |
+        +-----------------------------------+-----------------------------------+
+        |                                   |                                   |
+        v                                   v                                   v
+  BATCH A: local render              BATCH B: worker client            BATCH C: ingestion
+  T-007 renderer core                T-016 gateway HTTP client         T-011 adapter registry
+    |                                T-017 health + pre-dispatch        (+ fixture adapter)
+    +--> T-008 captions (O-03)       T-018 persist transcripts once
+    +--> T-009 ffprobe verify        T-019 $24 ledger + gate (O-01)
+        |                                   |
+        +--> T-010 upload+cleanup            +--> T-021 signals --> T-022 Gemini --> T-023 rank
+                                                    |
+                                                    v
+                                            T-024 review UI --> T-025 approval --> T-026 second pass
+                                                    |
+                                                    v
+                                            T-027 sequential queue --> T-028 retention --> T-029 B2 guard
+                                                    |
+                                                    v
+                                            T-030 eval (O-02) --> T-031 7 h stream
+```
+
+T-014 (upload source UI) hangs off T-011 and is independent of B and C.
+
+## 2. Why these groupings
+
+| Batch | Tickets | Shared machinery | Why they can land together |
+|---|---|---|---|
+| **A** | T-007, T-008\*, T-009, T-010 | `tools/ffmpeg`, `temp.ts`, `disk.ts`, `RenderRequest`, `RenderJob` | One code path: plan → spawn → probe → upload → clean. Splitting them leaves a renderer nobody can verify or store. |
+| **B** | T-016, T-017, T-018, T-019 | `WorkerGateway`, `contracts.ts`, `chunk-store.ts`, `cost.ts`, `quota.ts`, `Approval`/`QuotaLedger` | One wire format, one set of fakes, one dispatch gate. A gateway without a ledger can spend money; a ledger without a gateway has nothing to gate. |
+| **C** | T-011, T-014 | `contracts.ts` probe types, registry | Registry first, upload adapter second; both are offline-testable. |
+| **D** | T-021, T-022, T-023 | chunk evidence, candidate caps | Needs real transcripts (Batch B + a GPU run). |
+| **E** | T-024, T-025, T-026 | review UI, `Feedback`, `Approval` | Needs candidates from D. |
+| **F** | T-027, T-028, T-029 | render queue, retention, B2 guard | Needs A and E. |
+| **G** | T-030, T-031 | eval harness | Needs F and O-02. |
+
+\* T-008's ASS generation and font resolution land in A; the burn test needs
+the font (O-03), so the burn is gated, not stubbed.
+
+## 3. Batching rules
+
+1. One migration per batch at most, and only when the batch needs it. A and B
+   need none: every field already exists in `schema.prisma`.
+2. New modules reuse the existing ports (`WorkerGateway`, `ChunkRunStore`,
+   `S3Client`) instead of inventing parallel abstractions.
+3. Tests use the real FFmpeg pair for exactly one synthetic fixture, and fakes
+   for everything network- or GPU-shaped.
+4. Full suite + `tsc --noEmit` + `next build` at the end of each batch, once.
+5. Ticket status and result text are updated as part of the batch, not after.
+
+## 4. Operator inputs and the exact question each one answers
+
+| ID | Needed for | What I need from you | Guess I will not make |
+|---|---|---|---|
+| O-01 | T-019 boundary | Modal dashboard → workspace billing/settings: the plan name, the included-credit amount, and the **exact current period start and renewal date** as displayed (plus the timezone shown). Say whether credits reset on the 1st or on an account-anniversary date. | "It is probably the 1st of the month." |
+| O-02 | T-030 | 8 URLs, each ≤2 h, with duration, language, and a one-line rights statement per URL. Must be public, not live, not members-only, not DRM. | Any URL, or "use something public". |
+| O-03 | T-008 burn | Approval to fetch **one** file, `Anton-Regular.ttf` + `OFL.txt`, from the google/fonts repository, pinned by SHA-256 (~150 KB). | Substituting a system font. |
+| O-05 | T-012/T-013 | Approval to fetch the `yt-dlp` Windows binary (~17 MB) and pin its SHA-256. Not installed today. | Shelling out to an unpinned download. |
+| O-06 | T-015/T-020/T-030 | Explicit approval per real Modal dispatch (GPU, costs money). Every dispatch also needs the dashboard confirmation row required by T-019. | Any dispatch on the assumption that a previous yes covers it. |
+
+## 5. Cost and disk envelope per batch
+
+| Batch | Modal | Local CPU | Network | Disk (new bytes) |
+|---|---|---|---|---|
+| A | none | a few seconds per fixture render | none | < 10 MiB (`in` + `out` fixtures) |
+| B | none | none | none (fake HTTP server on loopback) | < 1 MiB |
+| C | none | none | none | < 1 MiB |
+| D | **bounded, needs approval** | none | Gemini free tier | per chunk |
+| E–F | none | render time | B2 writes | 160 MiB working set |
+| G | **bounded, needs approval** | none | B2 + Gemini | per source |
+
+The $24 cap (T-019) is not touched by A, B or C.
+
+## 6. Status
+
+| Batch | State |
+|---|---|
+| A | **done** — T-007, T-009, T-010 complete; T-008 built but the burn waits on O-03 |
+| B | in progress |
+| C | queued, fully unblocked |
+| D–G | blocked on B/C plus O-01..O-03, O-06 |
