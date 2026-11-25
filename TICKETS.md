@@ -147,10 +147,12 @@ The corrected audit (§1.5 of `CLOUD_EXECUTION_OPTIONS.md`) found a working 9.0.
 
 *Decision 1's boundaries: public sources only, no DRM, no private/subscriber-only, no auth circumvention.*
 
-### T-011 · Adapter registry and probe contract
+### T-011 · Adapter registry and probe contract — **DONE**
 **Size:** M · **Spend:** none · **Depends on:** T-005
 **Acceptance:** `{base,registry,fixture}` with one interface; adding a provider requires no change outside the adapter directory; probe returns kind, duration, title, providerId or a typed rejection (`LIVE`, `PRIVATE`, `DRM`, `UNKNOWN`); fixture adapter works offline.
 **Tests:** registry resolves each kind; unknown kind rejected; fixture probe is deterministic.
+**Files:** `src/lib/sources/{types,base,registry,upload,youtube,twitch,fixture,url,index}.ts`, `tests/sources/registry.test.ts`, `tests/sources/url.test.ts`
+**Result:** One `SourceAdapter` interface (`kind`, declared `capabilities`, `probe`, pure `planRange`) and one registry. The registry refuses a duplicate kind at construction, refuses an unregistered kind by name, and gates `probe`/`planRange` on declared capabilities before calling the adapter — a missing feature is a typed `UnsupportedCapabilityError`, never a late crash. Probe output is re-parsed with `SourceMetaSchema`, the kind is checked, and availability is applied by the registry (`LIVE` → `DRM` → `PRIVATE` → `AUTH_REQUIRED`). Plans are data (`ranged-http` | `yt-dlp-sections`) and are rejected if they move the requested range, exceed the duration, or carry an empty locator. Range requests are refused when inverted, negative or past the end; a fetched segment must be within ±2 s (`RANGE_TOLERANCE_SEC`). The upload adapter declares `probe: false` and plans `sources/<sourceId>/original`; YouTube and Twitch are registered but refuse with O-05/T-013 named; the fixture adapter is deterministic and can be constructed unavailable so the rejection path is testable offline. URL parsing canonicalises YouTube watch/shorts/live/youtu.be and Twitch `/videos/<id>` links, and refuses playlists, clips, live channels and wrong hosts with typed codes. 22 tests.
 
 ### T-012 · YouTube adapter
 **Size:** M · **Spend:** $0 (bandwidth) · **Depends on:** T-011
@@ -161,9 +163,12 @@ The corrected audit (§1.5 of `CLOUD_EXECUTION_OPTIONS.md`) found a working 9.0.
 **Size:** M · **Spend:** $0 · **Depends on:** T-011
 **Acceptance:** VOD probe and range fetch as above; chat replay parsed into per-chunk message density; chat failure returns `None` and the pipeline continues (chat is a signal, never a dependency).
 
-### T-014 · Upload path + source creation UI
+### T-014 · Upload path + source creation UI — **DONE (intake)**
 **Size:** M · **Spend:** none · **Depends on:** T-011
 **Acceptance:** uploads already in B2 are read by **ranged GET** for the approved segment; the UI requires an explicit rights confirmation before a source becomes `READY`; a private/unlisted URL cannot be submitted as public.
+**Files:** `src/lib/sources/upload-intake.ts`, `src/lib/sources/intake-machine.ts`, `src/actions/sources.ts`, `src/components/source-intake.tsx`, `src/components/dashboard-client.tsx`, `src/app/dashboard/page.tsx`, `tests/sources/upload-intake.test.ts`, `tests/sources/intake-machine.test.ts`
+**Result:** Uploads validate in both browser and backend (MP4/MOV/MP3/M4A/WAV, 500 MiB inclusive; empty, oversize, unknown and missing-rights refused). `beginSourceUpload` creates a `CREATED` source and presigns exactly one PUT to the deterministic `sources/<id>/original` key; the browser transfers with XHR progress. `confirmSourceUpload` HEADs the object, requires a non-empty object with the exact recorded byte count, then writes the `source-original` `Artifact` and flips the source to `READY` in one transaction — retries do not duplicate the artifact. The intake reducer makes `ready` reachable only through `CONFIRMED` from `confirming`; a finished PUT, a late progress event or a confirmation in any other state cannot produce completion. Failures carry the step that failed, so a failed verification retries the HEAD without re-uploading. The dashboard lists `Source` rows and keeps legacy uploads separate. URL ingestion stays visibly disabled with the O-05/T-013 explanation. No object was uploaded to B2 and no storage configuration changed. 35 tests; 417 total.
+**Scope note:** this ticket covers upload, verification and source creation. Reading the stored object in approved segments is the scan path's job (T-015/T-020) and is not claimed here.
 
 ---
 

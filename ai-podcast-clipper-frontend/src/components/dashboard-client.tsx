@@ -1,10 +1,15 @@
 "use client";
 
-import Dropzone, { type DropzoneState } from "shadcn-dropzone";
 import type { Clip } from "@prisma/client";
 import Link from "next/link";
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { Loader2 } from "lucide-react";
+
+import { SourceIntake } from "./source-intake";
+import { ClipDisplay } from "./clip-display";
+import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 import {
   Card,
   CardContent,
@@ -12,11 +17,6 @@ import {
   CardHeader,
   CardTitle,
 } from "./ui/card";
-import { Loader2, UploadCloud } from "lucide-react";
-import { useState } from "react";
-import { generateUploadUrl } from "~/actions/s3";
-import { toast } from "sonner";
-import { processVideo } from "~/actions/generation";
 import {
   Table,
   TableBody,
@@ -25,12 +25,63 @@ import {
   TableHeader,
   TableRow,
 } from "./ui/table";
-import { Badge } from "./ui/badge";
-import { useRouter } from "next/navigation";
-import { ClipDisplay } from "./clip-display";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
+
+interface SourceRow {
+  id: string;
+  kind: string;
+  status: string;
+  title: string | null;
+  durationSec: number | null;
+  createdAt: Date;
+}
+
+function formatDuration(seconds: number | null): string {
+  if (seconds === null) return "—";
+  const total = Math.max(0, Math.round(seconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${minutes}:${String(secs).padStart(2, "0")}`;
+}
+
+function SourceStatusBadge({ status }: { status: string }) {
+  switch (status) {
+    case "READY":
+      return <Badge variant="secondary">Ready</Badge>;
+    case "FAILED":
+      return <Badge variant="destructive">Failed</Badge>;
+    case "PAUSED_QUOTA":
+      return <Badge variant="destructive">Paused (quota)</Badge>;
+    case "PAUSED_APPROVAL":
+      return <Badge variant="outline">Awaiting approval</Badge>;
+    case "SCANNING":
+      return <Badge variant="outline">Scanning</Badge>;
+    case "REVIEW":
+      return <Badge variant="outline">In review</Badge>;
+    case "RENDERING":
+      return <Badge variant="outline">Rendering</Badge>;
+    case "DONE":
+      return <Badge variant="secondary">Done</Badge>;
+    case "PROBING":
+      return <Badge variant="outline">Probing</Badge>;
+    default:
+      return <Badge variant="outline">Created</Badge>;
+  }
+}
+
+const KIND_LABEL: Record<string, string> = {
+  UPLOAD: "Upload",
+  YOUTUBE: "YouTube",
+  TWITCH: "Twitch",
+};
 
 export function DashboardClient({
   uploadedFiles,
+  sources,
   clips,
 }: {
   uploadedFiles: {
@@ -41,10 +92,9 @@ export function DashboardClient({
     clipsCount: number;
     createdAt: Date;
   }[];
+  sources: SourceRow[];
   clips: Clip[];
 }) {
-  const [files, setFiles] = useState<File[]>([]);
-  const [uploading, setUploading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const router = useRouter();
 
@@ -52,54 +102,6 @@ export function DashboardClient({
     setRefreshing(true);
     router.refresh();
     setTimeout(() => setRefreshing(false), 600);
-  };
-
-  const handleDrop = (acceptedFiles: File[]) => {
-    setFiles(acceptedFiles);
-  };
-
-  const handleUpload = async () => {
-    if (files.length === 0) return;
-
-    const file = files[0]!;
-    setUploading(true);
-
-    try {
-      const { success, signedUrl, uploadedFileId } = await generateUploadUrl({
-        filename: file.name,
-        contentType: file.type,
-      });
-
-      if (!success) throw new Error("Failed to get upload URL");
-
-      const uploadResponse = await fetch(signedUrl, {
-        method: "PUT",
-        body: file,
-        headers: {
-          "Content-Type": file.type,
-        },
-      });
-
-      if (!uploadResponse.ok)
-        throw new Error(`Upload filed with status: ${uploadResponse.status}`);
-
-      await processVideo(uploadedFileId);
-
-      setFiles([]);
-
-      toast.success("Video uploaded successfully", {
-        description:
-          "Your video has been scheduled for processing. Check the status below.",
-        duration: 5000,
-      });
-    } catch (error) {
-      toast.error("Upload failed", {
-        description:
-          "There was a problem uploading your video. Please try again.",
-      });
-    } finally {
-      setUploading(false);
-    }
   };
 
   return (
@@ -110,7 +112,8 @@ export function DashboardClient({
             Podcast Clipper
           </h1>
           <p className="text-muted-foreground">
-            Upload your podcast and get AI-generated clips instantly
+            Add a recording, review ranked candidates, then render only what you
+            approve
           </p>
         </div>
         <Link href="/dashboard/billing">
@@ -120,79 +123,26 @@ export function DashboardClient({
 
       <Tabs defaultValue="upload">
         <TabsList>
-          <TabsTrigger value="upload">Upload</TabsTrigger>
+          <TabsTrigger value="upload">Sources</TabsTrigger>
           <TabsTrigger value="my-clips">My Clips</TabsTrigger>
         </TabsList>
 
         <TabsContent value="upload">
           <Card>
             <CardHeader>
-              <CardTitle>Upload Podcast</CardTitle>
+              <CardTitle>Add a source</CardTitle>
               <CardDescription>
-                Upload your audio or video file to generate clips
+                Upload a recording you have the rights to. The backend verifies
+                the stored object before the source is marked ready.
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <Dropzone
-                onDrop={handleDrop}
-                accept={{ "video/mp4": [".mp4"] }}
-                maxSize={500 * 1024 * 1024}
-                disabled={uploading}
-                maxFiles={1}
-              >
-                {(dropzone: DropzoneState) => (
-                  <>
-                    <div className="flex flex-col items-center justify-center space-y-4 rounded-lg p-10 text-center">
-                      <UploadCloud className="text-muted-foreground h-12 w-12" />
-                      <p className="font-medium">Drag and drop your file</p>
-                      <p className="text-muted-foreground text-sm">
-                        or click to browse (MP4 up to 500MB)
-                      </p>
-                      <Button
-                        className="cursor-pointer"
-                        variant="default"
-                        size="sm"
-                        disabled={uploading}
-                      >
-                        Select File
-                      </Button>
-                    </div>
-                  </>
-                )}
-              </Dropzone>
+              <SourceIntake />
 
-              <div className="mt-2 flex items-start justify-between">
-                <div>
-                  {files.length > 0 && (
-                    <div className="space-y-1 text-sm">
-                      <p className="font-medium">Selected file:</p>
-                      {files.map((file) => (
-                        <p key={file.name} className="text-muted-foreground">
-                          {file.name}
-                        </p>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                <Button
-                  disabled={files.length === 0 || uploading}
-                  onClick={handleUpload}
-                >
-                  {uploading ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Uploading...
-                    </>
-                  ) : (
-                    "Upload and Generate Clips"
-                  )}
-                </Button>
-              </div>
-
-              {uploadedFiles.length > 0 && (
+              {sources.length > 0 && (
                 <div className="pt-6">
                   <div className="mb-2 flex items-center justify-between">
-                    <h3 className="text-md mb-2 font-medium">Queue status</h3>
+                    <h3 className="text-md font-medium">Your sources</h3>
                     <Button
                       variant="outline"
                       size="sm"
@@ -205,7 +155,55 @@ export function DashboardClient({
                       Refresh
                     </Button>
                   </div>
-                  <div className="max-h-[300px] overflow-auto rounded-md border">
+                  <div className="max-h-[320px] overflow-auto rounded-md border">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Source</TableHead>
+                          <TableHead>Type</TableHead>
+                          <TableHead>Duration</TableHead>
+                          <TableHead>Status</TableHead>
+                          <TableHead>Added</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {sources.map((source) => (
+                          <TableRow key={source.id}>
+                            <TableCell className="max-w-xs truncate font-medium">
+                              {source.title ?? source.id}
+                            </TableCell>
+                            <TableCell className="text-muted-foreground text-sm">
+                              {KIND_LABEL[source.kind] ?? source.kind}
+                            </TableCell>
+                            <TableCell className="text-muted-foreground text-sm">
+                              {formatDuration(source.durationSec)}
+                            </TableCell>
+                            <TableCell>
+                              <SourceStatusBadge status={source.status} />
+                            </TableCell>
+                            <TableCell className="text-muted-foreground text-sm">
+                              {new Date(source.createdAt).toLocaleDateString()}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </div>
+              )}
+
+              {uploadedFiles.length > 0 && (
+                <div className="pt-6">
+                  <div className="mb-2 flex items-center justify-between">
+                    <div>
+                      <h3 className="text-md font-medium">Legacy uploads</h3>
+                      <p className="text-muted-foreground text-xs">
+                        Files processed by the previous pipeline. New uploads
+                        appear under “Your sources”.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="max-h-[240px] overflow-auto rounded-md border">
                     <Table>
                       <TableHeader>
                         <TableRow>
@@ -270,7 +268,7 @@ export function DashboardClient({
               <CardTitle>My Clips</CardTitle>
               <CardDescription>
                 View and manage your generated clips here. Processing may take a
-                few minuntes.
+                few minutes.
               </CardDescription>
             </CardHeader>
             <CardContent>

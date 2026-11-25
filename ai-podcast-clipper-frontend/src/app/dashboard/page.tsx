@@ -37,6 +37,20 @@ export default async function DashboardPage() {
           createdAt: "desc",
         },
       },
+      sources: {
+        orderBy: {
+          createdAt: "desc",
+        },
+        take: 20,
+        select: {
+          id: true,
+          kind: true,
+          status: true,
+          title: true,
+          durationSec: true,
+          createdAt: true,
+        },
+      },
     },
   });
 
@@ -50,6 +64,10 @@ export default async function DashboardPage() {
   }));
 
   return (
-    <DashboardClient uploadedFiles={formattedFiles} clips={userData.clips} />
+    <DashboardClient
+      uploadedFiles={formattedFiles}
+      sources={userData.sources}
+      clips={userData.clips}
+    />
   );
 }
