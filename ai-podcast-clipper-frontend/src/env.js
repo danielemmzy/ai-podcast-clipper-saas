@@ -23,6 +23,22 @@ export const env = createEnv({
     S3_ENDPOINT: z.string().url().optional(),
     PROCESS_VIDEO_ENDPOINT: z.string(),
     PROCESS_VIDEO_ENDPOINT_AUTH: z.string(),
+    /**
+     * T-005 rollback switch. The legacy ingest holds one HTTP request open for
+     * the whole processing call, which is what produced the 408s. When this is
+     * `true` that path refuses to run and the v2 scan path is the only one.
+     * Default `false` keeps the currently working upload/credits flow intact.
+     */
+    FEATURE_SOURCE_V2: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
+    /**
+     * `disabled` (default) means no worker client exists yet — T-016 ships it.
+     * `fake` is the deterministic in-memory gateway, for offline development.
+     * There is deliberately no implicit fallback.
+     */
+    WORKER_GATEWAY: z.enum(["disabled", "fake"]).default("disabled"),
     STRIPE_SECRET_KEY: z.string(),
     STRIPE_SMALL_CREDIT_PACK: z.string(),
     STRIPE_MEDIUM_CREDIT_PACK: z.string(),
@@ -56,6 +72,8 @@ export const env = createEnv({
     S3_ENDPOINT: process.env.S3_ENDPOINT,
     PROCESS_VIDEO_ENDPOINT: process.env.PROCESS_VIDEO_ENDPOINT,
     PROCESS_VIDEO_ENDPOINT_AUTH: process.env.PROCESS_VIDEO_ENDPOINT_AUTH,
+    FEATURE_SOURCE_V2: process.env.FEATURE_SOURCE_V2,
+    WORKER_GATEWAY: process.env.WORKER_GATEWAY,
     NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY:
       process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY,
     STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY,

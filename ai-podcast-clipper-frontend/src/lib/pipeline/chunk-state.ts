@@ -47,6 +47,10 @@ export interface ChunkRecord {
   /** Duration the chunk *should* have, from the layout. */
   expectedDurationSec: number;
   verifiedAt: number | null;
+  /** Optional pass-through metadata; never required for completion. */
+  audioBytes?: number | null;
+  sceneCount?: number | null;
+  rmsPeak?: number | null;
 }
 
 export type ClaimFailure = "terminal" | "busy" | "exhausted";
@@ -56,6 +60,21 @@ export type ClaimResult =
   | { ok: false; reason: ClaimFailure };
 
 export const DEFAULT_STALE_MS = 15 * 60 * 1_000;
+
+/**
+ * One initial attempt plus three retries. That is what makes the documented
+ * 30 s → 120 s → 480 s backoff reachable: the delay is keyed on the attempt
+ * that just failed, so attempts 1..3 wait and attempt 4 is the last one.
+ */
+export const DEFAULT_MAX_ATTEMPTS = 4;
+
+/**
+ * Stable marker written when a chunk runs out of attempts. It is a constant so
+ * reconciliation can recognise "already reported" without a timestamp that
+ * would rewrite the same row every five minutes.
+ */
+export const EXHAUSTED_LAST_ERROR =
+  "attempts exhausted; reset attempts to retry this chunk";
 
 export function isTerminal(status: ChunkStatus): boolean {
   return TERMINAL_STATUSES.includes(status);
@@ -190,10 +209,32 @@ export function completeChunk(chunk: ChunkRecord, now: number): CompleteResult {
   return { ok: true, chunk: { ...chunk, status: "COMPLETED", startedAt: chunk.startedAt, verifiedAt: now } };
 }
 
-/** 30 s, 2 min, 8 min — three attempts, then the chunk is reported failed. */
+/**
+ * 30 s, 2 min, 8 min — the delay before the next attempt, keyed on the attempt
+ * that just failed. With `DEFAULT_MAX_ATTEMPTS = 4` all three delays are used.
+ */
 export function retryDelayMs(attempts: number): number {
   const safeAttempt = Math.max(1, Math.floor(attempts));
   return Math.min(15 * 60 * 1_000, 30_000 * 4 ** (safeAttempt - 1));
+}
+
+/**
+ * Has a failed chunk waited out its backoff? Non-failed chunks are always
+ * "ready" — the caller only asks this after classifying a chunk as retryable.
+ */
+export function retryReady(chunk: ChunkRecord, now: number): boolean {
+  if (chunk.status !== "FAILED") return true;
+  if (chunk.startedAt === null) return true;
+  return now - chunk.startedAt >= retryDelayMs(chunk.attempts);
+}
+
+export interface ReconcileOptions {
+  /**
+   * Enforce the per-attempt backoff before a FAILED chunk is requeued. Chunks
+   * still inside their delay are reported as `active` — an attempt is already
+   * scheduled, it is just not the reconciler's turn yet.
+   */
+  backoff?: boolean;
 }
 
 export interface ReconcileResult {
@@ -214,6 +255,7 @@ export function reconcile(
   chunks: readonly ChunkRecord[],
   now: number,
   staleMs = DEFAULT_STALE_MS,
+  options: ReconcileOptions = {},
 ): ReconcileResult {
   const requeue: string[] = [];
   const exhausted: string[] = [];
@@ -224,8 +266,13 @@ export function reconcile(
 
     // A failed chunk is not "stuck" — it is waiting for its next attempt.
     if (isFailed(chunk.status)) {
-      if (chunk.attempts >= chunk.maxAttempts) exhausted.push(chunk.id);
-      else requeue.push(chunk.id);
+      if (chunk.attempts >= chunk.maxAttempts) {
+        exhausted.push(chunk.id);
+      } else if (options.backoff === true && !retryReady(chunk, now)) {
+        active.push(chunk.id);
+      } else {
+        requeue.push(chunk.id);
+      }
       continue;
     }
 

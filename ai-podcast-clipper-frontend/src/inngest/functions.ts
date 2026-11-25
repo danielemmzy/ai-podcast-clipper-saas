@@ -20,6 +20,15 @@ export const processVideo = inngest.createFunction(
       userId: string;
     };
 
+    // T-005 cutover switch. This handler holds a single POST open for the whole
+    // processing job — the source of the 408s. The replacement is
+    // `scan/chunk.requested` -> scanChunk (dispatch, then poll). The flag is
+    // off by default because the legacy endpoint is still the only deployed
+    // worker; flipping it requires T-016's async client.
+    if (env.FEATURE_SOURCE_V2) {
+      return { skipped: "feature-source-v2" as const, uploadedFileId };
+    }
+
     try {
       const { userId, credits, s3Key } = await step.run(
         "check-credits",
@@ -59,6 +68,8 @@ export const processVideo = inngest.createFunction(
           });
         });
 
+        // LEGACY (T-005): one blocking request for the entire job. Do not add
+        // callers. The v2 path dispatches and polls via `scanChunk`.
         await step.fetch(env.PROCESS_VIDEO_ENDPOINT, {
           method: "POST",
           body: JSON.stringify({ s3_key: s3Key }),

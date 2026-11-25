@@ -100,17 +100,19 @@ The corrected audit (§1.5 of `CLOUD_EXECUTION_OPTIONS.md`) found a working 9.0.
 
 *Decision 1's control plane, decision 3's renderer. No GPU, no network media.*
 
-### T-005 · Replace `step.fetch` with dispatch-and-poll
+### T-005 · Replace `step.fetch` with dispatch-and-poll — **DONE**
 **Size:** L · **Spend:** none · **Depends on:** T-004
 **Why:** `src/inngest/functions.ts:62` holds an HTTP request open through `step.fetch` and fails with `invalid status code: 408`. The gateway contract already models the replacement.
-**Files:** `src/inngest/functions.ts`, new `src/inngest/functions/scan-chunk.ts`
+**Files:** `src/inngest/functions.ts`, `src/inngest/scan-chunk.ts` (the ticket said `src/inngest/functions/scan-chunk.ts`; `functions.ts` already owns that module name, so a sibling directory would make `~/inngest/functions` ambiguous), `src/lib/pipeline/scan-run.ts`, `src/server/chunk-store.ts`, `src/server/gateway-factory.ts`, `src/app/api/inngest/route.ts`, `src/lib/contracts.ts`, `src/env.js`
 **Acceptance:** dispatch returns `202` + `runId` immediately; polling happens in short `step.run` calls with a deadline; **no step holds a request longer than ~30 s**; a slow worker cannot pin an Inngest step; the old function stays gated by `FEATURE_SOURCE_V2` until cutover.
 **Tests:** fake gateway that sleeps 45 s → dispatch returns, poll continues, no step exceeds 30 s (assert on recorded durations); worker never finishing → deadline error, chunk `FAILED`, retryable.
+**Result:** `runScanWorkflow` claims with compare-and-set, dispatches once per attempt (`<chunkId>:<attempt>`), persists the run id, then `step.sleep(20s)` + one short `step.run` poll, 45 times (15 min). Each step's real duration is recorded; the suite asserts every one is under 30 s, that waiting is `step.sleep`, and that the poll count matches. Terminal `done` without a result, with a mismatched chunk id, with `verified: false`, or with a duration more than 2 s off is refused and becomes a retryable `FAILED`. A 15-minute deadline cancels the run and fails the attempt. Duplicate delivery loses the claim and dispatches nothing; a stale `runId` is ignored. `FEATURE_SOURCE_V2` (default `false`) returns early from the legacy `processVideo`; the blocking `step.fetch` is labelled legacy and is unreachable when the flag is on. The production client is still T-016: `resolveWorkerGateway()` refuses unless `WORKER_GATEWAY=fake`, so no real Modal job can be dispatched from this code.
 
-### T-006 · Reconcile stuck chunks
+### T-006 · Reconcile stuck chunks — **DONE**
 **Size:** M · **Spend:** none · **Depends on:** T-005
 **Acceptance:** cron requeues non-terminal chunks past their stale window with backoff 30 s → 120 s → 480 s, capped at 15 min; skips `PENDING` with `startedAt === null`; respects `maxAttempts`; `COMPLETED`/`SKIPPED` are terminal, `FAILED` is retryable; re-enqueue is idempotent (idempotency key includes attempt). Never duplicates `Chunk`/`Candidate` rows.
 **Tests:** kill mid-run then reconcile → exactly one new attempt; double reconcile in the same tick → one requeue.
+**Result:** `reconcileChunks` on `*/5 * * * *` calls `runReconcile` over non-terminal chunks. The pure `reconcile()` gained an opt-in `backoff` mode and `retryReady()`; `DEFAULT_MAX_ATTEMPTS` is `4` (one initial attempt + three retries) so the documented 30/120/480 s chain is actually reachable. Requeue is `UPDATE ... WHERE id, status, attempts, startedAt` (the snapshot); the winner sets `PENDING` with `startedAt = now`, so a lost event is re-detected on the next stale tick. The old run is cancelled before requeueing; a failed cancel is reported and does not block the retry. Exhaustion writes a stable marker once (`markExhausted`), so repeated ticks report the same state without rewriting the row. Tested: stuck → exactly one requeue and one event; two simultaneous ticks → one requeue, one lost race; a claim between list and requeue → no event; completed chunks are never scanned; failed chunks wait out 30/120/480 s; a lost event self-heals after the stale window.
 
 ### T-007 · Local renderer core
 **Size:** L · **Spend:** $0 (CPU) · **Depends on:** T-001, T-004

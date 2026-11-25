@@ -125,6 +125,36 @@ export const ScanChunkRequestSchema = z
   });
 export type ScanChunkRequest = z.infer<typeof ScanChunkRequestSchema>;
 
+/**
+ * What a finished scan must hand back before a chunk is allowed to complete.
+ *
+ * `verified` is the worker's own ffprobe confirmation that the segment it
+ * downloaded matches the range it was asked for. It is deliberately a claim
+ * plus data: the caller re-checks the duration against the chunk's expected
+ * length, so a false claim cannot turn a half-processed chunk into COMPLETED.
+ */
+export const ScanArtifactsSchema = z.object({
+  audioKey: z.string().min(1),
+  audioDurationSec: z.number().finite().positive(),
+  audioBytes: z.number().int().nonnegative().optional(),
+  transcriptKey: z.string().min(1),
+  transcriptHash: z.string().min(1),
+  wordCount: z.number().int().positive(),
+  sceneCount: z.number().int().nonnegative().optional(),
+  rmsPeak: z.number().min(0).max(1).optional(),
+  verified: z.boolean(),
+});
+export type ScanArtifacts = z.infer<typeof ScanArtifactsSchema>;
+
+export const ScanResultSchema = z.object({
+  /** Must match the chunk that was dispatched; a mismatch is a failure. */
+  chunkId: z.string().min(1),
+  artifacts: ScanArtifactsSchema,
+  /** Reported for observability; candidate policies live in ranking (T-023). */
+  candidateCount: z.number().int().nonnegative(),
+});
+export type ScanResult = z.infer<typeof ScanResultSchema>;
+
 export const RunHandleSchema = z.object({
   runId: z.string().min(1),
   state: RunStateSchema,
@@ -132,6 +162,12 @@ export const RunHandleSchema = z.object({
   progress: z.number().min(0).max(1).default(0),
   stage: z.string().min(1).optional(),
   error: z.string().min(1).optional(),
+  /**
+   * Present only on a `done` scan. Optional at the schema level because render
+   * handles also use this shape; the scan workflow enforces that `done` without
+   * a result is a failure.
+   */
+  result: ScanResultSchema.optional(),
 });
 export type RunHandle = z.infer<typeof RunHandleSchema>;
 

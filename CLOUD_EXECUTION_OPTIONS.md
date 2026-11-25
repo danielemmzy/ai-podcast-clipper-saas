@@ -219,7 +219,13 @@ Yes. That is the whole point of the split:
 - The client polls, so no request is held open (fixes the current `408`).
 - `Chunk` rows in Postgres are the source of truth; `reconcile()` re-enqueues anything stuck past its stale window.
 - Inngest keeps run state server-side; if the laptop sleeps, steps resume when it comes back.
-- Retries are bounded (3 attempts, 30 s → 120 s → 480 s) and never duplicate records, because the idempotency key includes the attempt number.
+- Retries are bounded (three retries after the initial attempt: 30 s → 120 s → 480 s) and never duplicate records, because the idempotency key includes the attempt number.
+
+**Implemented (T-005, T-006).** `scanChunk` (`scan/chunk.requested`) claims the chunk with a compare-and-set, dispatches once per attempt (`<chunkId>:<attempt>`), then alternates `step.sleep(20s)` with a separate short `step.run` poll. No step holds a request; a run that has not finished after 45 polls (15 minutes) is cancelled and failed, not waited on. `COMPLETED` is written in one conditional update together with audio key, transcript key/hash, word count and verified duration — an incomplete or unverified result fails the attempt instead.
+
+`reconcileChunks` runs every five minutes (`*/5 * * * *`), requeues non-terminal chunks stuck past 15 minutes and failed chunks past their backoff, cancels the abandoned run first, and depends on the conditional `UPDATE ... WHERE status/attempts/startedAt` — not on the cron being single — for exactly one new attempt per stale chunk. Requeueing sets `startedAt`, so a lost event is re-detected on the next stale tick rather than stranding the chunk.
+
+The legacy `processVideo` path keeps its blocking `step.fetch` only as a rollback path, gated by `FEATURE_SOURCE_V2` (default `false`). The production gateway client is still T-016; until it lands, `scanChunk` refuses to dispatch unless `WORKER_GATEWAY=fake` is set explicitly.
 
 ### Does it talk to the existing stack reliably?
 
@@ -484,6 +490,7 @@ Measurement commands used were read-only: disk/volume queries, directory sizes, 
 | `modalCreditPeriodStart` | The ledger must reset on the real credit renewal, not an assumed calendar month. Guessing would let a month's spend carry over silently. | Set once you read the renewal date from the Modal dashboard. Until then the ledger holds the period key and pauses at the boundary instead of resetting. |
 | Eval source URLs | `fixtures/sources.json` has nine slots, all `url: null`, all `approvedByOperator: false`. Nothing is processed without approval. | You supply the eight ≤2 h sources; the 7 h stream only after those pass. |
 | Anton font | Captions need it; it is not installed. | Approve one ~100 KB OFL download (TICKETS.md O-03). Until it exists, the renderer fails loudly rather than substituting a default face. |
-| Existing `step.fetch` 408 | `src/inngest/functions.ts:62` still holds a request open through `step.fetch`. | Replaced by dispatch-and-poll (TICKETS.md). |
+
+**Closed by T-005/T-006:** the blocking `step.fetch` is no longer the v2 path. `scanChunk` dispatches and polls, `reconcileChunks` sweeps stuck work every five minutes, and the legacy request survives only behind `FEATURE_SOURCE_V2=false`. What remains is the production client (T-016): without it the async path refuses rather than pretending to dispatch.
 
 **Approval gate:** nothing in `TICKETS.md` beyond **T-000** and **T-001** starts without your explicit yes. T-000 (rollback commit, `9a1082a`) and T-001 (the 113.93 MiB FFmpeg archive) are approved and executed. No GPU job, no paid call, no dependency install, and no schema change has happened.
