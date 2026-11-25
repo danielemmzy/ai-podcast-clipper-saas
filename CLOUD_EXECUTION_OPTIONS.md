@@ -208,7 +208,7 @@ But the current endpoint cannot do it as written: `timeout=900`, `retries=0`, wh
 
 1. **Split the app** into `transcribe_chunk` and `render_clip` (the plan already says this).
 2. **Range download**: `yt-dlp --download-sections` for URLs, presigned ranged GET for uploads. No whole-video download.
-3. **Replace the web endpoint with `spawn()` + poll** — dispatch returns a call id immediately, the app polls `FunctionCall`, Inngest never holds a request open. This is the same shape Phase 0's `gateway.ts` already models.
+3. **Replace the blocking endpoint with dispatch-and-poll** — a POST returns a run id immediately, the app polls `GET /v1/runs/:id`, Inngest never holds a request open. This is the same shape Phase 0's `gateway.ts` already models, and T-016 implements it over Modal's HTTP endpoint.
 4. **One section per container call** (12 chunks) rather than one chunk, so the ~40–60 s model load is amortised: 4 cold starts per 7 h job instead of 42.
 
 ### Can it pause and resume?
@@ -225,11 +225,11 @@ Yes. That is the whole point of the split:
 
 `reconcileChunks` runs every five minutes (`*/5 * * * *`), requeues non-terminal chunks stuck past 15 minutes and failed chunks past their backoff, cancels the abandoned run first, and depends on the conditional `UPDATE ... WHERE status/attempts/startedAt` — not on the cron being single — for exactly one new attempt per stale chunk. Requeueing sets `startedAt`, so a lost event is re-detected on the next stale tick rather than stranding the chunk.
 
-The legacy `processVideo` path keeps its blocking `step.fetch` only as a rollback path, gated by `FEATURE_SOURCE_V2` (default `false`). The production gateway client is still T-016; until it lands, `scanChunk` refuses to dispatch unless `WORKER_GATEWAY=fake` is set explicitly.
+The legacy `processVideo` path keeps its blocking `step.fetch` only as a rollback path, gated by `FEATURE_SOURCE_V2` (default `false`). The production gateway client landed in T-016: `WORKER_GATEWAY` is `disabled` by default, `fake` is the in-memory fake for offline development, and `http` uses `WORKER_URL` (+ optional `WORKER_TOKEN`) with every dispatch gated by T-017's `/v1/health` readiness check. There is no implicit fallback; a misconfigured worker looks misconfigured.
 
 ### Does it talk to the existing stack reliably?
 
-Yes, and it already does: bearer-token HTTP, the same B2 S3 client (with the CRC32 workaround for S3-compatible providers), `modal.Secret` for credentials, and Gemini inside the container. Calling it from Inngest is a normal `step.run` around `spawn`, not a long `step.fetch`.
+Yes, and it already does: bearer-token HTTP, the same B2 S3 client (with the CRC32 workaround for S3-compatible providers), `modal.Secret` for credentials, and Gemini inside the container. Calling it from Inngest is a normal `step.run` around a 10-second dispatch (and a separate short poll), not a long `step.fetch`.
 
 ### Transfer
 
@@ -247,7 +247,7 @@ Nothing. There is no browser session to disconnect. The container is managed by 
   - L40S is $0.000542/s ≈ $1.95/h. 7 h of audio at 40× realtime = 630 s compute ≈ **$0.34**, plus 4 cold starts ≈ **$0.47/job**.
   - A T4 ($0.000164/s ≈ $0.59/h) is ~3.3× cheaper and is the right class for ASR alone; if it sustains 40×, a 7 h job is roughly **$0.10–0.25**.
   - At $0.47/job, $30 covers ~60 seven-hour jobs per month. Personal use will not approach that — and the adopted design stops at $24 anyway (§0.1), so the practical figure is ~50.
-- Mitigation, now decided: the credit allowance is treated as a **hard budget of $24**, tracked from measured GPU seconds, with dispatch refused before the remaining budget could be crossed, plus a manual dashboard confirmation per job. `cost.ts` keeps the per-job cap; `quota.ts` becomes the monthly ledger; `modal app stop` remains the manual kill switch.
+- Mitigation, now decided: the credit allowance is treated as a **hard budget of $24**, tracked from measured GPU seconds, with dispatch refused before the remaining budget could be crossed, plus a manual dashboard confirmation per dispatch. `modal-ledger.ts` holds the pure rules (rate table, period resolution, fit check), `modal-gate.ts` makes the confirmation one-shot and refuses over-cap dispatches, and `modal-store.ts` reads/writes `QuotaLedger` and `Approval`. `cost.ts` keeps the per-job cap; `quota.ts` keeps its pause-never-fallback policy for Gemini; `modal app stop` remains the manual kill switch.
 
 ### New service?
 

@@ -92,6 +92,6 @@ The $24 cap (T-019) is not touched by A, B or C.
 | Batch | State |
 |---|---|
 | A | **done** — T-007, T-009, T-010 complete; T-008 built but the burn waits on O-03 |
-| B | in progress |
-| C | queued, fully unblocked |
-| D–G | blocked on B/C plus O-01..O-03, O-06 |
+| B | **done** — T-016, T-017, T-018 complete; T-019 built and tested but pauses at the boundary until O-01 |
+| C | next, fully unblocked |
+| D–G | blocked on C plus O-01..O-03, O-06 |

@@ -1,0 +1,196 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import type {
+  Health,
+  ProbeRequest,
+  RenderRequest,
+  RunHandle,
+  ScanChunkRequest,
+  SourceMeta,
+} from "../../src/lib/contracts.ts";
+import { GatewayUnavailableError } from "../../src/server/gateway.ts";
+import type { WorkerGateway } from "../../src/server/gateway.ts";
+import {
+  WorkerNotReadyError,
+  assessReadiness,
+  withReadiness,
+} from "../../src/server/readiness.ts";
+
+const RUN: RunHandle = { runId: "run-1", state: "running", progress: 0 };
+
+function healthy(overrides: Partial<Health> = {}): Health {
+  return {
+    ffmpeg: true,
+    ffprobe: true,
+    ytdlp: true,
+    fonts: true,
+    diskFreeMb: 5_000,
+    asrLocal: false,
+    asrRemote: true,
+    buildId: "build-7",
+    modelId: "whisper-small-int8",
+    volumeWarm: true,
+    ...overrides,
+  };
+}
+
+interface Stub extends WorkerGateway {
+  calls: string[];
+  health_: Health;
+}
+
+function stub(health: Health): Stub {
+  const calls: string[] = [];
+  const gateway: Stub = {
+    calls,
+    health_: health,
+    async probe(_request: ProbeRequest): Promise<SourceMeta> {
+      calls.push("probe");
+      throw new Error("probe is not part of this test");
+    },
+    async scanChunk(
+      _request: ScanChunkRequest,
+      _key: string,
+    ): Promise<RunHandle> {
+      calls.push("scanChunk");
+      return RUN;
+    },
+    async getRun(_runId: string): Promise<RunHandle> {
+      calls.push("getRun");
+      return RUN;
+    },
+    async cancelRun(_runId: string): Promise<void> {
+      calls.push("cancelRun");
+    },
+    async render(
+      _request: RenderRequest,
+      _key: string,
+    ): Promise<RunHandle> {
+      calls.push("render");
+      return RUN;
+    },
+    async health(): Promise<Health> {
+      calls.push("health");
+      return gateway.health_;
+    },
+  };
+  return gateway;
+}
+
+const SCAN: ScanChunkRequest = {
+  sourceId: "source-1",
+  chunkId: "chunk-1",
+  startSec: 0,
+  endSec: 600,
+  asr: "modal",
+};
+
+/* --------------------------------------------------------------- assess */
+
+test("a healthy worker passes every default check", () => {
+  const verdict = assessReadiness(healthy());
+  assert.deepEqual(verdict, { ok: true, reasons: [] });
+});
+
+test("missing binaries and remote ASR are named individually", () => {
+  const verdict = assessReadiness(
+    healthy({ ffmpeg: false, ffprobe: false, asrRemote: false }),
+  );
+
+  assert.equal(verdict.ok, false);
+  assert.equal(verdict.reasons.length, 3);
+  assert.match(verdict.reasons.join("; "), /ffmpeg/);
+  assert.match(verdict.reasons.join("; "), /ffprobe/);
+  assert.match(verdict.reasons.join("; "), /remote ASR/);
+});
+
+test("identity is required by default so a stale image cannot serve", () => {
+  const verdict = assessReadiness(
+    healthy({ buildId: undefined, modelId: undefined }),
+  );
+
+  assert.equal(verdict.ok, false);
+  assert.equal(verdict.reasons.length, 2);
+
+  assert.deepEqual(
+    assessReadiness(healthy({ buildId: undefined, modelId: undefined }), {
+      requireIdentity: false,
+    }),
+    { ok: true, reasons: [] },
+  );
+});
+
+test("a remote disk below the analysis budget is a refusal", () => {
+  const verdict = assessReadiness(healthy({ diskFreeMb: 200 }));
+  assert.equal(verdict.ok, false);
+  assert.match(verdict.reasons.join("; "), /needed for analysis/);
+
+  assert.deepEqual(assessReadiness(healthy({ diskFreeMb: 0 }), { requireDisk: false }), {
+    ok: true,
+    reasons: [],
+  });
+});
+
+test("a cold volume is only a problem when explicitly required", () => {
+  assert.deepEqual(assessReadiness(healthy({ volumeWarm: false })), {
+    ok: true,
+    reasons: [],
+  });
+
+  const verdict = assessReadiness(healthy({ volumeWarm: false }), {
+    requireVolumeWarm: true,
+  });
+  assert.equal(verdict.ok, false);
+  assert.match(verdict.reasons.join("; "), /cold/);
+
+  const unknown = assessReadiness(healthy({ volumeWarm: undefined }), {
+    requireVolumeWarm: true,
+  });
+  assert.equal(unknown.ok, false);
+});
+
+/* ------------------------------------------------------------ withReadiness */
+
+test("a dispatch against an unready worker never reaches it", async () => {
+  const inner = stub(healthy({ ffprobe: false }));
+  const gated = withReadiness(inner);
+
+  await assert.rejects(
+    () => gated.scanChunk(SCAN, "chunk-1:1"),
+    (error: unknown) =>
+      error instanceof WorkerNotReadyError &&
+      error instanceof GatewayUnavailableError &&
+      /ffprobe/.test(error.message),
+  );
+
+  assert.deepEqual(inner.calls, ["health"], "the worker saw no dispatch");
+});
+
+test("a ready worker receives exactly one dispatch", async () => {
+  const inner = stub(healthy());
+  const gated = withReadiness(inner);
+
+  const handle = await gated.scanChunk(SCAN, "chunk-1:1");
+
+  assert.deepEqual(handle, RUN);
+  assert.deepEqual(inner.calls, ["health", "scanChunk"]);
+});
+
+test("polling and cancelling pass through even when the worker went unready", async () => {
+  const inner = stub(healthy({ ffmpeg: false, asrRemote: false }));
+  const gated = withReadiness(inner);
+
+  assert.deepEqual(await gated.getRun("run-1"), RUN);
+  await gated.cancelRun("run-1");
+
+  assert.deepEqual(inner.calls, ["getRun", "cancelRun"], "no health call for cleanup");
+});
+
+test("readiness options are forwarded, so a cold volume can be refused", async () => {
+  const inner = stub(healthy({ volumeWarm: false }));
+  const gated = withReadiness(inner, { requireVolumeWarm: true });
+
+  await assert.rejects(() => gated.scanChunk(SCAN, "chunk-1:1"), WorkerNotReadyError);
+  assert.deepEqual(inner.calls, ["health"]);
+});

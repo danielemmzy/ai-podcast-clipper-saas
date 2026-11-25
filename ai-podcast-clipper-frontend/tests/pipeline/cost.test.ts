@@ -5,10 +5,15 @@ import {
   assertWithinCap,
   breakEvenRealtimeFactor,
   CostCapExceededError,
+  DEFAULT_GPU,
   estimateAsrCost,
   formatUsd,
+  GPU_RATES_USD_PER_SECOND,
   L40S_USD_PER_SECOND,
+  measuredCostUsd,
   requiresApproval,
+  roundUsd4,
+  T4_USD_PER_SECOND,
 } from "../../src/lib/pipeline/cost.ts";
 
 const SEVEN_HOURS_SEC = 25_200;
@@ -16,6 +21,24 @@ const CAP_PER_SOURCE_HOUR = 0.1;
 
 test("the L40S rate matches the measured run", () => {
   assert.equal(L40S_USD_PER_SECOND, 0.000542);
+});
+
+test("the rate table carries the T4 row and the default GPU", () => {
+  assert.equal(T4_USD_PER_SECOND, 0.000164);
+  assert.deepEqual(GPU_RATES_USD_PER_SECOND, {
+    L40S: 0.000542,
+    T4: 0.000164,
+  });
+  assert.equal(DEFAULT_GPU, "L40S");
+});
+
+test("measured GPU seconds price exactly, at four decimal places", () => {
+  assert.equal(measuredCostUsd(300), 0.1626);
+  assert.equal(measuredCostUsd(300, "T4"), 0.0492);
+  assert.equal(measuredCostUsd(0), 0);
+  assert.equal(roundUsd4(0.123_456), 0.1235);
+  assert.throws(() => measuredCostUsd(-1), RangeError);
+  assert.throws(() => measuredCostUsd(Number.NaN), RangeError);
 });
 
 test("7 hours at 40x realtime stays under the cap", () => {

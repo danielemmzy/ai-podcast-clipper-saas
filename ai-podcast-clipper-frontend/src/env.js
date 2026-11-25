@@ -34,11 +34,34 @@ export const env = createEnv({
       .default("false")
       .transform((value) => value === "true"),
     /**
-     * `disabled` (default) means no worker client exists yet — T-016 ships it.
+     * `disabled` (default) means no worker client is configured.
      * `fake` is the deterministic in-memory gateway, for offline development.
-     * There is deliberately no implicit fallback.
+     * `http` uses WORKER_URL (T-016). There is deliberately no implicit
+     * fallback: a misconfigured worker must look misconfigured.
      */
-    WORKER_GATEWAY: z.enum(["disabled", "fake"]).default("disabled"),
+    WORKER_GATEWAY: z.enum(["disabled", "fake", "http"]).default("disabled"),
+    /** Base URL of the Modal worker, e.g. https://workspace--clipper.modal.run */
+    WORKER_URL: z.string().url().optional(),
+    /** Bearer token the worker expects, when it enforces one. */
+    WORKER_TOKEN: z.string().min(1).optional(),
+    /**
+     * T-019. UTC instant at which the Modal included-credit period renews, as
+     * read from the dashboard (O-01). Deliberately has no default: an unset
+     * anchor makes the ledger pause at the boundary instead of guessing a
+     * calendar month.
+     */
+    MODAL_CREDIT_PERIOD_START: z
+      .string()
+      .refine((value) => !Number.isNaN(Date.parse(value)), {
+        message: "MODAL_CREDIT_PERIOD_START must be a parseable date",
+      })
+      .optional(),
+    /**
+     * The application cap. It can be lowered, never raised: values above 24 are
+     * rejected when the ledger is constructed, so the $24 ceiling cannot be
+     * lifted by editing an env file.
+     */
+    MODAL_MONTHLY_CAP_USD: z.coerce.number().positive().default(24),
     STRIPE_SECRET_KEY: z.string(),
     STRIPE_SMALL_CREDIT_PACK: z.string(),
     STRIPE_MEDIUM_CREDIT_PACK: z.string(),
@@ -74,6 +97,10 @@ export const env = createEnv({
     PROCESS_VIDEO_ENDPOINT_AUTH: process.env.PROCESS_VIDEO_ENDPOINT_AUTH,
     FEATURE_SOURCE_V2: process.env.FEATURE_SOURCE_V2,
     WORKER_GATEWAY: process.env.WORKER_GATEWAY,
+    WORKER_URL: process.env.WORKER_URL,
+    WORKER_TOKEN: process.env.WORKER_TOKEN,
+    MODAL_CREDIT_PERIOD_START: process.env.MODAL_CREDIT_PERIOD_START,
+    MODAL_MONTHLY_CAP_USD: process.env.MODAL_MONTHLY_CAP_USD,
     NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY:
       process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY,
     STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY,

@@ -317,6 +317,16 @@ export const HealthSchema = z.object({
   diskFreeMb: z.number().nonnegative(),
   asrLocal: z.boolean(),
   asrRemote: z.boolean(),
+  /**
+   * T-017: identity of the image actually running. Optional at the schema level
+   * because the in-memory fake predates them; the pre-dispatch readiness gate
+   * requires both when a real worker is configured, so a stale container cannot
+   * silently serve last week's model.
+   */
+  buildId: z.string().min(1).optional(),
+  modelId: z.string().min(1).optional(),
+  /** Whether the model cache volume is warm. A cold start is paid time. */
+  volumeWarm: z.boolean().optional(),
 });
 export type Health = z.infer<typeof HealthSchema>;
 

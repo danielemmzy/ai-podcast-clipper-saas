@@ -11,6 +11,44 @@
 /** Modal L40S, measured from the invoice-equivalent rate. */
 export const L40S_USD_PER_SECOND = 0.000542;
 
+/**
+ * Modal T4, published list price. T4 is roughly a third of the L40S rate, but
+ * its throughput is also lower — the rate alone does not make it cheaper per
+ * source hour (T-020 measures that).
+ */
+export const T4_USD_PER_SECOND = 0.000164;
+
+/**
+ * The rates the ledger may price a measured dispatch at. A GPU that is not in
+ * this table cannot be recorded: a typo must not invent a price.
+ */
+export const GPU_RATES_USD_PER_SECOND = {
+  L40S: L40S_USD_PER_SECOND,
+  T4: T4_USD_PER_SECOND,
+} as const;
+export type GpuType = keyof typeof GPU_RATES_USD_PER_SECOND;
+
+export const DEFAULT_GPU: GpuType = "L40S";
+
+/** Money is compared to four decimal places, like the `Decimal(10,4)` column. */
+export function roundUsd4(value: number): number {
+  return Math.round(value * 10_000) / 10_000;
+}
+
+/**
+ * The measured-seconds path: the ledger stores GPU seconds, and this turns them
+ * into dollars at the rate actually used. Never feed it an estimate.
+ */
+export function measuredCostUsd(
+  gpuSeconds: number,
+  gpu: GpuType = DEFAULT_GPU,
+): number {
+  if (!Number.isFinite(gpuSeconds) || gpuSeconds < 0) {
+    throw new RangeError(`gpuSeconds must be a finite number >= 0, got ${gpuSeconds}`);
+  }
+  return roundUsd4(gpuSeconds * GPU_RATES_USD_PER_SECOND[gpu]);
+}
+
 export interface AsrEstimateInput {
   /** Length of audio to transcribe, in seconds. */
   audioSec: number;

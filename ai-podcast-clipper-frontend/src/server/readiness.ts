@@ -1,0 +1,102 @@
+/**
+ * Pre-dispatch readiness (T-017).
+ *
+ * A worker that is up but cannot transcribe is worse than one that is down: the
+ * chunk is claimed, a run is recorded, and fifteen minutes later it fails for a
+ * reason nobody looked at. `withReadiness` asks `/v1/health` before every
+ * dispatch and refuses when the answer is no.
+ *
+ * Health is a read-only GET. Nothing here can start a container, warm a cache
+ * or spend money — the point is to find out, for free, that spending would be
+ * wasted.
+ */
+
+import type { Health } from "../lib/contracts.ts";
+import { MiB } from "../lib/pipeline/disk.ts";
+import { preflightDisk } from "../lib/pipeline/disk.ts";
+import { GatewayUnavailableError } from "./gateway.ts";
+import type { WorkerGateway } from "./gateway.ts";
+
+export interface ReadinessOptions {
+  /** Treat a cold model volume as "not ready". Default false: cold is slow, not broken. */
+  requireVolumeWarm?: boolean;
+  /** Enforce the remote disk budget. Default true. */
+  requireDisk?: boolean;
+  /** Require buildId and modelId so a stale image cannot serve silently. Default true. */
+  requireIdentity?: boolean;
+}
+
+export interface ReadinessVerdict {
+  ok: boolean;
+  reasons: string[];
+}
+
+export class WorkerNotReadyError extends GatewayUnavailableError {
+  readonly reasons: string[];
+
+  constructor(reasons: string[]) {
+    super(`worker is not ready: ${reasons.join("; ")}`);
+    this.name = "WorkerNotReadyError";
+    this.reasons = reasons;
+  }
+}
+
+export function assessReadiness(
+  health: Health,
+  options: ReadinessOptions = {},
+): ReadinessVerdict {
+  const requireDisk = options.requireDisk ?? true;
+  const requireIdentity = options.requireIdentity ?? true;
+  const requireVolumeWarm = options.requireVolumeWarm ?? false;
+  const reasons: string[] = [];
+
+  if (!health.ffmpeg) reasons.push("ffmpeg is missing");
+  if (!health.ffprobe) reasons.push("ffprobe is missing");
+  if (!health.asrRemote) reasons.push("remote ASR is not available");
+
+  if (requireIdentity) {
+    if (health.buildId === undefined) reasons.push("buildId is missing from /v1/health");
+    if (health.modelId === undefined) reasons.push("modelId is missing from /v1/health");
+  }
+
+  if (requireVolumeWarm && health.volumeWarm !== true) {
+    reasons.push("the model volume is cold");
+  }
+
+  if (requireDisk) {
+    // The worker's own disk, not the laptop's: `scope: "remote"` enforces it.
+    const verdict = preflightDisk({
+      stage: "analysis",
+      freeBytes: health.diskFreeMb * MiB,
+      scope: "remote",
+    });
+    if (!verdict.ok) reasons.push(verdict.message);
+  }
+
+  return { ok: reasons.length === 0, reasons };
+}
+
+/**
+ * Wraps a gateway so `scanChunk` is gated on health. Every other method is
+ * passed straight through — polling and cancelling must keep working even when
+ * the worker has gone unready, otherwise cleanup would depend on the thing being
+ * cleaned up.
+ */
+export function withReadiness(
+  gateway: WorkerGateway,
+  options: ReadinessOptions = {},
+): WorkerGateway {
+  return {
+    probe: (request) => gateway.probe(request),
+    render: (request, key) => gateway.render(request, key),
+    getRun: (runId) => gateway.getRun(runId),
+    cancelRun: (runId) => gateway.cancelRun(runId),
+    health: () => gateway.health(),
+    async scanChunk(request, key) {
+      const health = await gateway.health();
+      const verdict = assessReadiness(health, options);
+      if (!verdict.ok) throw new WorkerNotReadyError(verdict.reasons);
+      return gateway.scanChunk(request, key);
+    },
+  };
+}
