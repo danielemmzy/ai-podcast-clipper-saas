@@ -222,17 +222,23 @@ The corrected audit (§1.5 of `CLOUD_EXECUTION_OPTIONS.md`) found a working 9.0.
 
 ## 5. M5 — Signals, discovery, ranking
 
-### T-021 · Scene and loudness signals
+### T-021 · Scene and loudness signals — **PARTIAL (Node contract; remote extraction awaits O-06)**
 **Size:** M · **Spend:** none · **Depends on:** T-018
 **Acceptance:** per-chunk scene boundaries and audio energy computed remotely; stored as evidence, not as candidates; deterministic on the same input.
+**Files:** `src/lib/contracts.ts` (`ChunkObservationsSchema`), `src/lib/pipeline/signals.ts`, `tests/pipeline/signals.test.ts`
+**Result:** The interpretation half is complete and testable without a GPU. `ChunkObservationsSchema` is raw evidence only — global-second scene cuts, RMS samples and optional chat buckets, with a hard 0 dBFS ceiling — and deliberately contains no candidate. `summariseChunkObservations` refuses an inverted window or any timestamp more than ±2 s outside its chunk (the same `RANGE_TOLERANCE_SEC` every range uses), so a worker offset bug fails loudly instead of skewing rank. The summary is relative rather than absolute: loudness is the 95th percentile mapped from a −60 dBFS floor (one door slam cannot lift a chunk; the peak is still kept for `Chunk.rmsPeak`), scene cuts become a rate per minute saturating at 12/min, chat becomes messages per minute saturating at 60/min. Duplicate cuts at the same instant count once, and reversing the input produces an identical summary. **Blocked:** the remote measurement itself is a Modal dispatch (O-06); this ticket owns the contract and the math it will feed.
 
-### T-022 · Gemini discovery with quota pause
+### T-022 · Gemini discovery with quota pause — **PARTIAL (offline client; live call awaits operator key + store/UI)**
 **Size:** L · **Spend:** free tier only · **Depends on:** T-021
 **Acceptance:** ≤3 candidates per chunk, ≤40 per source enforced in the DB; malformed model JSON fails the chunk with no partial insert; quota exhaustion → `PAUSED_QUOTA` + banner explaining what is blocked and when it resets; **no paid model is ever substituted** (assert no network call after exhaustion); data-use disclosure shown before the first call.
+**Files:** `src/lib/pipeline/discovery.ts`, `tests/pipeline/discovery.test.ts`
+**Result:** One model, one contract, no fallback. `GEMINI_FREE_MODEL = "gemini-2.5-flash"` is a single constant, the key travels in `x-goog-api-key` (never the URL), and `responseMimeType: application/json` is requested but not trusted: `parseDiscoveryText` accepts fenced JSON, rejects the whole chunk on any schema issue or any candidate outside the chunk (±2 s), and applies the hard per-chunk cap of 3 by confidence while returning the valid overflow as `dropped` for the audit trail. A `429` **or** a `RESOURCE_EXHAUSTED` body latches the client (`exhausted`, `retry-after` header or `retryDelay` body); every later `discover` throws `QuotaExhaustedError` **without calling `fetch`**, and a test asserts the call count stays at one. A 5xx deliberately does not latch (a later chunk may still succeed) and a 404 is reported rather than routed to another model. `assertGeminiConsent` makes the data-use notice a gate, and `assertSourceCap`/`remainingSourceCapacity` express the 40-per-source limit for the transactional store. Network access is injected, so all of this is tested offline. **Blocked:** the live call needs an operator API key, the consent UI, and a transactional DB store that inserts and re-checks the source cap in one transaction (deferred to the review/store batch); nothing here spends credit.
 
-### T-023 · Dedupe, rank, and cap to 3–8
+### T-023 · Dedupe, rank, and cap to 3–8 — **DONE**
 **Size:** M · **Spend:** none · **Depends on:** T-022
 **Acceptance:** overlap >50% merges keeping the higher score; ranking is deterministic (stable tie-break), diversity-aware, and respects the 3–8 target after validation; 7 h layout yields 4 sections and 42 chunks.
+**Files:** `src/lib/pipeline/selection.ts`, `tests/pipeline/selection.test.ts`
+**Result:** `selectCandidates` is the one place the stages run in order, and the only place that owns the product contract around them: chunk-range check → `validateCandidate` (snapped to word edges) → per-chunk cap of 3 with an explicit score/start/id tie-break → cross-chunk `dedupeCandidates(…, 0.5)` keeping the higher score → `rankAndSelect` limited to a target clamped into 3–8. Pure (no DB, network, clock or randomness), so reversing the input produces byte-identical ranks and scores; a test asserts it. Rejections carry typed `ValidationIssue`s rather than disappearing, capped ids stay visible, and merge records report `{id, intoId, overlap}`. A brief feeds `briefMatchScore` for tie-breaking without touching measured evidence. Empty input is an empty selection, not an error. The 7 h layout test pins 4 sections and 42 chunks. **What remains:** persisting `rank`, `scores` and `mergedIntoId` and surfacing the selection is T-024/T-025, which need the review UI rather than more ranking logic.
 
 ---
 

@@ -1,0 +1,386 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  ConsentRequiredError,
+  DiscoveryHttpError,
+  DiscoveryValidationError,
+  GEMINI_API_BASE,
+  GEMINI_DATA_USE_NOTICE,
+  HARD_MAX_PER_CHUNK,
+  MAX_CANDIDATES_PER_SOURCE,
+  QuotaExhaustedError,
+  SourceCapExceededError,
+  assertGeminiConsent,
+  assertSourceCap,
+  buildDiscoveryPrompt,
+  createDiscoveryClient,
+  parseDiscoveryText,
+  remainingSourceCapacity,
+} from "../../src/lib/pipeline/discovery.ts";
+import type {
+  DiscoveryFetch,
+  DiscoveryFetchResponse,
+} from "../../src/lib/pipeline/discovery.ts";
+
+const CONTEXT = {
+  chunkId: "chunk-1",
+  startSec: 600,
+  endSec: 1_200,
+  durationSec: 7_200,
+  transcript: "[00:10:00] We shipped the pricing page and signups doubled.",
+  minClipSec: 20,
+  maxClipSec: 45,
+  maxPerChunk: 3,
+};
+
+function candidate(
+  startSec: number,
+  confidence: number,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    startSec,
+    endSec: startSec + 30,
+    hook: `Hook at ${startSec}`,
+    title: `Title at ${startSec}`,
+    description: `What happened at ${startSec}`,
+    category: "story",
+    signals: {
+      transcript: 0.6,
+      audio: 0.5,
+      visual: 0.4,
+      chat: 0.3,
+      modelConfidence: confidence,
+    },
+    confidence,
+    evidence: { transcript: "quoted line" },
+    ...overrides,
+  };
+}
+
+function modelText(candidates: unknown[], notes?: string): string {
+  return JSON.stringify({
+    candidates,
+    ...(notes === undefined ? {} : { notes }),
+  });
+}
+
+function envelope(text: string): string {
+  return JSON.stringify({
+    candidates: [{ content: { parts: [{ text }] } }],
+  });
+}
+
+interface FakeResponse {
+  status?: number;
+  body: string;
+  headers?: Record<string, string>;
+}
+
+interface Harness {
+  calls: {
+    url: string;
+    init: { method: string; headers: Record<string, string>; body: string };
+  }[];
+  fetchImpl: DiscoveryFetch;
+}
+
+function harness(responses: FakeResponse[]): Harness {
+  const calls: Harness["calls"] = [];
+  const fetchImpl: DiscoveryFetch = async (url, init) => {
+    calls.push({ url, init });
+    const index = Math.min(calls.length - 1, responses.length - 1);
+    const next = responses[index];
+    if (next === undefined) throw new Error("no fake response configured");
+    const status = next.status ?? 200;
+    const response: DiscoveryFetchResponse = {
+      ok: status >= 200 && status < 300,
+      status,
+      text: async () => next.body,
+      headers: {
+        get: (name: string) => next.headers?.[name.toLowerCase()] ?? null,
+      },
+    };
+    return response;
+  };
+  return { calls, fetchImpl };
+}
+
+/* ----------------------------------------------------------------- prompt */
+
+test("the prompt carries the range, clip window, cap and global-timestamp rule", () => {
+  const prompt = buildDiscoveryPrompt({
+    ...CONTEXT,
+    brief: "pricing strategy",
+    category: "interview",
+  });
+
+  assert.match(prompt, /global seconds 600 to 1200/);
+  assert.match(prompt, /between 20 and 45 seconds/);
+  assert.match(prompt, /at most 3 candidates/i);
+  assert.match(prompt, /GLOBAL timestamps/i);
+  assert.match(prompt, /Operator brief: pricing strategy/);
+  assert.match(prompt, /Category: interview/);
+  assert.match(prompt, /pricing page and signups doubled/);
+  assert.match(prompt, /Return only JSON/);
+});
+
+test("the prompt refuses a per-chunk cap above the product ceiling", () => {
+  assert.throws(
+    () =>
+      buildDiscoveryPrompt({
+        ...CONTEXT,
+        maxPerChunk: HARD_MAX_PER_CHUNK + 1,
+      }),
+    RangeError,
+  );
+});
+
+test("the data-use notice explains the free-tier trade-off", () => {
+  assert.match(GEMINI_DATA_USE_NOTICE, /free tier/i);
+  assert.match(GEMINI_DATA_USE_NOTICE, /No paid model/);
+});
+
+/* ------------------------------------------------------------------ parse */
+
+test("fenced JSON is accepted and notes are preserved", () => {
+  const parsed = parseDiscoveryText(
+    "```json\n" +
+      modelText([candidate(610, 0.8)], "one strong moment") +
+      "\n```",
+    CONTEXT,
+  );
+
+  assert.equal(parsed.candidates.length, 1);
+  assert.equal(parsed.candidates[0]?.startSec, 610);
+  assert.equal(parsed.notes, "one strong moment");
+});
+
+test("invalid JSON fails the chunk", () => {
+  assert.throws(
+    () => parseDiscoveryText("{not json", CONTEXT),
+    DiscoveryValidationError,
+  );
+});
+
+test("a schema violation fails the whole chunk, not one candidate", () => {
+  const broken = candidate(610, 0.8);
+  delete broken.title;
+
+  assert.throws(
+    () => parseDiscoveryText(modelText([candidate(650, 0.7), broken]), CONTEXT),
+    (error: unknown) =>
+      error instanceof DiscoveryValidationError &&
+      error.issues.some((issue) => issue.includes("title")),
+  );
+});
+
+test("a candidate outside the chunk fails the chunk", () => {
+  assert.throws(
+    () => parseDiscoveryText(modelText([candidate(500, 0.9)]), CONTEXT),
+    (error: unknown) =>
+      error instanceof DiscoveryValidationError &&
+      error.issues.some((issue) => issue.includes("outside the chunk")),
+  );
+});
+
+test("more than three candidates are capped deterministically", () => {
+  const parsed = parseDiscoveryText(
+    modelText([
+      candidate(610, 0.5),
+      candidate(650, 0.9),
+      candidate(690, 0.7),
+      candidate(730, 0.8),
+      candidate(770, 0.6),
+    ]),
+    CONTEXT,
+  );
+
+  assert.deepEqual(
+    parsed.candidates.map((item) => item.startSec),
+    [650, 730, 690],
+  );
+  assert.deepEqual(
+    parsed.dropped.map((item) => item.startSec),
+    [610, 770],
+    "dropped candidates keep input order for the audit trail",
+  );
+});
+
+test("an empty response is not a successful empty chunk", () => {
+  assert.throws(
+    () => parseDiscoveryText("   ", CONTEXT),
+    DiscoveryValidationError,
+  );
+});
+
+/* ----------------------------------------------------------------- client */
+
+test("a successful call uses one model, a header key and the JSON mode", async () => {
+  const fake = harness([{ body: envelope(modelText([candidate(610, 0.8)])) }]);
+  const client = createDiscoveryClient({
+    apiKey: "test-key",
+    fetchImpl: fake.fetchImpl,
+  });
+
+  const outcome = await client.discover(CONTEXT);
+
+  assert.equal(fake.calls.length, 1);
+  assert.equal(outcome.candidates.length, 1);
+  assert.equal(outcome.model, "gemini-2.5-flash");
+  assert.equal(outcome.chunkId, "chunk-1");
+
+  const call = fake.calls[0];
+  assert.ok(call);
+  assert.equal(
+    call.url,
+    `${GEMINI_API_BASE}/models/gemini-2.5-flash:generateContent`,
+  );
+  assert.equal(call.init.headers["x-goog-api-key"], "test-key");
+  assert.ok(!call.url.includes("test-key"), "the key never appears in the URL");
+  assert.equal(call.init.method, "POST");
+  assert.match(call.init.body, /responseMimeType/);
+});
+
+test("429 latches the client: the next call makes no request", async () => {
+  const fake = harness([
+    { status: 429, body: "quota", headers: { "retry-after": "42" } },
+  ]);
+  const client = createDiscoveryClient({
+    apiKey: "test-key",
+    fetchImpl: fake.fetchImpl,
+  });
+
+  await assert.rejects(
+    () => client.discover(CONTEXT),
+    (error: unknown) =>
+      error instanceof QuotaExhaustedError && error.retryAfterSec === 42,
+  );
+  assert.equal(client.exhausted, true);
+  assert.equal(client.retryAfterSec, 42);
+
+  await assert.rejects(() => client.discover(CONTEXT), QuotaExhaustedError);
+  assert.equal(fake.calls.length, 1, "exhaustion must not trigger a call");
+});
+
+test("RESOURCE_EXHAUSTED in a non-429 body also pauses the client", async () => {
+  const fake = harness([
+    {
+      status: 403,
+      body: '{"error":{"status":"RESOURCE_EXHAUSTED","details":[{"retryDelay":"30s"}]}}',
+    },
+  ]);
+  const client = createDiscoveryClient({
+    apiKey: "test-key",
+    fetchImpl: fake.fetchImpl,
+  });
+
+  await assert.rejects(
+    () => client.discover(CONTEXT),
+    (error: unknown) =>
+      error instanceof QuotaExhaustedError && error.retryAfterSec === 30,
+  );
+  assert.equal(client.exhausted, true);
+});
+
+test("a server error does not latch, so a later chunk may still try", async () => {
+  const fake = harness([
+    { status: 500, body: "internal error" },
+    { body: envelope(modelText([candidate(610, 0.8)])) },
+  ]);
+  const client = createDiscoveryClient({
+    apiKey: "test-key",
+    fetchImpl: fake.fetchImpl,
+  });
+
+  await assert.rejects(
+    () => client.discover(CONTEXT),
+    (error: unknown) =>
+      error instanceof DiscoveryHttpError && error.status === 500,
+  );
+  assert.equal(client.exhausted, false);
+
+  const outcome = await client.discover(CONTEXT);
+  assert.equal(outcome.candidates.length, 1);
+  assert.equal(fake.calls.length, 2);
+});
+
+test("an unknown model is reported, never silently replaced", async () => {
+  const fake = harness([{ status: 404, body: "model not found" }]);
+  const client = createDiscoveryClient({
+    apiKey: "test-key",
+    model: "gemini-does-not-exist",
+    fetchImpl: fake.fetchImpl,
+  });
+
+  await assert.rejects(() => client.discover(CONTEXT), DiscoveryHttpError);
+  assert.equal(fake.calls.length, 1, "there is no fallback model");
+  assert.equal(client.model, "gemini-does-not-exist");
+});
+
+test("an envelope without usable text is a validation failure", async () => {
+  const fake = harness([
+    { body: JSON.stringify({ candidates: [{ content: { parts: [] } }] }) },
+  ]);
+  const client = createDiscoveryClient({
+    apiKey: "test-key",
+    fetchImpl: fake.fetchImpl,
+  });
+
+  await assert.rejects(
+    () => client.discover(CONTEXT),
+    DiscoveryValidationError,
+  );
+});
+
+test("a blocked prompt is reported with the reason", async () => {
+  const fake = harness([
+    {
+      body: JSON.stringify({ promptFeedback: { blockReason: "SAFETY" } }),
+    },
+  ]);
+  const client = createDiscoveryClient({
+    apiKey: "test-key",
+    fetchImpl: fake.fetchImpl,
+  });
+
+  await assert.rejects(
+    () => client.discover(CONTEXT),
+    (error: unknown) =>
+      error instanceof DiscoveryValidationError &&
+      error.issues.some((issue) => issue.includes("SAFETY")),
+  );
+});
+
+test("an empty API key is refused at construction", () => {
+  assert.throws(
+    () =>
+      createDiscoveryClient({
+        apiKey: "   ",
+        fetchImpl: harness([{ body: "{}" }]).fetchImpl,
+      }),
+    /API key/,
+  );
+});
+
+/* ------------------------------------------------------------ gates/caps */
+
+test("consent is a gate, not a default", () => {
+  assert.throws(() => assertGeminiConsent(false), ConsentRequiredError);
+  assert.doesNotThrow(() => assertGeminiConsent(true));
+});
+
+test("the per-source cap is enforced before an insert", () => {
+  assert.doesNotThrow(() => assertSourceCap(MAX_CANDIDATES_PER_SOURCE - 1, 1));
+  assert.throws(
+    () => assertSourceCap(MAX_CANDIDATES_PER_SOURCE, 1),
+    SourceCapExceededError,
+  );
+  assert.throws(
+    () => assertSourceCap(MAX_CANDIDATES_PER_SOURCE - 1, 2),
+    SourceCapExceededError,
+  );
+  assert.equal(remainingSourceCapacity(MAX_CANDIDATES_PER_SOURCE - 3), 3);
+  assert.equal(remainingSourceCapacity(MAX_CANDIDATES_PER_SOURCE + 1), 0);
+});

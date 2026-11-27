@@ -277,6 +277,38 @@ export const DiscoveryResponseSchema = z.object({
 });
 export type DiscoveryResponse = z.infer<typeof DiscoveryResponseSchema>;
 
+/* ------------------------------------------------------- chunk observations */
+
+/**
+ * What the worker measures about a chunk (T-021). Raw evidence only — scene
+ * cut instants, loudness samples and chat buckets. It is deliberately not a
+ * candidate: a loud moment has to earn a candidate through ranking.
+ *
+ * All timestamps are GLOBAL seconds from the start of the source, matching the
+ * transcript and the layout. Chunk-local times never leave the worker.
+ */
+export const LoudnessSampleSchema = z.object({
+  atSec: z.number().finite().nonnegative(),
+  /** RMS in dBFS, so 0 is full scale and -60 is near silence. */
+  rmsDbfs: z.number().finite().max(0),
+});
+
+export const ChatBucketSchema = z.object({
+  atSec: z.number().finite().nonnegative(),
+  count: z.number().int().nonnegative(),
+});
+
+export const ChunkObservationsSchema = z.object({
+  chunkId: z.string().min(1),
+  sceneCuts: z.array(z.number().finite().nonnegative()).max(5_000),
+  loudness: z.array(LoudnessSampleSchema).max(50_000),
+  /** Absent when the source has no chat replay (an upload, for example). */
+  chat: z.array(ChatBucketSchema).max(50_000).optional(),
+});
+export type ChunkObservations = z.infer<typeof ChunkObservationsSchema>;
+export type LoudnessSample = z.infer<typeof LoudnessSampleSchema>;
+export type ChatBucket = z.infer<typeof ChatBucketSchema>;
+
 /* ------------------------------------------------------------------ render */
 
 export const CaptionChunkSchema = z
