@@ -244,13 +244,17 @@ The corrected audit (§1.5 of `CLOUD_EXECUTION_OPTIONS.md`) found a working 9.0.
 
 ## 6. M6 — Review
 
-### T-024 · Source detail and section progress
+### T-024 · Source detail and section progress — **DONE**
 **Size:** M · **Spend:** none · **Depends on:** T-023
 **Acceptance:** sections 1–2 h are visible with per-section and per-chunk state; a paused/quota state explains itself; no fake progress.
+**Files:** `src/server/candidate-store.ts` (`listReview`), `src/app/dashboard/sources/[id]/page.tsx`, `src/components/source-review.tsx`, `src/components/dashboard-client.tsx`, `tests/server/candidate-store.test.ts`
+**Result:** The detail page shows what the database knows and nothing more. Sections list their real chunk counts (`completed / total`, `failed`), every chunk shows its stored status, attempts and last error, and every candidate shows its rank, effective bounds, score, status and stored evidence. `sectionState` is derived: any failed chunk is `attention`, all-complete with candidates is `review`, all-complete without is `complete-empty`, partial is `scanning`, none is `pending`. There is no percentage bar and no optimistic completion. A quota pause is a dedicated banner explaining that completed chunks are kept and no paid model is substituted; `PAUSED_APPROVAL` and `FAILED` get their own explanations. Source ownership is enforced in the query, so another user's source is a 404. Section rows themselves are created by the scan path (T-015/T-020); until then the page says so instead of inventing sections.
 
-### T-025 · Review and approval
+### T-025 · Review and approval — **DONE (review + gate; the render button lands with T-027)**
 **Size:** L · **Spend:** none · **Depends on:** T-024
 **Acceptance:** approve / nudge / reject writes exact `Feedback` rows; approval is server-enforced — a render request without an `APPROVED` candidate is rejected before any ffmpeg spawn; an approval cannot be consumed twice; boundary nudges snap to word boundaries.
+**Files:** `src/lib/pipeline/review.ts`, `src/server/candidate-store.ts` (`applyReview`, `claimForRender`), `src/server/transcript-words.ts`, `src/actions/review.ts`, `src/components/source-review.tsx`, `tests/pipeline/review.test.ts`, `tests/server/transcript-words.test.ts`
+**Result:** `decideReview` is the single decision point and it is pure: approve is legal from `PROPOSED` (repeat is a no-op), reject is legal before render, and a nudge snaps both edges to stored word timings, re-validates the 20–45 s window and **resets approval** because the clip is no longer the one that was approved. A nudge without a transcript is refused rather than written unsnapped; `transcript-words.ts` reads the already-stored chunk transcript from B2 and never calls ASR. `applyReview` re-reads status and ownership inside a transaction, writes the exact `Feedback` row (`action`, `from*`, `to*`, `reason`) and updates the candidate. `assertRenderable` refuses anything not `APPROVED`, and `claimForRender` consumes approval with one conditional `updateMany` from `APPROVED` to `RENDERED`; a second claim returns `ALREADY_CONSUMED`, tested. The render action is present but gated by `RENDER_QUEUE_ENABLED = false`, so a click cannot spend an approval before T-027 exists; the UI therefore shows approval state and explains that nothing renders automatically yet.
 
 ### T-026 · Second pass without re-transcription
 **Size:** M · **Spend:** free tier only · **Depends on:** T-025

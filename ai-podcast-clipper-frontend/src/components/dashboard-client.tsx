@@ -170,7 +170,12 @@ export function DashboardClient({
                         {sources.map((source) => (
                           <TableRow key={source.id}>
                             <TableCell className="max-w-xs truncate font-medium">
-                              {source.title ?? source.id}
+                              <Link
+                                href={`/dashboard/sources/${source.id}`}
+                                className="hover:underline"
+                              >
+                                {source.title ?? source.id}
+                              </Link>
                             </TableCell>
                             <TableCell className="text-muted-foreground text-sm">
                               {KIND_LABEL[source.kind] ?? source.kind}

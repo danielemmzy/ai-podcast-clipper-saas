@@ -94,5 +94,6 @@ The $24 cap (T-019) is not touched by A, B or C.
 | A | **done** — T-007, T-009, T-010 complete; T-008 built but the burn waits on O-03 |
 | B | **done** — T-016, T-017, T-018 complete; T-019 built and tested but pauses at the boundary until O-01 |
 | C | **done** — T-011 and T-014 (intake) complete; 417 tests, typecheck and build clean. The stored-object range reader belongs to the scan path (T-015/T-020) |
-| D | **offline slice done** - T-023 complete; T-021 contract/interpretation and T-022 client/parser/quota latch/caps complete. Remote extraction waits on O-06; the live Gemini call waits on an operator key plus the consent UI and transactional store. 461 tests, typecheck and build clean |
-| E–G | blocked on D plus O-01..O-03, O-06 |
+| D | **offline slice done** — T-023 complete; T-021 contract/interpretation and T-022 client/parser/quota latch/caps complete. Remote extraction waits on O-06; the live Gemini call waits on an operator key plus the consent UI and transactional store. 461 tests, typecheck and build clean |
+| E | **done** — T-024 and T-025 complete: candidate write planning with the 40-per-source cap, transactional review feedback, word-snapped nudges from stored transcripts, a source review page with real section/chunk state, and a once-only approval gate. The render queue itself is T-027. 499 tests, typecheck and build clean |
+| F–G | blocked on T-027 plus O-01..O-03, O-06 |
