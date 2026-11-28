@@ -11,9 +11,8 @@
  * transcript is missing the nudge is refused with a clear code — the server does
  * not write unsnapped boundaries and does not re-run ASR.
  *
- * Rendering itself is T-027. `requestRender` is the gate that will consume an
- * approval exactly once; until the local queue exists the flag keeps it off, so
- * a click cannot spend an approval on a render that never happens.
+ * Rendering is not part of this module. `~/actions/render` owns the queue: the
+ * preflight, the once-only approval claim and the durable `RenderJob`.
  */
 
 import { revalidatePath } from "next/cache";
@@ -28,9 +27,6 @@ import {
 } from "~/server/transcript-words";
 
 import type { ReviewAction } from "~/lib/pipeline/review";
-
-/** T-027 flips this once the durable local queue exists. */
-const RENDER_QUEUE_ENABLED = false;
 
 const transcriptWords = createS3TranscriptWords({
   db,
@@ -115,46 +111,6 @@ export async function reviewCandidate(input: {
     candidateId: result.candidateId,
     status: result.status,
     noop: result.noop,
-    startSec: result.startSec,
-    endSec: result.endSec,
-  };
-}
-
-/**
- * The render gate. It refuses anything not approved, and consumes the approval
- * with one conditional update so a second request cannot render the same clip.
- * The queue is off until T-027, and the refusal says so instead of pretending
- * to enqueue work.
- */
-export async function requestRender(input: {
-  candidateId: string;
-}): Promise<
-  | { ok: true; candidateId: string; startSec: number; endSec: number }
-  | { ok: false; code: string; message: string }
-> {
-  const userId = await currentUserId();
-  if (userId === null) {
-    return failure("UNAUTHORIZED", "Sign in to render a clip.");
-  }
-  if (!RENDER_QUEUE_ENABLED) {
-    return failure(
-      "RENDER_QUEUE_DISABLED",
-      "The local render queue is not enabled yet (T-027). Approved candidates are kept; nothing is rendered automatically.",
-    );
-  }
-
-  const result = await createPrismaCandidateStore(db).claimForRender({
-    userId,
-    candidateId: input.candidateId,
-  });
-  if (!result.ok) {
-    return failure(result.code, result.message);
-  }
-
-  revalidatePath("/dashboard");
-  return {
-    ok: true,
-    candidateId: result.candidateId,
     startSec: result.startSec,
     endSec: result.endSec,
   };

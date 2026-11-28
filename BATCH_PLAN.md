@@ -96,4 +96,5 @@ The $24 cap (T-019) is not touched by A, B or C.
 | C | **done** — T-011 and T-014 (intake) complete; 417 tests, typecheck and build clean. The stored-object range reader belongs to the scan path (T-015/T-020) |
 | D | **offline slice done** — T-023 complete; T-021 contract/interpretation and T-022 client/parser/quota latch/caps complete. Remote extraction waits on O-06; the live Gemini call waits on an operator key plus the consent UI and transactional store. 461 tests, typecheck and build clean |
 | E | **done** — T-024 and T-025 complete: candidate write planning with the 40-per-source cap, transactional review feedback, word-snapped nudges from stored transcripts, a source review page with real section/chunk state, and a once-only approval gate. The render queue itself is T-027. 499 tests, typecheck and build clean |
-| F–G | blocked on T-027 plus O-01..O-03, O-06 |
+| F | **T-027 done offline** — durable sequential queue (claim + job in one transaction), pure planner with stale recovery and a disk pause that never claims, preflight before the approval is consumed, captions from the stored transcript, presigned `source-original` seeking, and review UI render/queue controls. 557 tests, typecheck and build clean. A real clip still needs O-03 (Anton); URL sources need O-05 (yt-dlp). T-028/T-029 not started |
+| G | blocked on O-01..O-03, O-05, O-06 |

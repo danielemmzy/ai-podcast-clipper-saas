@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Source review (T-024) and approval (T-025).
+ * Source review (T-024), approval (T-025) and local rendering (T-027).
  *
  * The screen shows exactly what the database knows: sections, chunks and their
  * stored states. There is no percentage bar and no optimistic "done" — a chunk
@@ -11,6 +11,10 @@
  * Every action goes through a server action that re-reads the status and writes
  * the feedback row. A nudge needs stored word timings; when they are missing
  * the server refuses and this screen shows why.
+ *
+ * Rendering is deliberately explicit: approving does not render. `Render clip`
+ * runs the preflight and then the queue, and a refusal there leaves the
+ * approval in place so the operator can fix the environment and try again.
  */
 
 import Link from "next/link";
@@ -23,14 +27,18 @@ import {
   Clock,
   Loader2,
   PauseCircle,
+  Play,
+  RefreshCw,
   Scissors,
   X,
 } from "lucide-react";
 
+import { enqueueRender, runRenderQueue } from "~/actions/render";
 import { reviewCandidate } from "~/actions/review";
 import type {
   ReviewCandidateView,
   ReviewChunkView,
+  ReviewRenderJobView,
   ReviewSectionView,
   ReviewView,
 } from "~/server/candidate-store";
@@ -57,14 +65,27 @@ function formatClock(seconds: number | null): string {
   return hours > 0 ? `${hours}:${mm}:${ss}` : `${minutes}:${ss}`;
 }
 
-function CandidateStatusBadge({ status }: { status: string }) {
+function CandidateStatusBadge({
+  status,
+  render,
+}: {
+  status: string;
+  render: ReviewRenderJobView | null;
+}) {
   switch (status) {
     case "APPROVED":
       return <Badge variant="secondary">Approved</Badge>;
     case "REJECTED":
       return <Badge variant="destructive">Rejected</Badge>;
     case "RENDERED":
-      return <Badge>Rendered</Badge>;
+      // The candidate status means "approval consumed"; the job says what
+      // actually happened, so a queued clip is never shown as rendered.
+      if (render?.status === "DONE") return <Badge>Rendered</Badge>;
+      if (render?.status === "RENDERING")
+        return <Badge variant="secondary">Rendering</Badge>;
+      if (render?.status === "QUEUED")
+        return <Badge variant="outline">Queued</Badge>;
+      return <Badge variant="secondary">Approved (consumed)</Badge>;
     case "RENDER_FAILED":
       return <Badge variant="destructive">Render failed</Badge>;
     default:
@@ -117,10 +138,73 @@ function Evidence({ candidate }: { candidate: ReviewCandidateView }) {
   );
 }
 
+/**
+ * What the newest render job says, verbatim.
+ *
+ * The candidate status means "approval consumed"; only the job knows whether
+ * the clip is queued, rendering, uploaded or failed. A queued clip is never
+ * shown as rendered.
+ */
+function RenderJobStatus({ render }: { render: ReviewRenderJobView | null }) {
+  if (render === null) return null;
+
+  if (render.status === "DONE") {
+    return (
+      <div className="mt-2 rounded-md border border-emerald-600/30 bg-emerald-50 p-2 text-xs text-emerald-900">
+        <p className="inline-flex items-center gap-1 font-medium">
+          <Check className="h-3 w-3" />
+          Rendered and uploaded
+        </p>
+        {render.outputKey !== null && (
+          <p className="mt-1 font-mono break-all">{render.outputKey}</p>
+        )}
+        {render.completedAt !== null && (
+          <p className="mt-1">
+            Finished {render.completedAt.slice(0, 16).replace("T", " ")} UTC
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  if (render.status === "FAILED") {
+    return (
+      <div className="border-destructive/40 bg-destructive/5 mt-2 rounded-md border p-2 text-xs">
+        <p className="text-destructive inline-flex items-center gap-1 font-medium">
+          <AlertTriangle className="h-3 w-3" />
+          Render failed
+          {render.attempts > 0
+            ? ` after ${render.attempts} attempt${render.attempts === 1 ? "" : "s"}`
+            : ""}
+        </p>
+        {render.error !== null && (
+          <p className="mt-1 break-words">{render.error}</p>
+        )}
+        <p className="text-muted-foreground mt-1">
+          The queue does not retry a failed clip. Re-approve it to queue a fresh
+          render.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-2 flex items-start gap-2 rounded-md border p-2 text-xs">
+      <Loader2 className="mt-0.5 h-3 w-3 shrink-0 animate-spin" />
+      <span>
+        {render.status === "RENDERING"
+          ? "Rendering on this machine. The queue runs one clip at a time."
+          : "Queued. Run the queue to render it; the job survives a restart."}
+      </span>
+    </div>
+  );
+}
+
 function CandidateCard({
   candidate,
   pending,
   onAction,
+  onRender,
 }: {
   candidate: ReviewCandidateView;
   pending: boolean;
@@ -128,6 +212,7 @@ function CandidateCard({
     action: "approve" | "nudge" | "reject",
     bounds?: { startSec: number; endSec: number },
   ) => void;
+  onRender: (candidateId: string) => void;
 }) {
   const [nudging, setNudging] = useState(false);
   const [startSec, setStartSec] = useState(String(candidate.effectiveStartSec));
@@ -135,10 +220,18 @@ function CandidateCard({
 
   const spent = candidate.status === "RENDERED";
   const failedRender = candidate.status === "RENDER_FAILED";
-  const canReview = !spent && !failedRender;
-  const canNudge = canReview;
+  // A failed render is reviewable again: re-approving is the only way to get a
+  // fresh approval, and the render gate refuses the candidate until then.
+  const canReview = !spent;
+  // Mirrors `assertReviewable`: a nudge is only legal from these states.
+  const canNudge =
+    candidate.status === "PROPOSED" ||
+    candidate.status === "APPROVED" ||
+    candidate.status === "RENDER_FAILED";
   const canApprove = canReview && candidate.status !== "APPROVED";
   const canReject = canReview && candidate.status !== "REJECTED";
+  const canRender = candidate.status === "APPROVED" && !pending;
+  const render = candidate.render;
 
   const submitNudge = () => {
     const start = Number(startSec);
@@ -161,7 +254,7 @@ function CandidateCard({
               </span>
             )}
             <span className="font-medium">{candidate.title}</span>
-            <CandidateStatusBadge status={candidate.status} />
+            <CandidateStatusBadge status={candidate.status} render={render} />
             {candidate.hasUserBounds && <Badge variant="outline">Nudged</Badge>}
           </div>
           <p className="text-muted-foreground mt-1 text-sm">{candidate.hook}</p>
@@ -190,7 +283,7 @@ function CandidateCard({
             onClick={() => onAction("approve")}
           >
             <Check className="mr-1 h-3 w-3" />
-            Approve
+            {failedRender ? "Re-approve" : "Approve"}
           </Button>
           <Button
             size="sm"
@@ -210,6 +303,12 @@ function CandidateCard({
             <X className="mr-1 h-3 w-3" />
             Reject
           </Button>
+          {canRender && (
+            <Button size="sm" onClick={() => onRender(candidate.id)}>
+              <Play className="mr-1 h-3 w-3" />
+              Render clip
+            </Button>
+          )}
         </div>
       </div>
 
@@ -219,6 +318,7 @@ function CandidateCard({
         </p>
       )}
       <Evidence candidate={candidate} />
+      <RenderJobStatus render={render} />
 
       {nudging && (
         <div className="bg-muted/40 mt-3 flex flex-wrap items-end gap-2 rounded-md p-2">
@@ -254,7 +354,7 @@ function CandidateCard({
         </div>
       )}
 
-      {spent && (
+      {spent && render === null && (
         <p className="text-muted-foreground mt-2 text-xs">
           This approval has been consumed. A second render request is refused.
         </p>
@@ -273,6 +373,7 @@ function ChunkRow({
   chunk,
   pending,
   onAction,
+  onRender,
 }: {
   chunk: ReviewChunkView;
   pending: boolean;
@@ -281,6 +382,7 @@ function ChunkRow({
     action: "approve" | "nudge" | "reject",
     bounds?: { startSec: number; endSec: number },
   ) => void;
+  onRender: (candidateId: string) => void;
 }) {
   return (
     <div className="space-y-2">
@@ -321,6 +423,7 @@ function ChunkRow({
               onAction={(action, bounds) =>
                 onAction(candidate.id, action, bounds)
               }
+              onRender={onRender}
             />
           ))}
         </div>
@@ -333,6 +436,7 @@ function SectionCard({
   section,
   pending,
   onAction,
+  onRender,
 }: {
   section: ReviewSectionView;
   pending: boolean;
@@ -341,6 +445,7 @@ function SectionCard({
     action: "approve" | "nudge" | "reject",
     bounds?: { startSec: number; endSec: number },
   ) => void;
+  onRender: (candidateId: string) => void;
 }) {
   return (
     <Card>
@@ -376,12 +481,54 @@ function SectionCard({
               chunk={chunk}
               pending={pending}
               onAction={onAction}
+              onRender={onRender}
             />
           ))
         )}
       </CardContent>
     </Card>
   );
+}
+
+type QueueRunSummary =
+  | { kind: "idle" }
+  | { kind: "paused"; code: "DISK"; message: string }
+  | { kind: "rendered"; jobId: string }
+  | { kind: "failed"; jobId: string; message: string }
+  | { kind: "skipped"; jobId: string };
+
+/**
+ * Turn a queue step into one honest sentence. A paused or skipped job is not a
+ * success, and a failed clip is not retried automatically.
+ */
+function describeRun(run: QueueRunSummary): {
+  kind: "ok" | "error";
+  text: string;
+} {
+  switch (run.kind) {
+    case "rendered":
+      return {
+        kind: "ok",
+        text: "Clip rendered, verified and uploaded to B2.",
+      };
+    case "failed":
+      return {
+        kind: "error",
+        text: `Render failed: ${run.message}. The clip needs a fresh approval before it can be tried again.`,
+      };
+    case "paused":
+      return {
+        kind: "error",
+        text: `${run.message} The job stays queued and nothing was claimed.`,
+      };
+    case "skipped":
+      return {
+        kind: "error",
+        text: "Another process claimed that job first. Refresh to see where it got to.",
+      };
+    default:
+      return { kind: "ok", text: "Nothing is queued." };
+  }
 }
 
 export function SourceReview({ view }: { view: ReviewView }) {
@@ -391,6 +538,15 @@ export function SourceReview({ view }: { view: ReviewView }) {
     kind: "ok" | "error";
     text: string;
   } | null>(null);
+
+  const candidates = view.sections.flatMap((section) =>
+    section.chunks.flatMap((chunk) => chunk.candidates),
+  );
+  const queuedCount = candidates.filter(
+    (candidate) =>
+      candidate.render?.status === "QUEUED" ||
+      candidate.render?.status === "RENDERING",
+  ).length;
 
   const onAction = (
     candidateId: string,
@@ -412,11 +568,40 @@ export function SourceReview({ view }: { view: ReviewView }) {
         text: result.noop
           ? "No change."
           : action === "approve"
-            ? "Approved. Nothing renders until the local queue (T-027) is enabled."
+            ? "Approved. Use Render clip to render it locally."
             : action === "nudge"
               ? "Boundaries snapped and saved. Approval was reset."
               : "Rejected.",
       });
+      router.refresh();
+    });
+  };
+
+  const onRender = (candidateId: string) => {
+    startTransition(async () => {
+      const result = await enqueueRender(candidateId);
+      if (!result.ok) {
+        setMessage({ kind: "error", text: result.message });
+        return;
+      }
+      setMessage(describeRun(result.run));
+      router.refresh();
+    });
+  };
+
+  const onRunQueue = () => {
+    startTransition(async () => {
+      const result = await runRenderQueue(1);
+      if (!result.ok) {
+        setMessage({ kind: "error", text: result.message });
+        return;
+      }
+      const first = result.results[0];
+      setMessage(
+        first === undefined
+          ? { kind: "ok", text: "Nothing is queued." }
+          : describeRun(first),
+      );
       router.refresh();
     });
   };
@@ -505,10 +690,31 @@ export function SourceReview({ view }: { view: ReviewView }) {
         </div>
       </div>
 
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3">
+        <div>
+          <p className="text-sm font-medium">Local render queue</p>
+          <p className="text-muted-foreground mt-1 text-xs">
+            {queuedCount === 0
+              ? "Nothing is waiting. Rendering runs one clip at a time on this machine."
+              : `${queuedCount} clip${queuedCount === 1 ? "" : "s"} waiting. Rendering runs one clip at a time on this machine.`}
+          </p>
+        </div>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={pending || queuedCount === 0}
+          onClick={onRunQueue}
+        >
+          <RefreshCw className="mr-1 h-3 w-3" />
+          Run queue
+        </Button>
+      </div>
+
       <p className="text-muted-foreground text-xs">
         Approval is required before rendering. A render request for anything not
         approved is refused on the server, and an approval can be consumed only
-        once.
+        once. A preflight refusal — missing font, missing tool, short disk or a
+        URL source — leaves the approval untouched.
       </p>
 
       {view.sections.length === 0 ? (
@@ -529,6 +735,7 @@ export function SourceReview({ view }: { view: ReviewView }) {
               section={section}
               pending={pending}
               onAction={onAction}
+              onRender={onRender}
             />
           ))}
         </div>
@@ -537,7 +744,7 @@ export function SourceReview({ view }: { view: ReviewView }) {
       {pending && (
         <p className="text-muted-foreground inline-flex items-center gap-2 text-xs">
           <Loader2 className="h-3 w-3 animate-spin" />
-          Saving review…
+          Working… a local render can take a minute or two.
         </p>
       )}
     </div>

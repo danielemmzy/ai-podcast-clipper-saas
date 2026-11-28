@@ -238,10 +238,28 @@ test("an approval cannot be consumed twice", () => {
 });
 
 test("a failed render must be re-approved, not silently retried", () => {
+  const decision = decideReview(
+    candidate({ status: "RENDER_FAILED" }),
+    "approve",
+    CONTEXT,
+  );
+
+  assert.equal(decision.status, "APPROVED");
+  assert.equal(decision.noop, false);
+  assert.deepEqual(decision.feedback, {
+    action: "approve",
+    fromStart: 100,
+    fromEnd: 130,
+    toStart: null,
+    toEnd: null,
+    reason: null,
+  });
+});
+
+test("a failed render is still not renderable until it is approved again", () => {
   assert.throws(
-    () =>
-      decideReview(candidate({ status: "RENDER_FAILED" }), "approve", CONTEXT),
+    () => assertRenderable(candidate({ status: "RENDER_FAILED" })),
     (error: unknown) =>
-      error instanceof ReviewError && error.code === "not-reviewable",
+      error instanceof ReviewError && error.code === "not-approved",
   );
 });

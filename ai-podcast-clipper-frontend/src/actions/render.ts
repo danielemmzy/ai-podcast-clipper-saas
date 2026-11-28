@@ -1,0 +1,229 @@
+"use server";
+
+/**
+ * Render actions (T-027).
+ *
+ * `enqueueRender` is the button behind an approved candidate. It runs the
+ * preflight first, then consumes the approval and creates a durable RenderJob
+ * in one transaction, then attempts one queue step. A preflight refusal leaves
+ * the candidate `APPROVED` and says exactly what to fix.
+ *
+ * `runRenderQueue` resumes the durable queue after a restart or a disk pause.
+ * It processes one clip by default, because a browser request should not hold
+ * a laptop encoder for ten clips.
+ */
+
+import { GetObjectCommand } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { revalidatePath } from "next/cache";
+
+import { measureFreeBytes } from "~/lib/pipeline/disk-space";
+import { tryResolveCaptionFont } from "~/lib/pipeline/fonts";
+import type { RenderEnvironment } from "~/lib/pipeline/render-preflight";
+import { resolveTool } from "~/lib/pipeline/tools";
+import { auth } from "~/server/auth";
+import {
+  createPrismaArtifactStore,
+  createS3ObjectStore,
+} from "~/server/artifact-adapters";
+import { db } from "~/server/db";
+import { renderClip } from "~/server/render";
+import { createPrismaRenderQueueStore } from "~/server/render-queue-store";
+import {
+  createRenderQueueService,
+  type EnqueueRenderResult,
+  type RunRenderQueueResult,
+} from "~/server/render-queue-service";
+import { uploadRenderedClip } from "~/server/render-upload";
+import { s3Bucket, s3Client } from "~/server/s3";
+import { createS3TranscriptWords } from "~/server/transcript-words";
+
+const PROJECT_ROOT = process.cwd();
+const SIGNED_SOURCE_EXPIRES_SEC = 900;
+
+function checkTool(name: "ffmpeg" | "ffprobe"): {
+  ok: boolean;
+  message?: string;
+} {
+  try {
+    resolveTool(name, { startDir: PROJECT_ROOT });
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+function measureEnvironment(): RenderEnvironment {
+  const font = tryResolveCaptionFont({ projectRoot: PROJECT_ROOT });
+
+  let freeBytes: number | null = null;
+  let diskError: string | undefined;
+  try {
+    freeBytes = measureFreeBytes(PROJECT_ROOT).bytes;
+  } catch (error) {
+    diskError = error instanceof Error ? error.message : String(error);
+  }
+
+  return {
+    font: font.ok ? { ok: true } : { ok: false, message: font.error.message },
+    ffmpeg: checkTool("ffmpeg"),
+    ffprobe: checkTool("ffprobe"),
+    freeBytes,
+    ...(diskError === undefined ? {} : { diskError }),
+  };
+}
+
+const transcriptWords = createS3TranscriptWords({
+  db,
+  client: s3Client,
+  bucket: s3Bucket,
+});
+
+const objectStore = createS3ObjectStore();
+const artifactStore = createPrismaArtifactStore(db);
+
+/**
+ * One service per process, so its sequential-render lock is process-wide.
+ */
+const renderService = createRenderQueueService({
+  store: createPrismaRenderQueueStore(db),
+
+  async loadCandidate(candidateId, userId) {
+    const row = await db.candidate.findFirst({
+      where: {
+        id: candidateId,
+        ...(userId === undefined ? {} : { source: { userId } }),
+      },
+      select: {
+        id: true,
+        sourceId: true,
+        chunkId: true,
+        status: true,
+        startSec: true,
+        endSec: true,
+        userStartSec: true,
+        userEndSec: true,
+      },
+    });
+    return row;
+  },
+
+  async loadSource(sourceId) {
+    const row = await db.source.findUnique({
+      where: { id: sourceId },
+      select: {
+        kind: true,
+        storageMode: true,
+        artifacts: {
+          where: { kind: "source-original" },
+          take: 1,
+          select: { s3Key: true },
+        },
+      },
+    });
+    if (row === null) return null;
+    return {
+      kind: row.kind,
+      storageMode: row.storageMode,
+      originalKey: row.artifacts[0]?.s3Key ?? null,
+    };
+  },
+
+  loadWords: (chunkId) => transcriptWords.load(chunkId),
+
+  async presignSource(key) {
+    return getSignedUrl(
+      s3Client,
+      new GetObjectCommand({ Bucket: s3Bucket, Key: key }),
+      { expiresIn: SIGNED_SOURCE_EXPIRES_SEC },
+    );
+  },
+
+  render: (input) => renderClip(input, { projectRoot: PROJECT_ROOT }),
+
+  upload: (input) =>
+    uploadRenderedClip(input, {
+      projectRoot: PROJECT_ROOT,
+      objects: objectStore,
+      artifacts: artifactStore,
+    }),
+
+  environment: measureEnvironment,
+
+  freeBytes() {
+    try {
+      return measureFreeBytes(PROJECT_ROOT).bytes;
+    } catch {
+      // The queue planner treats zero as a disk pause, which is the safe
+      // outcome: the job stays queued instead of being claimed and failing.
+      return 0;
+    }
+  },
+});
+
+async function currentUserId(): Promise<string | null> {
+  const session = await auth();
+  return session?.user?.id ?? null;
+}
+
+export type EnqueueRenderActionResult =
+  | EnqueueRenderResult
+  | { ok: false; code: "UNAUTHORIZED"; message: string };
+
+export type RunRenderQueueActionResult =
+  | RunRenderQueueResult
+  | { ok: false; code: "UNAUTHORIZED"; message: string };
+
+export async function enqueueRender(
+  candidateId: string,
+): Promise<EnqueueRenderActionResult> {
+  const userId = await currentUserId();
+  if (userId === null) {
+    return {
+      ok: false,
+      code: "UNAUTHORIZED",
+      message: "Sign in to render a clip.",
+    };
+  }
+
+  const result = await renderService.enqueue({ candidateId, userId });
+
+  if (result.ok) {
+    const candidate = await db.candidate.findFirst({
+      where: { id: candidateId, source: { userId } },
+      select: { sourceId: true },
+    });
+    if (candidate !== null) {
+      revalidatePath(`/dashboard/sources/${candidate.sourceId}`);
+    }
+    revalidatePath("/dashboard");
+  }
+
+  return result;
+}
+
+export async function runRenderQueue(
+  max = 1,
+): Promise<RunRenderQueueActionResult> {
+  const userId = await currentUserId();
+  if (userId === null) {
+    return {
+      ok: false,
+      code: "UNAUTHORIZED",
+      message: "Sign in to run the render queue.",
+    };
+  }
+
+  const limit = Math.min(Math.max(1, Math.trunc(max)), 10);
+  const result = await renderService.drain(limit);
+
+  if (result.ok) {
+    revalidatePath("/dashboard");
+    revalidatePath("/dashboard/sources/[id]", "page");
+  }
+
+  return result;
+}

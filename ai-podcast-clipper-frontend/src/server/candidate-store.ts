@@ -43,6 +43,15 @@ export type ReviewSectionState =
   | "complete-empty"
   | "attention";
 
+export interface ReviewRenderJobView {
+  id: string;
+  status: string;
+  outputKey: string | null;
+  error: string | null;
+  attempts: number;
+  completedAt: string | null;
+}
+
 export interface ReviewCandidateView {
   id: string;
   chunkId: string;
@@ -60,6 +69,8 @@ export interface ReviewCandidateView {
   scores: Record<string, unknown>;
   evidence: Record<string, unknown>;
   hasUserBounds: boolean;
+  /** The newest render job, or null when this candidate was never queued. */
+  render: ReviewRenderJobView | null;
 }
 
 export interface ReviewChunkView {
@@ -186,7 +197,31 @@ const CANDIDATE_SELECT = {
   status: true,
   scores: true,
   evidence: true,
+  renderJobs: {
+    // No createdAt column: cuid v1 is time-ordered, so the newest id is the
+    // newest job. A failed render is then re-approved into a fresh job rather
+    // than reusing the failed row.
+    orderBy: { id: "desc" },
+    take: 1,
+    select: {
+      id: true,
+      status: true,
+      outputKey: true,
+      error: true,
+      attempts: true,
+      completedAt: true,
+    },
+  },
 } as const;
+
+interface RenderJobRow {
+  id: string;
+  status: string;
+  outputKey: string | null;
+  error: string | null;
+  attempts: number;
+  completedAt: Date | null;
+}
 
 interface CandidateRow {
   id: string;
@@ -204,6 +239,7 @@ interface CandidateRow {
   status: ReviewStatus;
   scores: unknown;
   evidence: unknown;
+  renderJobs?: RenderJobRow[];
 }
 
 interface ChunkRow {
@@ -226,6 +262,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 
 function toCandidateView(row: CandidateRow): ReviewCandidateView {
   const bounds = effectiveBounds(row);
+  const job = row.renderJobs?.[0];
   return {
     id: row.id,
     chunkId: row.chunkId,
@@ -243,6 +280,18 @@ function toCandidateView(row: CandidateRow): ReviewCandidateView {
     scores: asRecord(row.scores),
     evidence: asRecord(row.evidence),
     hasUserBounds: row.userStartSec !== null || row.userEndSec !== null,
+    render:
+      job === undefined
+        ? null
+        : {
+            id: job.id,
+            status: job.status,
+            outputKey: job.outputKey,
+            error: job.error,
+            attempts: job.attempts,
+            completedAt:
+              job.completedAt === null ? null : job.completedAt.toISOString(),
+          },
   };
 }
 
@@ -602,7 +651,6 @@ export function createPrismaCandidateStore(db: PrismaClient): CandidateStore {
 
         const bounds = effectiveBounds({
           ...candidate,
-          status: decision.status,
           userStartSec: decision.userStartSec,
           userEndSec: decision.userEndSec,
         });

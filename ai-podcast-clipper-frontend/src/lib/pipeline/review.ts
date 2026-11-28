@@ -95,7 +95,12 @@ function round3(value: number): number {
 }
 
 /** The bounds a render would use: the operator's, when they exist. */
-export function effectiveBounds(candidate: ReviewCandidate): EffectiveBounds {
+export function effectiveBounds(
+  candidate: Pick<
+    ReviewCandidate,
+    "startSec" | "endSec" | "userStartSec" | "userEndSec"
+  >,
+): EffectiveBounds {
   const startSec = candidate.userStartSec ?? candidate.startSec;
   const endSec = candidate.userEndSec ?? candidate.endSec;
   return { startSec, endSec, durationSec: round3(endSec - startSec) };
@@ -111,20 +116,18 @@ function assertReviewable(
       `Candidate ${candidate.id} has already been rendered; its approval is spent.`,
     );
   }
-  if (candidate.status === "RENDER_FAILED") {
-    throw new ReviewError(
-      "not-reviewable",
-      `Candidate ${candidate.id} failed to render; re-approve it explicitly before retrying.`,
-    );
-  }
+  // A failed render is deliberately reviewable again. The queue never retries
+  // it on its own; the operator has to make a fresh decision, and `approve` is
+  // the only way to produce the fresh approval the render gate requires.
   if (
     action === "nudge" &&
     candidate.status !== "PROPOSED" &&
-    candidate.status !== "APPROVED"
+    candidate.status !== "APPROVED" &&
+    candidate.status !== "RENDER_FAILED"
   ) {
     throw new ReviewError(
       "not-reviewable",
-      `Candidate ${candidate.id} is ${candidate.status}; only a proposed or approved clip can be nudged.`,
+      `Candidate ${candidate.id} is ${candidate.status}; only a proposed, approved or failed-render clip can be nudged.`,
     );
   }
 }

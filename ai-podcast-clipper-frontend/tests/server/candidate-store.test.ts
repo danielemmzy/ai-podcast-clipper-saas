@@ -327,7 +327,7 @@ test("a missing source duration blocks review instead of guessing", async () => 
 
 /* ----------------------------------------------------------------- listReview */
 
-function listDb(sourceStatus: string) {
+function listDb(sourceStatus: string, renderJobs: unknown[] = []) {
   return {
     source: {
       async findFirst() {
@@ -375,6 +375,7 @@ function listDb(sourceStatus: string) {
                       status: "APPROVED",
                       scores: { total: 0.8 },
                       evidence: { transcript: "line" },
+                      renderJobs,
                     },
                   ],
                 },
@@ -430,6 +431,36 @@ test("a quota pause explains itself without inventing progress", async () => {
   assert.equal(view.paused?.code, "PAUSED_QUOTA");
   assert.match(view.paused?.detail ?? "", /No paid model/);
   assert.equal(view.sections[0]?.chunksCompleted, 1);
+});
+
+test("the newest render job is exposed with its verified output", async () => {
+  const store = createPrismaCandidateStore(
+    listDb("RENDERING", [
+      {
+        id: "job-1",
+        status: "DONE",
+        outputKey: "clips/source-1/candidate-1/job-1.mp4",
+        error: null,
+        attempts: 1,
+        completedAt: new Date("2026-11-28T12:00:00.000Z"),
+      },
+    ]),
+  );
+
+  const view = await store.listReview({
+    sourceId: "source-1",
+    userId: "user-1",
+  });
+
+  assert.ok(view);
+  if (view === null) return;
+  const candidate = view.sections[0]?.chunks[0]?.candidates[0];
+  assert.equal(candidate?.render?.status, "DONE");
+  assert.equal(
+    candidate?.render?.outputKey,
+    "clips/source-1/candidate-1/job-1.mp4",
+  );
+  assert.equal(candidate?.render?.completedAt, "2026-11-28T12:00:00.000Z");
 });
 
 test("another user's source is not visible", async () => {
