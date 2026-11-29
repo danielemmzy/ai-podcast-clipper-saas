@@ -148,6 +148,33 @@ test("a save that replaces a chunk deletes only proposed rows", async () => {
   assert.equal(deleted.where.status, "PROPOSED");
 });
 
+test("a re-rank can clear a chunk that lost every proposal", async () => {
+  const state: SaveState = {
+    maxCandidates: 40,
+    existing: [],
+    created: [],
+    deleted: [],
+    sectionUpdates: [],
+  };
+  const store = createPrismaCandidateStore(saveDb(state));
+
+  const result = await store.saveSelection({
+    sourceId: "source-1",
+    selection: { selected: [selected("b", 1, "chunk-2", 700)] },
+    rewriteChunkIds: ["chunk-1"],
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(state.deleted[0], {
+    where: {
+      chunkId: { in: ["chunk-1", "chunk-2"] },
+      status: "PROPOSED",
+    },
+  });
+  assert.deepEqual(result.replacedChunks, ["chunk-1", "chunk-2"]);
+});
+
 test("an empty selection writes nothing", async () => {
   const state: SaveState = {
     maxCandidates: 40,

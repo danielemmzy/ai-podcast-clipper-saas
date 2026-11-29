@@ -42,6 +42,7 @@ import {
 } from "~/actions/retention";
 import { enqueueRender, runRenderQueue } from "~/actions/render";
 import { reviewCandidate } from "~/actions/review";
+import { rerankFromStoredEvidence } from "~/actions/second-pass";
 import { formatBytes } from "~/lib/pipeline/disk";
 import type {
   ReviewCandidateView,
@@ -869,6 +870,97 @@ function RetentionPanel({
   );
 }
 
+/**
+ * The second pass (T-026).
+ *
+ * Re-scores the proposals already stored for this source against the current
+ * brief and clip settings. It reuses the persisted transcripts and evidence, so
+ * it makes no ASR call and no model call. Only `PROPOSED` rows are replaced;
+ * approvals, rejections and rendered candidates are left exactly as they are.
+ */
+function SecondPassPanel({
+  sourceId,
+  status,
+}: {
+  sourceId: string;
+  status: string;
+}) {
+  const router = useRouter();
+  const [pending, startTransition] = useTransition();
+  const [result, setResult] = useState<{
+    kind: "ok" | "error";
+    text: string;
+  } | null>(null);
+
+  const available =
+    status === "REVIEW" ||
+    status === "DONE" ||
+    status === "PAUSED_QUOTA" ||
+    status === "PAUSED_APPROVAL";
+
+  const rerank = () => {
+    setResult(null);
+    startTransition(async () => {
+      const response = await rerankFromStoredEvidence(sourceId);
+      if (!response.ok) {
+        setResult({ kind: "error", text: response.message });
+        return;
+      }
+      setResult({ kind: "ok", text: response.message });
+      router.refresh();
+    });
+  };
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle className="flex items-center gap-2 text-base">
+          <RefreshCw className="h-4 w-4" />
+          Re-rank stored evidence
+        </CardTitle>
+        <CardDescription>
+          Re-scores the proposals already found using the persisted transcripts
+          and evidence. No audio is transcribed again and no model is called.
+          Only proposals awaiting review are replaced; approvals, rejections and
+          rendered candidates are kept.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {!available && (
+          <p className="text-muted-foreground text-xs">
+            Re-ranking is available once scanning has finished. This source is{" "}
+            {status}.
+          </p>
+        )}
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={pending || !available}
+          onClick={rerank}
+        >
+          {pending ? (
+            <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+          ) : (
+            <RefreshCw className="mr-1 h-3 w-3" />
+          )}
+          Re-rank from stored evidence
+        </Button>
+        {result !== null && (
+          <p
+            className={
+              result.kind === "error"
+                ? "text-destructive text-sm"
+                : "text-sm text-emerald-700"
+            }
+          >
+            {result.text}
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 export function SourceReview({
   view,
   storage,
@@ -1077,6 +1169,8 @@ export function SourceReview({
         once. A preflight refusal — missing font, missing tool, short disk or a
         URL source — leaves the approval untouched.
       </p>
+
+      <SecondPassPanel sourceId={view.source.id} status={view.source.status} />
 
       <RetentionPanel sourceId={view.source.id} storage={storage} />
 

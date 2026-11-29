@@ -84,6 +84,7 @@ the font (O-03), so the burn is gated, not stubbed.
 | D | **bounded, needs approval** | none | Gemini free tier | per chunk |
 | E–F | none | render time | B2 writes | 160 MiB working set |
 | G | **bounded, needs approval** | none | B2 + Gemini | per source |
+| H | none | none | none | < 1 MiB |
 
 The $24 cap (T-019) is not touched by A, B or C.
 
@@ -98,3 +99,4 @@ The $24 cap (T-019) is not touched by A, B or C.
 | E | **done** — T-024 and T-025 complete: candidate write planning with the 40-per-source cap, transactional review feedback, word-snapped nudges from stored transcripts, a source review page with real section/chunk state, and a once-only approval gate. The render queue itself is T-027. 499 tests, typecheck and build clean |
 | F | **T-027, T-028 and T-029 done offline** — durable sequential queue (claim + job in one transaction), pure planner with stale recovery and a disk pause that never claims, preflight before the approval is consumed, captions from the stored transcript, presigned `source-original` seeking, and review UI render/queue controls. T-028 adds a per-source retention planner (app-owned keys only, idle-source gate, age window), an owner-scoped store, an object-before-row confirmed sweep with per-item failures and a 200-item cap, and a review panel plus the URL-source irreversibility banner. T-029 adds a pure 10 GB B2 budget, account usage and per-source prunable reporting, an enqueue refusal before an approval is consumed, and an upload-time size check. 606 tests, typecheck and build clean. A real clip still needs O-03 (Anton); URL sources need O-05 (yt-dlp) |
 | G | blocked on O-01..O-03, O-05, O-06 |
+| H | **T-026 done offline** — a pure second-pass planner that rebuilds drafts from the stored `PROPOSED` evidence and re-runs the same validation, per-chunk cap, de-dupe, ranking and source-cap path; a zero-ASR guarantee by construction (no dispatch port; a missing verified transcript refuses the pass); an owner-scoped reader, a service that refuses busy/undurationed/invalid sources before any write, and a review-page "Re-rank from stored evidence" action. `saveSelection` now accepts `rewriteChunkIds`, so a chunk that loses every proposal is cleared too. No Gemini call: producing moments that were never stored needs a discovery pass. 637 tests, typecheck and build clean |

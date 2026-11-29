@@ -161,6 +161,12 @@ export interface CandidateStore {
   saveSelection(input: {
     sourceId: string;
     selection: Pick<SelectionResult, "selected">;
+    /**
+     * Extra chunks whose PROPOSED rows must be cleared. A re-rank can drop
+     * every proposal from a chunk, so deriving the rewrite set from the new
+     * selection alone would leave those stale rows behind.
+     */
+    rewriteChunkIds?: readonly string[];
   }): Promise<StoreResult<SaveSelectionResult>>;
   listReview(input: {
     sourceId: string;
@@ -347,7 +353,7 @@ function pausedFor(source: {
 
 export function createPrismaCandidateStore(db: PrismaClient): CandidateStore {
   return {
-    async saveSelection({ sourceId, selection }) {
+    async saveSelection({ sourceId, selection, rewriteChunkIds }) {
       return db.$transaction(async (tx) => {
         const source = await tx.source.findUnique({
           where: { id: sourceId },
@@ -361,7 +367,12 @@ export function createPrismaCandidateStore(db: PrismaClient): CandidateStore {
           };
         }
 
-        const chunkIds = rewrittenChunkIds(selection);
+        const chunkIds = [
+          ...new Set([
+            ...rewrittenChunkIds(selection),
+            ...(rewriteChunkIds ?? []),
+          ]),
+        ].sort();
         if (chunkIds.length === 0) {
           return {
             ok: true as const,
