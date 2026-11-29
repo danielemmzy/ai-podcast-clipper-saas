@@ -4,6 +4,9 @@ import { SourceReview } from "~/components/source-review";
 import { auth } from "~/server/auth";
 import { createPrismaCandidateStore } from "~/server/candidate-store";
 import { db } from "~/server/db";
+import { createPrismaRetentionStore } from "~/server/retention-store";
+import { createStorageGuardService } from "~/server/storage-guard-service";
+import { createPrismaStorageUsage } from "~/server/storage-usage";
 
 export const dynamic = "force-dynamic";
 
@@ -27,5 +30,12 @@ export default async function SourceReviewPage({
     notFound();
   }
 
-  return <SourceReview view={view} />;
+  // Account-wide storage is reported before any upload and shown beside the
+  // retention controls, so the operator sees the 10 GB allowance in context.
+  const storage = await createStorageGuardService({
+    usage: createPrismaStorageUsage(db),
+    retention: createPrismaRetentionStore(db),
+  }).check({ userId: session.user.id });
+
+  return <SourceReview view={view} storage={storage} />;
 }

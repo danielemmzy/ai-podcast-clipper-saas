@@ -13,6 +13,8 @@
  * a laptop encoder for ten clips.
  */
 
+import { statSync } from "node:fs";
+
 import { GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { revalidatePath } from "next/cache";
@@ -35,7 +37,10 @@ import {
   type RunRenderQueueResult,
 } from "~/server/render-queue-service";
 import { uploadRenderedClip } from "~/server/render-upload";
+import { createPrismaRetentionStore } from "~/server/retention-store";
 import { s3Bucket, s3Client } from "~/server/s3";
+import { createStorageGuardService } from "~/server/storage-guard-service";
+import { createPrismaStorageUsage } from "~/server/storage-usage";
 import { createS3TranscriptWords } from "~/server/transcript-words";
 
 const PROJECT_ROOT = process.cwd();
@@ -84,6 +89,24 @@ const transcriptWords = createS3TranscriptWords({
 
 const objectStore = createS3ObjectStore();
 const artifactStore = createPrismaArtifactStore(db);
+
+/**
+ * The B2 guard is checked twice: once before a job is queued (so an already-full
+ * account never consumes an approval) and once before the actual upload with the
+ * real file size (so a render that grew past the allowance is not written).
+ */
+const storageGuard = createStorageGuardService({
+  usage: createPrismaStorageUsage(db),
+  retention: createPrismaRetentionStore(db),
+});
+
+async function ownerOfSource(sourceId: string): Promise<string | null> {
+  const row = await db.source.findUnique({
+    where: { id: sourceId },
+    select: { userId: true },
+  });
+  return row?.userId ?? null;
+}
 
 /**
  * One service per process, so its sequential-render lock is process-wide.
@@ -144,12 +167,23 @@ const renderService = createRenderQueueService({
 
   render: (input) => renderClip(input, { projectRoot: PROJECT_ROOT }),
 
-  upload: (input) =>
-    uploadRenderedClip(input, {
+  async upload(input) {
+    // The real output size is only known now. Refuse before the PUT so an
+    // over-allowance clip is never written; the rendered file is kept for a
+    // retry after the operator prunes.
+    const userId = await ownerOfSource(input.sourceId);
+    if (userId !== null) {
+      const incomingBytes = statSync(input.filePath).size;
+      const check = await storageGuard.check({ userId, incomingBytes });
+      if (!check.ok) throw new Error(check.message);
+    }
+
+    return uploadRenderedClip(input, {
       projectRoot: PROJECT_ROOT,
       objects: objectStore,
       artifacts: artifactStore,
-    }),
+    });
+  },
 
   environment: measureEnvironment,
 
@@ -171,11 +205,19 @@ async function currentUserId(): Promise<string | null> {
 
 export type EnqueueRenderActionResult =
   | EnqueueRenderResult
-  | { ok: false; code: "UNAUTHORIZED"; message: string };
+  | {
+      ok: false;
+      code: "UNAUTHORIZED" | "STORAGE_FULL";
+      message: string;
+    };
 
 export type RunRenderQueueActionResult =
   | RunRenderQueueResult
-  | { ok: false; code: "UNAUTHORIZED"; message: string };
+  | {
+      ok: false;
+      code: "UNAUTHORIZED" | "STORAGE_FULL";
+      message: string;
+    };
 
 export async function enqueueRender(
   candidateId: string,
@@ -187,6 +229,12 @@ export async function enqueueRender(
       code: "UNAUTHORIZED",
       message: "Sign in to render a clip.",
     };
+  }
+
+  // A full account must not consume an approval on a clip that cannot upload.
+  const storage = await storageGuard.check({ userId });
+  if (!storage.ok) {
+    return { ok: false, code: "STORAGE_FULL", message: storage.message };
   }
 
   const result = await renderService.enqueue({ candidateId, userId });
@@ -218,6 +266,13 @@ export async function runRenderQueue(
   }
 
   const limit = Math.min(Math.max(1, Math.trunc(max)), 10);
+
+  // Refuse to claim a job that will only fail at upload because storage is full.
+  const storage = await storageGuard.check({ userId });
+  if (!storage.ok) {
+    return { ok: false, code: "STORAGE_FULL", message: storage.message };
+  }
+
   const result = await renderService.drain(limit);
 
   if (result.ok) {

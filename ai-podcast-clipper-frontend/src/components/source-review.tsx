@@ -50,6 +50,7 @@ import type {
   ReviewSectionView,
   ReviewView,
 } from "~/server/candidate-store";
+import type { StorageCheckResult } from "~/server/storage-guard-service";
 
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -556,7 +557,13 @@ const RETENTION_SKIP_LABELS: Record<string, string> = {
  * confirmation. The panel shows what would go, what is kept and why, and the
  * result of the sweep — including per-item failures, which are never hidden.
  */
-function RetentionPanel({ sourceId }: { sourceId: string }) {
+function RetentionPanel({
+  sourceId,
+  storage,
+}: {
+  sourceId: string;
+  storage: StorageCheckResult;
+}) {
   const router = useRouter();
   const [previewing, startPreview] = useTransition();
   const [deleting, startDelete] = useTransition();
@@ -649,6 +656,58 @@ function RetentionPanel({ sourceId }: { sourceId: string }) {
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
+        <div
+          className={
+            storage.budget.level === "full"
+              ? "border-destructive/40 bg-destructive/5 rounded-md border p-3 text-sm"
+              : storage.budget.level === "warn"
+                ? "rounded-md border border-amber-500/40 bg-amber-50 p-3 text-sm text-amber-900"
+                : "rounded-md border p-3 text-sm"
+          }
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-medium">B2 storage</p>
+            <span className="text-xs">
+              {formatBytes(storage.budget.usedBytes)} /{" "}
+              {formatBytes(storage.budget.allowanceBytes)} (
+              {Math.round(storage.budget.usedRatio * 100)}%)
+            </span>
+          </div>
+          <p className="text-muted-foreground mt-1 text-xs">
+            {storage.budget.message}
+          </p>
+          {storage.prunable.sources.length > 0 ? (
+            <div className="mt-2">
+              <p className="text-xs font-medium">Could be pruned</p>
+              <ul className="text-muted-foreground mt-1 space-y-1 text-xs">
+                {storage.prunable.sources.slice(0, 3).map((source) => (
+                  <li
+                    key={source.sourceId}
+                    className="flex justify-between gap-3"
+                  >
+                    <span className="truncate">
+                      {source.title ?? source.sourceId}
+                    </span>
+                    <span className="shrink-0">
+                      {formatBytes(source.removableBytes)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              {storage.prunable.sources.length > 3 && (
+                <p className="text-muted-foreground mt-1 text-xs">
+                  …and {storage.prunable.sources.length - 3} more source
+                  {storage.prunable.sources.length - 3 === 1 ? "" : "s"}.
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="text-muted-foreground mt-2 text-xs">
+              Nothing is eligible for pruning right now.
+            </p>
+          )}
+        </div>
+
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <label htmlFor="retention-window" className="font-medium">
             Only delete artefacts older than
@@ -810,7 +869,13 @@ function RetentionPanel({ sourceId }: { sourceId: string }) {
   );
 }
 
-export function SourceReview({ view }: { view: ReviewView }) {
+export function SourceReview({
+  view,
+  storage,
+}: {
+  view: ReviewView;
+  storage: StorageCheckResult;
+}) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [message, setMessage] = useState<{
@@ -1013,7 +1078,7 @@ export function SourceReview({ view }: { view: ReviewView }) {
         URL source — leaves the approval untouched.
       </p>
 
-      <RetentionPanel sourceId={view.source.id} />
+      <RetentionPanel sourceId={view.source.id} storage={storage} />
 
       {view.sections.length === 0 ? (
         <Card>
