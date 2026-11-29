@@ -25,16 +25,24 @@ import {
   ArrowLeft,
   Check,
   Clock,
+  HardDrive,
   Loader2,
   PauseCircle,
   Play,
   RefreshCw,
   Scissors,
+  Trash2,
   X,
 } from "lucide-react";
 
+import {
+  previewRetention,
+  runRetention,
+  type RetentionPreviewActionResult,
+} from "~/actions/retention";
 import { enqueueRender, runRenderQueue } from "~/actions/render";
 import { reviewCandidate } from "~/actions/review";
+import { formatBytes } from "~/lib/pipeline/disk";
 import type {
   ReviewCandidateView,
   ReviewChunkView,
@@ -531,6 +539,277 @@ function describeRun(run: QueueRunSummary): {
   }
 }
 
+type PreviewOk = Extract<RetentionPreviewActionResult, { ok: true }>;
+
+const RETENTION_SKIP_LABELS: Record<string, string> = {
+  "not-retained-kind": "Clips and transcripts, always kept",
+  "outside-namespace": "Keys outside the app's namespace",
+  "too-new": "Newer than the retention window",
+  "source-unfinished": "Still needed by pending candidates or a live render",
+  "source-missing": "Source row missing",
+};
+
+/**
+ * The retention sweep (T-028).
+ *
+ * Nothing is deleted until the operator has seen the exact plan and ticked the
+ * confirmation. The panel shows what would go, what is kept and why, and the
+ * result of the sweep — including per-item failures, which are never hidden.
+ */
+function RetentionPanel({ sourceId }: { sourceId: string }) {
+  const router = useRouter();
+  const [previewing, startPreview] = useTransition();
+  const [deleting, startDelete] = useTransition();
+  const [state, setState] = useState<
+    | { status: "idle" }
+    | { status: "ready"; preview: PreviewOk }
+    | { status: "error"; message: string }
+  >({ status: "idle" });
+  const [confirmed, setConfirmed] = useState(false);
+  const [windowDays, setWindowDays] = useState(0);
+  const [result, setResult] = useState<{
+    kind: "ok" | "error";
+    text: string;
+  } | null>(null);
+
+  const busy = previewing || deleting;
+
+  const loadPreview = () => {
+    setResult(null);
+    startPreview(async () => {
+      const response = await previewRetention(sourceId, windowDays);
+      if (!response.ok) {
+        setState({ status: "error", message: response.message });
+        return;
+      }
+      setState({ status: "ready", preview: response });
+      setConfirmed(false);
+    });
+  };
+
+  const remove = () => {
+    startDelete(async () => {
+      const response = await runRetention({
+        sourceId,
+        confirm: true,
+        maxAgeDays: windowDays,
+      });
+      if (!response.ok) {
+        setResult({ kind: "error", text: response.message });
+        return;
+      }
+
+      const failed =
+        response.failures.length > 0
+          ? ` ${response.failures.length} could not be deleted and stayed in the plan.`
+          : "";
+      const deferred =
+        response.deferred > 0
+          ? ` ${response.deferred} more await a second sweep.`
+          : "";
+      setResult({
+        kind: response.failures.length > 0 ? "error" : "ok",
+        text:
+          `Removed ${response.removed} artefact${response.removed === 1 ? "" : "s"} ` +
+          `(${formatBytes(response.removedBytes)}).${failed}${deferred}`,
+      });
+      setConfirmed(false);
+
+      const refreshed = await previewRetention(sourceId, windowDays);
+      if (refreshed.ok) {
+        setState({ status: "ready", preview: refreshed });
+      }
+      router.refresh();
+    });
+  };
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <HardDrive className="h-4 w-4" />
+              Storage and retention
+            </CardTitle>
+            <CardDescription>
+              Remove only the app&apos;s own intermediates and stored source
+              copy. Clips, transcripts and source rows are never touched.
+            </CardDescription>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={loadPreview}
+          >
+            <RefreshCw className="mr-1 h-3 w-3" />
+            {state.status === "idle" ? "Check retention" : "Re-check"}
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <label htmlFor="retention-window" className="font-medium">
+            Only delete artefacts older than
+          </label>
+          <select
+            id="retention-window"
+            className="bg-background rounded-md border px-2 py-1"
+            value={windowDays}
+            disabled={busy}
+            onChange={(event) => {
+              setWindowDays(Number(event.target.value));
+              setState({ status: "idle" });
+              setConfirmed(false);
+              setResult(null);
+            }}
+          >
+            <option value={0}>any age</option>
+            <option value={7}>7 days</option>
+            <option value={30}>30 days</option>
+          </select>
+        </div>
+
+        {state.status === "idle" && (
+          <p className="text-muted-foreground text-xs">
+            Checking is read-only. Nothing is deleted until you confirm the
+            sweep.
+          </p>
+        )}
+
+        {state.status === "error" && (
+          <p className="text-destructive text-sm">{state.message}</p>
+        )}
+
+        {state.status === "ready" && (
+          <>
+            <div className="grid grid-cols-3 gap-3">
+              <div className="rounded-md border p-3">
+                <p className="text-muted-foreground text-xs">Stored</p>
+                <p className="text-lg font-semibold">
+                  {formatBytes(state.preview.plan.storedBytes)}
+                </p>
+              </div>
+              <div className="rounded-md border p-3">
+                <p className="text-muted-foreground text-xs">Removable</p>
+                <p className="text-lg font-semibold">
+                  {formatBytes(state.preview.plan.removableBytes)}
+                </p>
+              </div>
+              <div className="rounded-md border p-3">
+                <p className="text-muted-foreground text-xs">Artefacts</p>
+                <p className="text-lg font-semibold">
+                  {state.preview.plan.removable.length}
+                </p>
+              </div>
+            </div>
+
+            {state.preview.explanation !== null && (
+              <p className="text-muted-foreground text-sm">
+                {state.preview.explanation}
+              </p>
+            )}
+
+            {state.preview.plan.removable.length > 0 && (
+              <div className="space-y-1">
+                <p className="text-xs font-medium">Would delete</p>
+                <ul className="text-muted-foreground space-y-1 text-xs">
+                  {state.preview.plan.removable.slice(0, 8).map((artifact) => (
+                    <li
+                      key={artifact.id}
+                      className="flex justify-between gap-3"
+                    >
+                      <span className="truncate font-mono">
+                        {artifact.s3Key}
+                      </span>
+                      <span className="shrink-0">
+                        {formatBytes(artifact.bytes)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                {state.preview.plan.removable.length > 8 && (
+                  <p className="text-muted-foreground text-xs">
+                    …and {state.preview.plan.removable.length - 8} more.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {state.preview.plan.kept.length > 0 && (
+              <div className="space-y-1">
+                <p className="text-xs font-medium">Kept</p>
+                <ul className="text-muted-foreground space-y-1 text-xs">
+                  {state.preview.plan.kept.map((entry) => (
+                    <li
+                      key={entry.reason}
+                      className="flex justify-between gap-3"
+                    >
+                      <span>
+                        {RETENTION_SKIP_LABELS[entry.reason] ?? entry.reason} (
+                        {entry.count})
+                      </span>
+                      <span className="shrink-0">
+                        {formatBytes(entry.bytes)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {state.preview.plan.removable.length > 0 && (
+              <div className="space-y-2 border-t pt-3">
+                <label className="flex items-start gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={confirmed}
+                    disabled={busy}
+                    onChange={(event) => setConfirmed(event.target.checked)}
+                  />
+                  <span>
+                    I understand the selected artefacts are deleted from storage
+                    and cannot be recovered. Rendering an affected clip later
+                    will need the source to be fetched again.
+                  </span>
+                </label>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={busy || !confirmed}
+                  onClick={remove}
+                >
+                  {deleting ? (
+                    <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                  ) : (
+                    <Trash2 className="mr-1 h-3 w-3" />
+                  )}
+                  Delete {state.preview.plan.removable.length} artefact
+                  {state.preview.plan.removable.length === 1 ? "" : "s"}
+                </Button>
+              </div>
+            )}
+          </>
+        )}
+
+        {result !== null && (
+          <p
+            className={
+              result.kind === "error"
+                ? "text-destructive text-sm"
+                : "text-sm text-emerald-700"
+            }
+          >
+            {result.text}
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 export function SourceReview({ view }: { view: ReviewView }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -636,6 +915,23 @@ export function SourceReview({ view }: { view: ReviewView }) {
         </div>
       </div>
 
+      {view.source.kind !== "UPLOAD" && (
+        <div className="flex gap-3 rounded-md border border-amber-500/40 bg-amber-50 p-4 text-amber-900">
+          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
+          <div>
+            <p className="text-sm font-medium">
+              URL source: the video is not stored here
+            </p>
+            <p className="mt-1 text-sm">
+              This {view.source.kind} source is re-fetched when a clip renders.
+              If the upstream video is deleted or made private, any
+              approved-but-unrendered candidate becomes unrecoverable. Render
+              what you want to keep before removing the upstream video.
+            </p>
+          </div>
+        </div>
+      )}
+
       {view.paused !== null && (
         <div className="border-destructive/40 bg-destructive/5 flex gap-3 rounded-md border p-4">
           <PauseCircle className="text-destructive mt-0.5 h-5 w-5 shrink-0" />
@@ -716,6 +1012,8 @@ export function SourceReview({ view }: { view: ReviewView }) {
         once. A preflight refusal — missing font, missing tool, short disk or a
         URL source — leaves the approval untouched.
       </p>
+
+      <RetentionPanel sourceId={view.source.id} />
 
       {view.sections.length === 0 ? (
         <Card>

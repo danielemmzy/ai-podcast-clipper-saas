@@ -11,11 +11,16 @@
 
 import { createReadStream } from "node:fs";
 
-import { HeadObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectCommand,
+  HeadObjectCommand,
+  PutObjectCommand,
+} from "@aws-sdk/client-s3";
 
 import type { PrismaClient } from "@prisma/client";
 
 import type { ArtifactStore, ObjectStore } from "./render-upload.ts";
+import type { RetentionObjectRemover } from "./retention-service.ts";
 import { s3Bucket, s3Client } from "./s3.ts";
 
 export function createS3ObjectStore(
@@ -66,6 +71,21 @@ export function createPrismaArtifactStore(db: PrismaClient): ArtifactStore {
         select: { id: true },
       });
       return { id: created.id };
+    },
+  };
+}
+
+/**
+ * DeleteObject is idempotent: removing a key that is already gone is a success,
+ * which is exactly what a resumed retention sweep needs.
+ */
+export function createS3ObjectRemover(
+  client: typeof s3Client = s3Client,
+  bucket: string = s3Bucket,
+): RetentionObjectRemover {
+  return {
+    async remove(key) {
+      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
     },
   };
 }
