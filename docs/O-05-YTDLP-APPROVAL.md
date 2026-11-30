@@ -1,6 +1,6 @@
 # O-05 — yt-dlp binary approval package
 
-**Status:** DRAFT — awaiting operator approval. **Nothing has been downloaded or installed.**
+**Status:** INSTALLED 2026-11-30 — approved binary verified at `tools/yt-dlp/yt-dlp.exe`. URL ingestion remains disabled (see §13).
 **Prepared:** 2026-11-30
 **Ticket:** O-05 · unblocks the real-fetch half of T-012 / T-013
 **Pinned manifest:** [`tools/yt-dlp/MANIFEST.json`](../tools/yt-dlp/MANIFEST.json)
@@ -311,4 +311,28 @@ Reply with one of:
 - **Approve with changes** — specify a different version, location or verification requirement.
 - **Reject** — the adapters stay offline and URL ingestion stays disabled.
 
-Until then, no bytes are fetched.
+---
+
+## 13. Installation result (2026-11-30)
+
+Approved for this exact digest only, then installed and verified.
+
+| Check | Result |
+|---|---|
+| Approval | Explicit O-05 approval, 2026-11-30, for `622ed480…e5c` only |
+| Download | Official URL only; no mirror, no alternate asset |
+| Staged size | 23,627,865 bytes — exact match |
+| Staged SHA-256 | `622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c` — exact match |
+| Final path | `C:\Users\SAMSUNG\Documents\ai-podcast-clipper-saas\tools\yt-dlp\yt-dlp.exe` |
+| Final size / SHA-256 | Same as staged; re-hashed after the move |
+| `--version` | `2026.11.23`, exit 0; no missing DLL reported |
+| Resolver | Found the project binary from both the frontend and the repo root |
+| Registry | YOUTUBE and TWITCH still `probe: false`, `range: false`, `chatReplay: false` |
+| Tests | 680 pass / 0 fail / 0 skipped |
+| Typecheck | Clean |
+| Git | Executable ignored; only the pre-existing `backend/asd` remains dirty |
+| Free after install | 8,213,110,784 bytes = 7.65 GiB |
+
+No YouTube/Twitch fetch was run, no VC++ redistributable was installed, no Defender exclusion
+was added, and no Modal, paid-API, database or infrastructure action was taken. The next step —
+wiring the runner, adding the FFmpeg location and testing a real range — is a separate review.
