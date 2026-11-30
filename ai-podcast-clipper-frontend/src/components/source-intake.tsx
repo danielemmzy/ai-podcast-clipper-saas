@@ -19,8 +19,10 @@ import {
   CheckCircle2,
   FileAudio,
   FileVideo,
+  Link2,
   Loader2,
   ShieldAlert,
+  ShieldCheck,
   UploadCloud,
   XCircle,
 } from "lucide-react";
@@ -204,23 +206,29 @@ export function SourceIntake() {
   return (
     <div className="space-y-5">
       {ready ? (
-        <div className="flex items-start gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-100">
-          <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" />
-          <div className="space-y-1">
-            <p className="font-medium">Source ready</p>
-            <p className="text-sm">
-              {state.file?.name ?? "Upload"} was verified by storage. Candidate
-              generation still requires your review and approval.
-            </p>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="mt-2"
-              onClick={handleReset}
-            >
-              Upload another
-            </Button>
+        <div className="animate-scale-in border-success/25 bg-success/8 rounded-xl border p-4">
+          <div className="flex items-start gap-3">
+            <span className="border-success/30 bg-success/12 text-success flex size-9 shrink-0 items-center justify-center rounded-lg border">
+              <CheckCircle2 className="size-[18px]" aria-hidden="true" />
+            </span>
+            <div className="min-w-0 space-y-1">
+              <p className="text-foreground text-sm font-medium">
+                Source ready
+              </p>
+              <p className="text-muted-foreground text-sm leading-relaxed">
+                {state.file?.name ?? "Upload"} was verified by storage.
+                Candidate generation still requires your review and approval.
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-2"
+                onClick={handleReset}
+              >
+                Upload another
+              </Button>
+            </div>
           </div>
         </div>
       ) : (
@@ -249,39 +257,53 @@ export function SourceIntake() {
             maxSize={MAX_UPLOAD_BYTES}
             disabled={busy}
             maxFiles={1}
+            showFilesList={false}
+            containerClassName="w-full"
+            dropZoneClassName="h-auto min-h-[200px] w-full flex-col rounded-xl border-2 border-dashed border-border-strong bg-surface-2/25 transition-[border-color,background-color] duration-200 hover:border-primary/45 hover:bg-surface-2/50 data-[disabled=true]:cursor-not-allowed data-[disabled=true]:opacity-60"
           >
             {(_dropzone: DropzoneState) => (
-              <div className="flex flex-col items-center justify-center space-y-4 rounded-lg p-8 text-center">
-                <UploadCloud className="text-muted-foreground h-12 w-12" />
-                <p className="font-medium">Drag and drop your recording</p>
-                <p className="text-muted-foreground text-sm">
-                  or click to browse — MP4, MOV, MP3, M4A or WAV up to{" "}
-                  {formatBytes(MAX_UPLOAD_BYTES)}
-                </p>
-                <Button
-                  type="button"
-                  variant="default"
-                  size="sm"
-                  className="cursor-pointer"
-                  disabled={busy}
-                >
-                  Select file
-                </Button>
+              <div className="flex flex-col items-center justify-center gap-4 px-6 py-8 text-center">
+                <span className="border-primary/25 bg-primary-soft text-primary relative flex size-14 items-center justify-center rounded-2xl border shadow-[0_1px_0_0_oklch(1_0_0/0.08)_inset,0_12px_32px_-18px_oklch(0.8_0.135_78/0.8)]">
+                  <UploadCloud className="size-6" aria-hidden="true" />
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-0 rounded-2xl ring-1 ring-white/5 ring-inset"
+                  />
+                </span>
+                <div className="space-y-1">
+                  <p className="text-foreground text-sm font-medium">
+                    Drag and drop your recording
+                  </p>
+                  <p className="text-muted-foreground text-xs">
+                    MP4, MOV, MP3, M4A or WAV · up to{" "}
+                    {formatBytes(MAX_UPLOAD_BYTES)}
+                  </p>
+                </div>
+                <span className="border-border bg-surface-2 text-foreground inline-flex h-8 items-center rounded-md border px-3 text-[13px] font-medium shadow-[inset_0_1px_0_0_oklch(1_0_0/0.05)]">
+                  Browse files
+                </span>
               </div>
             )}
           </Dropzone>
 
           {state.file !== null && (
-            <div className="flex items-center gap-3 rounded-md border p-3 text-sm">
-              {state.file.contentType.startsWith("audio/") ? (
-                <FileAudio className="text-muted-foreground h-5 w-5 shrink-0" />
-              ) : (
-                <FileVideo className="text-muted-foreground h-5 w-5 shrink-0" />
-              )}
+            <div className="well flex items-center gap-3 rounded-xl p-3">
+              <span className="border-border bg-surface-2 text-muted-foreground flex size-9 shrink-0 items-center justify-center rounded-lg border">
+                {state.file.contentType.startsWith("audio/") ? (
+                  <FileAudio className="size-4" aria-hidden="true" />
+                ) : (
+                  <FileVideo className="size-4" aria-hidden="true" />
+                )}
+              </span>
               <div className="min-w-0 flex-1">
-                <p className="truncate font-medium">{state.file.name}</p>
-                <p className="text-muted-foreground">
-                  {formatBytes(state.file.size)} · {state.file.contentType}
+                <p className="text-foreground truncate text-sm font-medium">
+                  {state.file.name}
+                </p>
+                <p className="text-muted-foreground mt-0.5 text-xs">
+                  <span className="numeric">
+                    {formatBytes(state.file.size)}
+                  </span>{" "}
+                  · {state.file.contentType}
                 </p>
               </div>
               {!busy && (
@@ -299,25 +321,32 @@ export function SourceIntake() {
 
           {(state.status === "uploading" || state.status === "confirming") && (
             <div className="space-y-2">
-              <div className="text-muted-foreground flex items-center justify-between text-sm">
-                <span className="flex items-center gap-2">
-                  <Loader2 className="h-4 w-4 animate-spin" />
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <span className="text-foreground inline-flex items-center gap-2 font-medium">
+                  <Loader2
+                    className="text-primary size-3.5 animate-spin"
+                    aria-hidden="true"
+                  />
                   {state.status === "uploading"
                     ? "Uploading to storage"
                     : "Verifying with storage"}
                 </span>
-                <span>
+                <span className="numeric text-muted-foreground">
                   {state.status === "uploading" ? `${percent}%` : "checking"}
                 </span>
               </div>
-              <div className="bg-muted h-2 w-full overflow-hidden rounded-full">
+              <div className="shimmer-track bg-surface-3 h-2 w-full rounded-full">
                 <div
-                  className="bg-primary h-full rounded-full transition-all duration-200"
+                  className="relative h-full overflow-hidden rounded-full [background-image:var(--gradient-primary)] transition-[width] duration-300 ease-[var(--ease-out-expo)]"
                   style={{ width: `${percent}%` }}
-                />
+                >
+                  {state.status === "uploading" && (
+                    <span className="shimmer-bar" aria-hidden="true" />
+                  )}
+                </div>
               </div>
               {state.status === "confirming" && (
-                <p className="text-muted-foreground text-xs">
+                <p className="text-muted-foreground text-xs leading-relaxed">
                   Upload received. Waiting for the backend to confirm the stored
                   object — this is not complete yet.
                 </p>
@@ -325,11 +354,17 @@ export function SourceIntake() {
             </div>
           )}
 
-          <div className="flex items-start gap-3 rounded-md border p-3">
+          <div
+            className={`flex items-start gap-3 rounded-xl border p-3.5 transition-colors duration-200 ${
+              state.rightsConfirmed
+                ? "border-primary/30 bg-primary-soft"
+                : "border-border bg-surface-2/30"
+            }`}
+          >
             <input
               id="source-rights"
               type="checkbox"
-              className="border-input mt-0.5 h-4 w-4 rounded"
+              className="accent-primary mt-0.5 size-4 shrink-0 cursor-pointer rounded"
               checked={state.rightsConfirmed}
               disabled={busy}
               onChange={(event) =>
@@ -340,10 +375,13 @@ export function SourceIntake() {
               }
             />
             <div className="space-y-1">
-              <Label htmlFor="source-rights" className="font-medium">
+              <Label
+                htmlFor="source-rights"
+                className="cursor-pointer text-sm font-medium"
+              >
                 I own this recording or have permission to process it
               </Label>
-              <p className="text-muted-foreground text-xs">
+              <p className="text-muted-foreground text-xs leading-relaxed">
                 Only upload content you have the rights to use. Deleting the
                 stored source later can make its clips unrecoverable.
               </p>
@@ -351,11 +389,16 @@ export function SourceIntake() {
           </div>
 
           {state.error !== null && (
-            <div className="border-destructive/40 bg-destructive/5 text-destructive flex items-start gap-3 rounded-md border p-3 text-sm">
-              <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <div className="space-y-1">
-                <p className="font-medium">{state.error.message}</p>
-                <p className="text-muted-foreground text-xs">
+            <div className="border-destructive/35 bg-destructive/8 animate-scale-in flex items-start gap-3 rounded-xl border p-3.5 text-sm">
+              <XCircle
+                className="text-destructive mt-0.5 size-4 shrink-0"
+                aria-hidden="true"
+              />
+              <div className="min-w-0 space-y-1">
+                <p className="text-foreground font-medium">
+                  {state.error.message}
+                </p>
+                <p className="text-muted-foreground font-mono text-[11px]">
                   Code: {state.error.code}
                 </p>
                 {mode !== null && (
@@ -373,8 +416,8 @@ export function SourceIntake() {
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-4">
-            <p className="text-muted-foreground text-xs">
+          <div className="border-border flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+            <p className="text-muted-foreground max-w-xs text-xs leading-relaxed">
               {state.rightsConfirmed
                 ? "Ready to upload. Verification happens after the transfer."
                 : "Confirm the rights above to enable upload."}
@@ -386,29 +429,42 @@ export function SourceIntake() {
             >
               {busy ? (
                 <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  <Loader2 className="animate-spin" aria-hidden="true" />
                   {state.status === "confirming" ? "Verifying…" : "Uploading…"}
                 </>
               ) : (
-                "Upload source"
+                <>
+                  <UploadCloud aria-hidden="true" />
+                  Upload source
+                </>
               )}
             </Button>
           </div>
         </>
       )}
 
-      <div className="space-y-2 rounded-md border border-dashed p-4">
-        <div className="flex items-center gap-2">
-          <ShieldAlert className="text-muted-foreground h-4 w-4" />
-          <p className="text-sm font-medium">Add from a URL</p>
-          <Badge variant="outline">Unavailable</Badge>
+      <div className="border-border bg-surface-2/15 rounded-xl border border-dashed p-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="border-border bg-surface-2 text-muted-foreground flex size-7 items-center justify-center rounded-md border">
+            <Link2 className="size-3.5" aria-hidden="true" />
+          </span>
+          <p className="text-foreground text-sm font-medium">Add from a URL</p>
+          <Badge variant="outline">
+            <ShieldAlert aria-hidden="true" />
+            Unavailable
+          </Badge>
         </div>
         <Input
           disabled
+          className="mt-3"
           placeholder="https://www.youtube.com/watch?v=… or https://www.twitch.tv/videos/…"
           aria-label="Source URL (unavailable)"
         />
-        <p className="text-muted-foreground text-xs">
+        <p className="text-muted-foreground mt-2 flex items-start gap-1.5 text-xs leading-relaxed">
+          <ShieldCheck
+            className="text-muted-foreground/70 mt-0.5 size-3.5 shrink-0"
+            aria-hidden="true"
+          />
           YouTube and Twitch ingestion needs yt-dlp, which is not installed yet.
           This stays disabled until the download is approved (O-05) and the
           adapters land (T-012/T-013). Nothing is fetched from these links

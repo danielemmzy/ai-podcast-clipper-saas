@@ -11,18 +11,12 @@ import {
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Button } from "./ui/button";
-import { z } from "zod";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useState } from "react";
 import Link from "next/link";
-import {
-  loginSchema,
-  signupSchema,
-  type LoginFormValues,
-  type SignupFormValues,
-} from "~/schemas/auth";
-import { signUp } from "~/actions/auth";
+import { AlertTriangle, ArrowRight } from "lucide-react";
+import { loginSchema, type LoginFormValues } from "~/schemas/auth";
 import { signIn } from "next-auth/react";
 import { useRouter } from "next/navigation";
 
@@ -57,6 +51,7 @@ export function LoginForm({
         router.push("/dashboard");
       }
     } catch (error) {
+      console.error("Sign in failed", error);
       setError("An unexpected error occured");
     } finally {
       setIsSubmitting(false);
@@ -65,59 +60,88 @@ export function LoginForm({
 
   return (
     <div className={cn("flex flex-col gap-6", className)} {...props}>
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-2xl">Login</CardTitle>
+      <Card className="overflow-hidden">
+        <div
+          aria-hidden="true"
+          className="h-1 w-full [background-image:var(--gradient-primary)]"
+        />
+        <CardHeader className="gap-1.5">
+          <p className="text-primary text-[10px] font-medium tracking-[0.2em] uppercase">
+            Welcome back
+          </p>
+          <CardTitle className="text-2xl">Log in</CardTitle>
           <CardDescription>
-            Enter your email below to log in to your account
+            Open your studio to review candidates and render clips.
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit(onSubmit)}>
-            <div className="flex flex-col gap-6">
-              <div className="grid gap-2">
+          <form onSubmit={handleSubmit(onSubmit)} noValidate>
+            <div className="flex flex-col gap-5">
+              <div className="grid grid-cols-1 gap-2">
                 <Label htmlFor="email">Email</Label>
                 <Input
                   id="email"
                   type="email"
+                  autoComplete="email"
                   placeholder="m@example.com"
                   required
+                  aria-invalid={errors.email !== undefined}
                   {...register("email")}
                 />
                 {errors.email && (
-                  <p className="text-sm text-red-500">{errors.email.message}</p>
+                  <p className="text-destructive text-xs">
+                    {errors.email.message}
+                  </p>
                 )}
               </div>
-              <div className="grid gap-2">
-                <div className="flex items-center">
+              <div className="grid grid-cols-1 gap-2">
+                <div className="flex items-center justify-between">
                   <Label htmlFor="password">Password</Label>
                 </div>
                 <Input
                   id="password"
                   type="password"
+                  autoComplete="current-password"
                   required
+                  aria-invalid={errors.password !== undefined}
                   {...register("password")}
                 />
                 {errors.password && (
-                  <p className="text-sm text-red-500">
+                  <p className="text-destructive text-xs">
                     {errors.password.message}
                   </p>
                 )}
               </div>
 
               {error && (
-                <p className="rounded-md bg-red-50 p-3 text-sm text-red-500">
+                <p
+                  role="alert"
+                  className="border-destructive/30 bg-destructive/8 text-foreground flex items-start gap-2 rounded-lg border p-3 text-xs"
+                >
+                  <AlertTriangle
+                    className="text-destructive mt-0.5 size-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
                   {error}
                 </p>
               )}
 
-              <Button type="submit" className="w-full" disabled={isSubmitting}>
-                {isSubmitting ? "Logging in..." : "Log in"}
+              <Button
+                type="submit"
+                size="lg"
+                className="w-full"
+                disabled={isSubmitting}
+              >
+                {isSubmitting ? "Logging in…" : "Log in"}
+                {!isSubmitting && <ArrowRight aria-hidden="true" />}
               </Button>
             </div>
-            <div className="mt-4 text-center text-sm">
+            <div className="text-muted-foreground mt-5 text-center text-xs">
               Don&apos;t have an account?{" "}
-              <Link href="/signup" className="underline underline-offset-4">
+              <Link
+                href="/signup"
+                className="text-foreground hover:text-primary font-medium underline underline-offset-4 transition-colors"
+              >
                 Sign up
               </Link>
             </div>

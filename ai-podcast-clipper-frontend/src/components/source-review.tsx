@@ -24,13 +24,19 @@ import {
   AlertTriangle,
   ArrowLeft,
   Check,
+  CheckCircle2,
   Clock,
+  Film,
   HardDrive,
+  Layers,
+  ListChecks,
   Loader2,
   PauseCircle,
   Play,
   RefreshCw,
   Scissors,
+  ShieldCheck,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -44,6 +50,7 @@ import { enqueueRender, runRenderQueue } from "~/actions/render";
 import { reviewCandidate } from "~/actions/review";
 import { rerankFromStoredEvidence } from "~/actions/second-pass";
 import { formatBytes } from "~/lib/pipeline/disk";
+import { cn } from "~/lib/utils";
 import type {
   ReviewCandidateView,
   ReviewChunkView,
@@ -62,6 +69,7 @@ import {
   CardHeader,
   CardTitle,
 } from "./ui/card";
+import { EmptyState } from "./ui/empty-state";
 import { Input } from "./ui/input";
 
 function formatClock(seconds: number | null): string {
@@ -75,6 +83,47 @@ function formatClock(seconds: number | null): string {
   return hours > 0 ? `${hours}:${mm}:${ss}` : `${minutes}:${ss}`;
 }
 
+function SourceStatusBadge({ status }: { status: string }) {
+  switch (status) {
+    case "REVIEW":
+      return <Badge variant="warning">In review</Badge>;
+    case "DONE":
+      return <Badge variant="success">Done</Badge>;
+    case "PAUSED_QUOTA":
+      return <Badge variant="destructive">Paused · quota</Badge>;
+    case "PAUSED_APPROVAL":
+      return <Badge variant="warning">Awaiting approval</Badge>;
+    case "SCANNING":
+      return (
+        <Badge variant="info">
+          <span
+            aria-hidden="true"
+            className="animate-pulse-soft bg-info size-1.5 rounded-full"
+          />
+          Scanning
+        </Badge>
+      );
+    case "RENDERING":
+      return (
+        <Badge variant="info">
+          <span
+            aria-hidden="true"
+            className="animate-pulse-soft bg-info size-1.5 rounded-full"
+          />
+          Rendering
+        </Badge>
+      );
+    case "FAILED":
+      return <Badge variant="destructive">Failed</Badge>;
+    case "READY":
+      return <Badge variant="info">Ready</Badge>;
+    case "PROBING":
+      return <Badge variant="outline">Probing</Badge>;
+    default:
+      return <Badge variant="outline">Created</Badge>;
+  }
+}
+
 function CandidateStatusBadge({
   status,
   render,
@@ -84,15 +133,24 @@ function CandidateStatusBadge({
 }) {
   switch (status) {
     case "APPROVED":
-      return <Badge variant="secondary">Approved</Badge>;
+      return <Badge variant="info">Approved</Badge>;
     case "REJECTED":
       return <Badge variant="destructive">Rejected</Badge>;
     case "RENDERED":
       // The candidate status means "approval consumed"; the job says what
       // actually happened, so a queued clip is never shown as rendered.
-      if (render?.status === "DONE") return <Badge>Rendered</Badge>;
+      if (render?.status === "DONE")
+        return <Badge variant="success">Rendered</Badge>;
       if (render?.status === "RENDERING")
-        return <Badge variant="secondary">Rendering</Badge>;
+        return (
+          <Badge variant="info">
+            <span
+              aria-hidden="true"
+              className="animate-pulse-soft bg-info size-1.5 rounded-full"
+            />
+            Rendering
+          </Badge>
+        );
       if (render?.status === "QUEUED")
         return <Badge variant="outline">Queued</Badge>;
       return <Badge variant="secondary">Approved (consumed)</Badge>;
@@ -108,9 +166,17 @@ function SectionStateBadge({ state }: { state: string }) {
     case "attention":
       return <Badge variant="destructive">Needs attention</Badge>;
     case "review":
-      return <Badge variant="secondary">Ready for review</Badge>;
+      return <Badge variant="warning">Ready for review</Badge>;
     case "scanning":
-      return <Badge variant="outline">Scanning</Badge>;
+      return (
+        <Badge variant="info">
+          <span
+            aria-hidden="true"
+            className="animate-pulse-soft bg-info size-1.5 rounded-full"
+          />
+          Scanning
+        </Badge>
+      );
     case "complete-empty":
       return <Badge variant="outline">No candidates</Badge>;
     default:
@@ -119,12 +185,68 @@ function SectionStateBadge({ state }: { state: string }) {
 }
 
 function ChunkStatusBadge({ status }: { status: string }) {
-  if (status === "COMPLETED")
-    return <Badge variant="secondary">Complete</Badge>;
+  if (status === "COMPLETED") return <Badge variant="success">Complete</Badge>;
   if (status === "FAILED") return <Badge variant="destructive">Failed</Badge>;
   if (status === "SKIPPED") return <Badge variant="outline">Skipped</Badge>;
   if (status === "PENDING") return <Badge variant="outline">Pending</Badge>;
   return <Badge variant="outline">{status.toLowerCase()}</Badge>;
+}
+
+function RankChip({ rank }: { rank: number | null }) {
+  if (rank === null) return null;
+  return (
+    <span
+      className={cn(
+        "numeric inline-flex h-6 min-w-6 items-center justify-center rounded-md border px-1.5 font-mono text-[11px] font-semibold",
+        rank === 1
+          ? "border-primary/40 bg-primary-soft text-primary shadow-[0_0_22px_-8px_oklch(0.8_0.135_78/0.9)]"
+          : "border-border bg-surface-2 text-muted-foreground",
+      )}
+      aria-label={`Rank ${rank}`}
+    >
+      #{rank}
+    </span>
+  );
+}
+
+function Metric({
+  icon: Icon,
+  label,
+  value,
+  hint,
+  tone,
+}: {
+  icon: typeof Layers;
+  label: string;
+  value: string;
+  hint: string;
+  tone: "primary" | "info" | "success" | "warning";
+}) {
+  const toneClass = {
+    primary: "border-primary/25 bg-primary-soft text-primary",
+    info: "border-info/25 bg-info/10 text-info",
+    success: "border-success/25 bg-success/10 text-success",
+    warning: "border-warning/25 bg-warning/10 text-warning",
+  }[tone];
+
+  return (
+    <div className="panel relative overflow-hidden rounded-2xl p-4">
+      <div className="flex items-start justify-between gap-2">
+        <p className="text-muted-foreground text-[10px] font-medium tracking-[0.14em] uppercase">
+          {label}
+        </p>
+        <span
+          className={`flex size-8 shrink-0 items-center justify-center rounded-lg border ${toneClass}`}
+        >
+          <Icon className="size-3.5" aria-hidden="true" />
+        </span>
+      </div>
+      <p className="numeric text-foreground mt-2 text-2xl font-semibold tracking-tight">
+        {value}
+      </p>
+      <p className="text-muted-foreground mt-0.5 text-[11px]">{hint}</p>
+    </div>
+  );
 }
 
 function Evidence({ candidate }: { candidate: ReviewCandidateView }) {
@@ -135,13 +257,13 @@ function Evidence({ candidate }: { candidate: ReviewCandidateView }) {
   if (entries.length === 0) return null;
 
   return (
-    <dl className="text-muted-foreground mt-2 grid gap-1 text-xs">
+    <dl className="border-border/70 mt-3 grid grid-cols-1 gap-x-4 gap-y-1.5 rounded-lg border bg-[oklch(0_0_0/0.16)] p-2.5 text-[11px] sm:grid-cols-2">
       {entries.map(([key, value]) => (
-        <div key={key} className="flex gap-2">
-          <dt className="w-24 shrink-0 font-medium capitalize">
+        <div key={key} className="flex min-w-0 gap-2">
+          <dt className="text-muted-foreground w-20 shrink-0 font-medium capitalize">
             {key.replace(/([A-Z])/g, " $1").trim()}
           </dt>
-          <dd className="min-w-0 break-words">{value}</dd>
+          <dd className="text-foreground/85 min-w-0 break-words">{value}</dd>
         </div>
       ))}
     </dl>
@@ -160,16 +282,18 @@ function RenderJobStatus({ render }: { render: ReviewRenderJobView | null }) {
 
   if (render.status === "DONE") {
     return (
-      <div className="mt-2 rounded-md border border-emerald-600/30 bg-emerald-50 p-2 text-xs text-emerald-900">
-        <p className="inline-flex items-center gap-1 font-medium">
-          <Check className="h-3 w-3" />
+      <div className="border-success/25 bg-success/8 mt-3 rounded-lg border p-2.5 text-[11px]">
+        <p className="text-success inline-flex items-center gap-1.5 font-medium">
+          <Check className="size-3" aria-hidden="true" />
           Rendered and uploaded
         </p>
         {render.outputKey !== null && (
-          <p className="mt-1 font-mono break-all">{render.outputKey}</p>
+          <p className="text-muted-foreground mt-1 font-mono break-all">
+            {render.outputKey}
+          </p>
         )}
         {render.completedAt !== null && (
-          <p className="mt-1">
+          <p className="text-muted-foreground mt-1">
             Finished {render.completedAt.slice(0, 16).replace("T", " ")} UTC
           </p>
         )}
@@ -179,16 +303,16 @@ function RenderJobStatus({ render }: { render: ReviewRenderJobView | null }) {
 
   if (render.status === "FAILED") {
     return (
-      <div className="border-destructive/40 bg-destructive/5 mt-2 rounded-md border p-2 text-xs">
-        <p className="text-destructive inline-flex items-center gap-1 font-medium">
-          <AlertTriangle className="h-3 w-3" />
+      <div className="border-destructive/30 bg-destructive/8 mt-3 rounded-lg border p-2.5 text-[11px]">
+        <p className="text-destructive inline-flex items-center gap-1.5 font-medium">
+          <AlertTriangle className="size-3" aria-hidden="true" />
           Render failed
           {render.attempts > 0
             ? ` after ${render.attempts} attempt${render.attempts === 1 ? "" : "s"}`
             : ""}
         </p>
         {render.error !== null && (
-          <p className="mt-1 break-words">{render.error}</p>
+          <p className="text-foreground/80 mt-1 break-words">{render.error}</p>
         )}
         <p className="text-muted-foreground mt-1">
           The queue does not retry a failed clip. Re-approve it to queue a fresh
@@ -199,8 +323,11 @@ function RenderJobStatus({ render }: { render: ReviewRenderJobView | null }) {
   }
 
   return (
-    <div className="mt-2 flex items-start gap-2 rounded-md border p-2 text-xs">
-      <Loader2 className="mt-0.5 h-3 w-3 shrink-0 animate-spin" />
+    <div className="border-border bg-surface-2/50 text-muted-foreground mt-3 flex items-start gap-2 rounded-lg border p-2.5 text-[11px]">
+      <Loader2
+        className="text-info mt-0.5 size-3 shrink-0 animate-spin"
+        aria-hidden="true"
+      />
       <span>
         {render.status === "RENDERING"
           ? "Rendering on this machine. The queue runs one clip at a time."
@@ -254,45 +381,49 @@ function CandidateCard({
   };
 
   return (
-    <div className="rounded-md border p-3">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
+    <article className="group border-border bg-surface-2/30 hover:border-border-strong hover:bg-surface-2/50 relative rounded-xl border p-3.5 transition-[border-color,background-color] duration-200">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            {candidate.rank !== null && (
-              <span className="text-muted-foreground text-xs font-semibold">
-                #{candidate.rank}
-              </span>
-            )}
-            <span className="font-medium">{candidate.title}</span>
+            <RankChip rank={candidate.rank} />
+            <h4 className="text-foreground text-sm font-semibold tracking-tight">
+              {candidate.title}
+            </h4>
             <CandidateStatusBadge status={candidate.status} render={render} />
             {candidate.hasUserBounds && <Badge variant="outline">Nudged</Badge>}
           </div>
-          <p className="text-muted-foreground mt-1 text-sm">{candidate.hook}</p>
-          <p className="text-muted-foreground mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-            <span className="inline-flex items-center gap-1">
-              <Clock className="h-3 w-3" />
+          <p className="text-muted-foreground mt-1.5 text-sm leading-relaxed">
+            {candidate.hook}
+          </p>
+          <div className="text-muted-foreground mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="numeric border-border bg-surface-2 inline-flex items-center gap-1 rounded-md border px-2 py-0.5">
+              <Clock className="size-3" aria-hidden="true" />
               {formatClock(candidate.effectiveStartSec)} –{" "}
               {formatClock(candidate.effectiveEndSec)}
             </span>
-            <span>
+            <span className="numeric border-border bg-surface-2 rounded-md border px-2 py-0.5">
               {(
                 candidate.effectiveEndSec - candidate.effectiveStartSec
               ).toFixed(1)}
               s
             </span>
-            <span>score {candidate.score.toFixed(3)}</span>
-            <span>{candidate.category}</span>
-          </p>
+            <span className="numeric border-primary/25 bg-primary-soft text-primary rounded-md border px-2 py-0.5 font-medium">
+              score {candidate.score.toFixed(3)}
+            </span>
+            <span className="border-border bg-surface-2 rounded-md border px-2 py-0.5">
+              {candidate.category}
+            </span>
+          </div>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <Button
             size="sm"
             variant="secondary"
             disabled={pending || !canApprove}
             onClick={() => onAction("approve")}
           >
-            <Check className="mr-1 h-3 w-3" />
+            <Check aria-hidden="true" />
             {failedRender ? "Re-approve" : "Approve"}
           </Button>
           <Button
@@ -301,21 +432,22 @@ function CandidateCard({
             disabled={pending || !canNudge}
             onClick={() => setNudging((open) => !open)}
           >
-            <Scissors className="mr-1 h-3 w-3" />
+            <Scissors aria-hidden="true" />
             Nudge
           </Button>
           <Button
             size="sm"
-            variant="destructive"
+            variant="outline"
+            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
             disabled={pending || !canReject}
             onClick={() => onAction("reject")}
           >
-            <X className="mr-1 h-3 w-3" />
+            <X aria-hidden="true" />
             Reject
           </Button>
           {canRender && (
             <Button size="sm" onClick={() => onRender(candidate.id)}>
-              <Play className="mr-1 h-3 w-3" />
+              <Play aria-hidden="true" />
               Render clip
             </Button>
           )}
@@ -323,7 +455,7 @@ function CandidateCard({
       </div>
 
       {candidate.description !== "" && (
-        <p className="text-muted-foreground mt-2 text-sm">
+        <p className="text-muted-foreground mt-2 text-sm leading-relaxed">
           {candidate.description}
         </p>
       )}
@@ -331,33 +463,35 @@ function CandidateCard({
       <RenderJobStatus render={render} />
 
       {nudging && (
-        <div className="bg-muted/40 mt-3 flex flex-wrap items-end gap-2 rounded-md p-2">
-          <label className="text-xs font-medium">
-            Start (s)
-            <Input
-              className="mt-1 h-8 w-28"
-              type="number"
-              step="0.1"
-              min="0"
-              value={startSec}
-              onChange={(event) => setStartSec(event.target.value)}
-            />
-          </label>
-          <label className="text-xs font-medium">
-            End (s)
-            <Input
-              className="mt-1 h-8 w-28"
-              type="number"
-              step="0.1"
-              min="0"
-              value={endSec}
-              onChange={(event) => setEndSec(event.target.value)}
-            />
-          </label>
-          <Button size="sm" disabled={pending} onClick={submitNudge}>
-            Snap &amp; save
-          </Button>
-          <p className="text-muted-foreground w-full text-xs">
+        <div className="animate-scale-in border-border mt-3 rounded-lg border bg-[oklch(0_0_0/0.18)] p-3">
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="text-muted-foreground text-[11px] font-medium">
+              Start (s)
+              <Input
+                className="mt-1 h-8 w-28"
+                type="number"
+                step="0.1"
+                min="0"
+                value={startSec}
+                onChange={(event) => setStartSec(event.target.value)}
+              />
+            </label>
+            <label className="text-muted-foreground text-[11px] font-medium">
+              End (s)
+              <Input
+                className="mt-1 h-8 w-28"
+                type="number"
+                step="0.1"
+                min="0"
+                value={endSec}
+                onChange={(event) => setEndSec(event.target.value)}
+              />
+            </label>
+            <Button size="sm" disabled={pending} onClick={submitNudge}>
+              Snap &amp; save
+            </Button>
+          </div>
+          <p className="text-muted-foreground mt-2 text-[11px] leading-relaxed">
             Boundaries snap to the nearest stored word. A nudge resets approval,
             because the clip is no longer the one that was approved.
           </p>
@@ -365,17 +499,17 @@ function CandidateCard({
       )}
 
       {spent && render === null && (
-        <p className="text-muted-foreground mt-2 text-xs">
+        <p className="text-muted-foreground mt-2 text-[11px]">
           This approval has been consumed. A second render request is refused.
         </p>
       )}
       {failedRender && (
-        <p className="text-muted-foreground mt-2 text-xs">
+        <p className="text-muted-foreground mt-2 text-[11px]">
           The render failed. Re-approve explicitly before retrying; the failure
           is kept in the record.
         </p>
       )}
-    </div>
+    </article>
   );
 }
 
@@ -395,37 +529,41 @@ function ChunkRow({
   onRender: (candidateId: string) => void;
 }) {
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="font-medium">Chunk {chunk.index + 1}</span>
-          <span className="text-muted-foreground text-xs">
+    <div className="border-border bg-card/40 overflow-hidden rounded-xl border">
+      <div className="border-border/70 bg-surface-2/30 flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-muted-foreground font-mono text-[10px] font-semibold tracking-[0.12em] uppercase">
+            Chunk {chunk.index + 1}
+          </span>
+          <span className="numeric text-muted-foreground text-[11px]">
             {formatClock(chunk.startSec)} – {formatClock(chunk.endSec)}
           </span>
           <ChunkStatusBadge status={chunk.status} />
           {chunk.attempts > 0 && (
-            <span className="text-muted-foreground text-xs">
+            <span className="numeric text-muted-foreground text-[11px]">
               attempt {chunk.attempts}
             </span>
           )}
         </div>
-        <span className="text-muted-foreground text-xs">
+        <span className="text-muted-foreground text-[11px]">
           {chunk.candidates.length} candidate
           {chunk.candidates.length === 1 ? "" : "s"}
         </span>
       </div>
 
-      {chunk.lastError !== null && (
-        <p className="text-destructive text-xs">{chunk.lastError}</p>
-      )}
+      <div className="space-y-2.5 p-3">
+        {chunk.lastError !== null && (
+          <p className="border-destructive/25 bg-destructive/8 text-destructive rounded-md border px-2.5 py-1.5 text-[11px]">
+            {chunk.lastError}
+          </p>
+        )}
 
-      {chunk.candidates.length === 0 ? (
-        <p className="text-muted-foreground text-xs">
-          No candidates from this chunk.
-        </p>
-      ) : (
-        <div className="space-y-2">
-          {chunk.candidates.map((candidate) => (
+        {chunk.candidates.length === 0 ? (
+          <p className="text-muted-foreground px-1 py-2 text-[11px]">
+            No candidates from this chunk.
+          </p>
+        ) : (
+          chunk.candidates.map((candidate) => (
             <CandidateCard
               key={candidate.id}
               candidate={candidate}
@@ -435,9 +573,9 @@ function ChunkRow({
               }
               onRender={onRender}
             />
-          ))}
-        </div>
-      )}
+          ))
+        )}
+      </div>
     </div>
   );
 }
@@ -457,31 +595,48 @@ function SectionCard({
   ) => void;
   onRender: (candidateId: string) => void;
 }) {
+  const pct =
+    section.chunksTotal > 0
+      ? Math.round((section.chunksCompleted / section.chunksTotal) * 100)
+      : 0;
+
   return (
-    <Card>
-      <CardHeader className="pb-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <CardTitle className="text-base">
-              Section {section.index + 1}
-            </CardTitle>
-            <CardDescription>
-              {formatClock(section.startSec)} – {formatClock(section.endSec)}
-            </CardDescription>
+    <Card className="overflow-hidden">
+      <CardHeader className="border-border/70 bg-surface-2/20 border-b p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="border-primary/25 bg-primary-soft text-primary flex size-9 shrink-0 items-center justify-center rounded-xl border font-mono text-xs font-semibold">
+              S{section.index + 1}
+            </span>
+            <div>
+              <CardTitle>Section {section.index + 1}</CardTitle>
+              <CardDescription className="numeric mt-0.5 text-xs">
+                {formatClock(section.startSec)} – {formatClock(section.endSec)}
+              </CardDescription>
+            </div>
           </div>
           <SectionStateBadge state={section.state} />
         </div>
-        <p className="text-muted-foreground text-xs">
-          {section.chunksCompleted} of {section.chunksTotal} chunks complete
-          {section.chunksFailed > 0
-            ? ` · ${section.chunksFailed} failed`
-            : ""}{" "}
-          · {section.candidatesTotal} candidates · {section.approved} approved
-        </p>
+
+        <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-[1fr_auto] sm:items-center">
+          <div className="bg-surface-3 h-1.5 overflow-hidden rounded-full">
+            <div
+              className="h-full rounded-full [background-image:var(--gradient-primary)] transition-[width] duration-500 ease-[var(--ease-out-expo)]"
+              style={{ width: `${pct}%` }}
+            />
+          </div>
+          <p className="numeric text-muted-foreground text-[11px]">
+            {section.chunksCompleted}/{section.chunksTotal} chunks
+            {section.chunksFailed > 0
+              ? ` · ${section.chunksFailed} failed`
+              : ""}{" "}
+            · {section.candidatesTotal} candidates · {section.approved} approved
+          </p>
+        </div>
       </CardHeader>
-      <CardContent className="space-y-4">
+      <CardContent className="space-y-3 p-3 sm:p-4">
         {section.chunks.length === 0 ? (
-          <p className="text-muted-foreground text-sm">
+          <p className="text-muted-foreground px-1 py-3 text-sm">
             No chunks have been created for this section yet.
           </p>
         ) : (
@@ -631,19 +786,23 @@ function RetentionPanel({
     });
   };
 
+  const budgetPct = Math.min(100, Math.round(storage.budget.usedRatio * 100));
+
   return (
     <Card>
-      <CardHeader className="pb-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <HardDrive className="h-4 w-4" />
-              Storage and retention
-            </CardTitle>
-            <CardDescription>
-              Remove only the app&apos;s own intermediates and stored source
-              copy. Clips, transcripts and source rows are never touched.
-            </CardDescription>
+      <CardHeader>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <span className="border-border bg-surface-2 text-muted-foreground flex size-9 shrink-0 items-center justify-center rounded-xl border">
+              <HardDrive className="size-4" aria-hidden="true" />
+            </span>
+            <div>
+              <CardTitle>Storage and retention</CardTitle>
+              <CardDescription>
+                Remove only the app&apos;s own intermediates and stored source
+                copy. Clips, transcripts and source rows are never touched.
+              </CardDescription>
+            </div>
           </div>
           <Button
             size="sm"
@@ -651,7 +810,7 @@ function RetentionPanel({
             disabled={busy}
             onClick={loadPreview}
           >
-            <RefreshCw className="mr-1 h-3 w-3" />
+            <RefreshCw aria-hidden="true" />
             {state.status === "idle" ? "Check retention" : "Re-check"}
           </Button>
         </div>
@@ -660,27 +819,40 @@ function RetentionPanel({
         <div
           className={
             storage.budget.level === "full"
-              ? "border-destructive/40 bg-destructive/5 rounded-md border p-3 text-sm"
+              ? "border-destructive/30 bg-destructive/8 rounded-xl border p-3.5 text-sm"
               : storage.budget.level === "warn"
-                ? "rounded-md border border-amber-500/40 bg-amber-50 p-3 text-sm text-amber-900"
-                : "rounded-md border p-3 text-sm"
+                ? "border-warning/30 bg-warning/8 rounded-xl border p-3.5 text-sm"
+                : "border-border bg-surface-2/30 rounded-xl border p-3.5 text-sm"
           }
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="font-medium">B2 storage</p>
-            <span className="text-xs">
+            <p className="text-foreground font-medium">B2 storage</p>
+            <span className="numeric text-muted-foreground text-[11px]">
               {formatBytes(storage.budget.usedBytes)} /{" "}
-              {formatBytes(storage.budget.allowanceBytes)} (
-              {Math.round(storage.budget.usedRatio * 100)}%)
+              {formatBytes(storage.budget.allowanceBytes)} ({budgetPct}%)
             </span>
           </div>
-          <p className="text-muted-foreground mt-1 text-xs">
+          <div className="bg-surface-3 mt-2 h-1.5 overflow-hidden rounded-full">
+            <div
+              className={
+                storage.budget.level === "full"
+                  ? "bg-destructive h-full rounded-full"
+                  : storage.budget.level === "warn"
+                    ? "bg-warning h-full rounded-full"
+                    : "h-full rounded-full [background-image:var(--gradient-primary)]"
+              }
+              style={{ width: `${budgetPct}%` }}
+            />
+          </div>
+          <p className="text-muted-foreground mt-2 text-[11px] leading-relaxed">
             {storage.budget.message}
           </p>
           {storage.prunable.sources.length > 0 ? (
-            <div className="mt-2">
-              <p className="text-xs font-medium">Could be pruned</p>
-              <ul className="text-muted-foreground mt-1 space-y-1 text-xs">
+            <div className="mt-2.5">
+              <p className="text-foreground text-[11px] font-medium">
+                Could be pruned
+              </p>
+              <ul className="text-muted-foreground mt-1 space-y-1 text-[11px]">
                 {storage.prunable.sources.slice(0, 3).map((source) => (
                   <li
                     key={source.sourceId}
@@ -689,33 +861,36 @@ function RetentionPanel({
                     <span className="truncate">
                       {source.title ?? source.sourceId}
                     </span>
-                    <span className="shrink-0">
+                    <span className="numeric shrink-0">
                       {formatBytes(source.removableBytes)}
                     </span>
                   </li>
                 ))}
               </ul>
               {storage.prunable.sources.length > 3 && (
-                <p className="text-muted-foreground mt-1 text-xs">
+                <p className="text-muted-foreground mt-1 text-[11px]">
                   …and {storage.prunable.sources.length - 3} more source
                   {storage.prunable.sources.length - 3 === 1 ? "" : "s"}.
                 </p>
               )}
             </div>
           ) : (
-            <p className="text-muted-foreground mt-2 text-xs">
+            <p className="text-muted-foreground mt-2 text-[11px]">
               Nothing is eligible for pruning right now.
             </p>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <label htmlFor="retention-window" className="font-medium">
+          <label
+            htmlFor="retention-window"
+            className="text-muted-foreground font-medium"
+          >
             Only delete artefacts older than
           </label>
           <select
             id="retention-window"
-            className="bg-background rounded-md border px-2 py-1"
+            className="border-input text-foreground hover:border-border-strong focus-visible:border-primary/55 focus-visible:ring-primary/18 h-8 rounded-lg border bg-[oklch(0_0_0/0.16)] px-2.5 text-xs transition-colors focus-visible:ring-[3px] focus-visible:outline-none"
             value={windowDays}
             disabled={busy}
             onChange={(event) => {
@@ -732,7 +907,7 @@ function RetentionPanel({
         </div>
 
         {state.status === "idle" && (
-          <p className="text-muted-foreground text-xs">
+          <p className="text-muted-foreground text-[11px]">
             Checking is read-only. Nothing is deleted until you confirm the
             sweep.
           </p>
@@ -744,22 +919,28 @@ function RetentionPanel({
 
         {state.status === "ready" && (
           <>
-            <div className="grid grid-cols-3 gap-3">
-              <div className="rounded-md border p-3">
-                <p className="text-muted-foreground text-xs">Stored</p>
-                <p className="text-lg font-semibold">
+            <div className="grid grid-cols-3 gap-2.5">
+              <div className="well rounded-xl p-3">
+                <p className="text-muted-foreground text-[10px] tracking-wide uppercase">
+                  Stored
+                </p>
+                <p className="numeric text-foreground mt-1 text-lg font-semibold">
                   {formatBytes(state.preview.plan.storedBytes)}
                 </p>
               </div>
-              <div className="rounded-md border p-3">
-                <p className="text-muted-foreground text-xs">Removable</p>
-                <p className="text-lg font-semibold">
+              <div className="well rounded-xl p-3">
+                <p className="text-muted-foreground text-[10px] tracking-wide uppercase">
+                  Removable
+                </p>
+                <p className="numeric text-foreground mt-1 text-lg font-semibold">
                   {formatBytes(state.preview.plan.removableBytes)}
                 </p>
               </div>
-              <div className="rounded-md border p-3">
-                <p className="text-muted-foreground text-xs">Artefacts</p>
-                <p className="text-lg font-semibold">
+              <div className="well rounded-xl p-3">
+                <p className="text-muted-foreground text-[10px] tracking-wide uppercase">
+                  Artefacts
+                </p>
+                <p className="numeric text-foreground mt-1 text-lg font-semibold">
                   {state.preview.plan.removable.length}
                 </p>
               </div>
@@ -773,8 +954,10 @@ function RetentionPanel({
 
             {state.preview.plan.removable.length > 0 && (
               <div className="space-y-1">
-                <p className="text-xs font-medium">Would delete</p>
-                <ul className="text-muted-foreground space-y-1 text-xs">
+                <p className="text-foreground text-[11px] font-medium">
+                  Would delete
+                </p>
+                <ul className="text-muted-foreground space-y-1 text-[11px]">
                   {state.preview.plan.removable.slice(0, 8).map((artifact) => (
                     <li
                       key={artifact.id}
@@ -783,14 +966,14 @@ function RetentionPanel({
                       <span className="truncate font-mono">
                         {artifact.s3Key}
                       </span>
-                      <span className="shrink-0">
+                      <span className="numeric shrink-0">
                         {formatBytes(artifact.bytes)}
                       </span>
                     </li>
                   ))}
                 </ul>
                 {state.preview.plan.removable.length > 8 && (
-                  <p className="text-muted-foreground text-xs">
+                  <p className="text-muted-foreground text-[11px]">
                     …and {state.preview.plan.removable.length - 8} more.
                   </p>
                 )}
@@ -799,8 +982,8 @@ function RetentionPanel({
 
             {state.preview.plan.kept.length > 0 && (
               <div className="space-y-1">
-                <p className="text-xs font-medium">Kept</p>
-                <ul className="text-muted-foreground space-y-1 text-xs">
+                <p className="text-foreground text-[11px] font-medium">Kept</p>
+                <ul className="text-muted-foreground space-y-1 text-[11px]">
                   {state.preview.plan.kept.map((entry) => (
                     <li
                       key={entry.reason}
@@ -810,7 +993,7 @@ function RetentionPanel({
                         {RETENTION_SKIP_LABELS[entry.reason] ?? entry.reason} (
                         {entry.count})
                       </span>
-                      <span className="shrink-0">
+                      <span className="numeric shrink-0">
                         {formatBytes(entry.bytes)}
                       </span>
                     </li>
@@ -820,11 +1003,11 @@ function RetentionPanel({
             )}
 
             {state.preview.plan.removable.length > 0 && (
-              <div className="space-y-2 border-t pt-3">
-                <label className="flex items-start gap-2 text-xs">
+              <div className="border-border space-y-2.5 border-t pt-3">
+                <label className="text-muted-foreground flex items-start gap-2.5 text-[11px] leading-relaxed">
                   <input
                     type="checkbox"
-                    className="mt-0.5"
+                    className="accent-primary mt-0.5 size-4 shrink-0 cursor-pointer rounded"
                     checked={confirmed}
                     disabled={busy}
                     onChange={(event) => setConfirmed(event.target.checked)}
@@ -842,9 +1025,9 @@ function RetentionPanel({
                   onClick={remove}
                 >
                   {deleting ? (
-                    <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                    <Loader2 className="animate-spin" aria-hidden="true" />
                   ) : (
-                    <Trash2 className="mr-1 h-3 w-3" />
+                    <Trash2 aria-hidden="true" />
                   )}
                   Delete {state.preview.plan.removable.length} artefact
                   {state.preview.plan.removable.length === 1 ? "" : "s"}
@@ -856,10 +1039,12 @@ function RetentionPanel({
 
         {result !== null && (
           <p
+            role="status"
+            aria-live="polite"
             className={
               result.kind === "error"
                 ? "text-destructive text-sm"
-                : "text-sm text-emerald-700"
+                : "text-success text-sm"
             }
           >
             {result.text}
@@ -913,49 +1098,57 @@ function SecondPassPanel({
 
   return (
     <Card>
-      <CardHeader className="pb-3">
-        <CardTitle className="flex items-center gap-2 text-base">
-          <RefreshCw className="h-4 w-4" />
-          Re-rank stored evidence
-        </CardTitle>
-        <CardDescription>
-          Re-scores the proposals already found using the persisted transcripts
-          and evidence. No audio is transcribed again and no model is called.
-          Only proposals awaiting review are replaced; approvals, rejections and
-          rendered candidates are kept.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        {!available && (
-          <p className="text-muted-foreground text-xs">
-            Re-ranking is available once scanning has finished. This source is{" "}
-            {status}.
-          </p>
-        )}
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={pending || !available}
-          onClick={rerank}
-        >
-          {pending ? (
-            <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-          ) : (
-            <RefreshCw className="mr-1 h-3 w-3" />
-          )}
-          Re-rank from stored evidence
-        </Button>
-        {result !== null && (
-          <p
-            className={
-              result.kind === "error"
-                ? "text-destructive text-sm"
-                : "text-sm text-emerald-700"
-            }
+      <CardContent className="p-4 sm:p-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex min-w-0 items-start gap-3">
+            <span className="border-info/25 bg-info/10 text-info flex size-9 shrink-0 items-center justify-center rounded-xl border">
+              <Sparkles className="size-4" aria-hidden="true" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-foreground flex items-center gap-2 text-sm font-semibold">
+                Re-rank stored evidence
+              </p>
+              <p className="text-muted-foreground mt-1 max-w-2xl text-xs leading-relaxed">
+                Re-scores the proposals already found using the persisted
+                transcripts and evidence. No audio is transcribed again and no
+                model is called. Only proposals awaiting review are replaced;
+                approvals, rejections and rendered candidates are kept.
+              </p>
+              {!available && (
+                <p className="text-muted-foreground mt-1.5 text-[11px]">
+                  Re-ranking is available once scanning has finished. This
+                  source is {status}.
+                </p>
+              )}
+              {result !== null && (
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className={
+                    result.kind === "error"
+                      ? "text-destructive mt-2 text-xs"
+                      : "text-success mt-2 text-xs"
+                  }
+                >
+                  {result.text}
+                </p>
+              )}
+            </div>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={pending || !available}
+            onClick={rerank}
           >
-            {result.text}
-          </p>
-        )}
+            {pending ? (
+              <Loader2 className="animate-spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw aria-hidden="true" />
+            )}
+            Re-rank from stored evidence
+          </Button>
+        </div>
       </CardContent>
     </Card>
   );
@@ -982,6 +1175,9 @@ export function SourceReview({
     (candidate) =>
       candidate.render?.status === "QUEUED" ||
       candidate.render?.status === "RENDERING",
+  ).length;
+  const renderedCount = candidates.filter(
+    (candidate) => candidate.render?.status === "DONE",
   ).length;
 
   const onAction = (
@@ -1043,43 +1239,62 @@ export function SourceReview({
   };
 
   return (
-    <div className="mx-auto flex max-w-5xl flex-col space-y-6 px-4 py-8">
-      <div>
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
+      <header className="animate-fade-up">
         <Link
           href="/dashboard"
-          className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 text-sm"
+          className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs font-medium transition-colors"
         >
-          <ArrowLeft className="h-4 w-4" />
+          <ArrowLeft className="size-3.5" aria-hidden="true" />
           Back to sources
         </Link>
-        <div className="mt-2 flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">
+
+        <div className="mt-4 flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="outline">{view.source.kind}</Badge>
+              <SourceStatusBadge status={view.source.status} />
+            </div>
+            <h1 className="text-foreground mt-2.5 text-3xl font-semibold tracking-[-0.035em] text-balance sm:text-4xl">
               {view.source.title ?? "Untitled source"}
             </h1>
-            <p className="text-muted-foreground mt-1 text-sm">
-              {view.source.kind} · {formatClock(view.source.durationSec)} ·
-              target {view.source.targetClips} clips · {view.source.minClipSec}–
-              {view.source.maxClipSec}s
+            <p className="text-muted-foreground mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+              <span className="numeric inline-flex items-center gap-1">
+                <Clock className="size-3.5" aria-hidden="true" />
+                {formatClock(view.source.durationSec)}
+              </span>
+              <span aria-hidden="true" className="text-border-strong">
+                ·
+              </span>
+              <span>Target {view.source.targetClips} clips</span>
+              <span aria-hidden="true" className="text-border-strong">
+                ·
+              </span>
+              <span className="numeric">
+                {view.source.minClipSec}–{view.source.maxClipSec}s
+              </span>
             </p>
             {view.source.brief !== null && view.source.brief.trim() !== "" && (
-              <p className="text-muted-foreground mt-1 text-sm">
-                Brief: {view.source.brief}
+              <p className="text-muted-foreground mt-2 max-w-2xl text-sm leading-relaxed">
+                <span className="text-foreground font-medium">Brief:</span>{" "}
+                {view.source.brief}
               </p>
             )}
           </div>
-          <Badge variant="outline">{view.source.status}</Badge>
         </div>
-      </div>
+      </header>
 
       {view.source.kind !== "UPLOAD" && (
-        <div className="flex gap-3 rounded-md border border-amber-500/40 bg-amber-50 p-4 text-amber-900">
-          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
+        <div className="animate-fade-up border-warning/30 bg-warning/8 flex gap-3 rounded-xl border p-4">
+          <AlertTriangle
+            className="text-warning mt-0.5 size-4 shrink-0"
+            aria-hidden="true"
+          />
           <div>
-            <p className="text-sm font-medium">
+            <p className="text-foreground text-sm font-medium">
               URL source: the video is not stored here
             </p>
-            <p className="mt-1 text-sm">
+            <p className="text-muted-foreground mt-1 text-sm leading-relaxed">
               This {view.source.kind} source is re-fetched when a clip renders.
               If the upstream video is deleted or made private, any
               approved-but-unrendered candidate becomes unrecoverable. Render
@@ -1090,11 +1305,16 @@ export function SourceReview({
       )}
 
       {view.paused !== null && (
-        <div className="border-destructive/40 bg-destructive/5 flex gap-3 rounded-md border p-4">
-          <PauseCircle className="text-destructive mt-0.5 h-5 w-5 shrink-0" />
+        <div className="animate-fade-up border-destructive/30 bg-destructive/8 flex gap-3 rounded-xl border p-4">
+          <PauseCircle
+            className="text-destructive mt-0.5 size-4 shrink-0"
+            aria-hidden="true"
+          />
           <div>
-            <p className="text-sm font-medium">{view.paused.title}</p>
-            <p className="text-muted-foreground mt-1 text-sm">
+            <p className="text-foreground text-sm font-medium">
+              {view.paused.title}
+            </p>
+            <p className="text-muted-foreground mt-1 text-sm leading-relaxed">
               {view.paused.detail}
             </p>
           </div>
@@ -1103,87 +1323,119 @@ export function SourceReview({
 
       {message !== null && (
         <div
+          role="status"
+          aria-live="polite"
           className={
             message.kind === "error"
-              ? "border-destructive/40 bg-destructive/5 text-destructive flex gap-2 rounded-md border p-3 text-sm"
-              : "flex gap-2 rounded-md border border-emerald-600/30 bg-emerald-50 p-3 text-sm text-emerald-900"
+              ? "animate-scale-in border-destructive/30 bg-destructive/8 text-foreground flex items-start gap-2.5 rounded-xl border p-3.5 text-sm"
+              : "animate-scale-in border-success/30 bg-success/8 text-foreground flex items-start gap-2.5 rounded-xl border p-3.5 text-sm"
           }
         >
           {message.kind === "error" ? (
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <AlertTriangle
+              className="text-destructive mt-0.5 size-4 shrink-0"
+              aria-hidden="true"
+            />
           ) : (
-            <Check className="mt-0.5 h-4 w-4 shrink-0" />
+            <CheckCircle2
+              className="text-success mt-0.5 size-4 shrink-0"
+              aria-hidden="true"
+            />
           )}
           <span>{message.text}</span>
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div className="rounded-md border p-3">
-          <p className="text-muted-foreground text-xs">Chunks complete</p>
-          <p className="text-xl font-semibold">
-            {view.totals.chunksCompleted}
-            <span className="text-muted-foreground text-sm">
-              {" "}
-              / {view.totals.chunksTotal}
+      <section
+        aria-label="Review totals"
+        className="animate-fade-up grid grid-cols-2 gap-3 lg:grid-cols-4"
+      >
+        <Metric
+          icon={ListChecks}
+          label="Chunks complete"
+          value={`${view.totals.chunksCompleted} / ${view.totals.chunksTotal}`}
+          hint={
+            view.totals.chunksFailed > 0
+              ? `${view.totals.chunksFailed} failed`
+              : "Every chunk accounted for"
+          }
+          tone="primary"
+        />
+        <Metric
+          icon={Layers}
+          label="Candidates"
+          value={String(view.totals.candidatesTotal)}
+          hint="Ranked across all chunks"
+          tone="info"
+        />
+        <Metric
+          icon={CheckCircle2}
+          label="Approved"
+          value={String(view.totals.approved)}
+          hint="Cleared for rendering"
+          tone="warning"
+        />
+        <Metric
+          icon={Film}
+          label="Rendered"
+          value={String(renderedCount)}
+          hint="Uploaded to your storage"
+          tone="success"
+        />
+      </section>
+
+      <section className="animate-fade-up border-primary/20 relative overflow-hidden rounded-2xl border bg-[linear-gradient(135deg,oklch(0.8_0.135_78/0.1),oklch(0.185_0.006_70/0.35))] p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex min-w-0 items-start gap-3">
+            <span className="border-primary/25 bg-primary-soft text-primary flex size-10 shrink-0 items-center justify-center rounded-xl border shadow-[0_0_26px_-12px_oklch(0.8_0.135_78/0.9)]">
+              <Play className="size-4" aria-hidden="true" />
             </span>
-          </p>
+            <div>
+              <p className="text-foreground text-sm font-semibold">
+                Local render queue
+              </p>
+              <p className="text-muted-foreground mt-0.5 max-w-xl text-xs leading-relaxed">
+                {queuedCount === 0
+                  ? "Nothing is waiting. Rendering runs one clip at a time on this machine."
+                  : `${queuedCount} clip${queuedCount === 1 ? "" : "s"} waiting. Rendering runs one clip at a time on this machine.`}
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={pending || queuedCount === 0}
+            onClick={onRunQueue}
+          >
+            <RefreshCw aria-hidden="true" />
+            Run queue
+          </Button>
         </div>
-        <div className="rounded-md border p-3">
-          <p className="text-muted-foreground text-xs">Failed chunks</p>
-          <p className="text-xl font-semibold">{view.totals.chunksFailed}</p>
-        </div>
-        <div className="rounded-md border p-3">
-          <p className="text-muted-foreground text-xs">Candidates</p>
-          <p className="text-xl font-semibold">{view.totals.candidatesTotal}</p>
-        </div>
-        <div className="rounded-md border p-3">
-          <p className="text-muted-foreground text-xs">Approved</p>
-          <p className="text-xl font-semibold">{view.totals.approved}</p>
-        </div>
-      </div>
+      </section>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3">
-        <div>
-          <p className="text-sm font-medium">Local render queue</p>
-          <p className="text-muted-foreground mt-1 text-xs">
-            {queuedCount === 0
-              ? "Nothing is waiting. Rendering runs one clip at a time on this machine."
-              : `${queuedCount} clip${queuedCount === 1 ? "" : "s"} waiting. Rendering runs one clip at a time on this machine.`}
-          </p>
-        </div>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={pending || queuedCount === 0}
-          onClick={onRunQueue}
-        >
-          <RefreshCw className="mr-1 h-3 w-3" />
-          Run queue
-        </Button>
+      <div className="border-border bg-surface-2/25 text-muted-foreground flex items-start gap-2.5 rounded-xl border p-3.5 text-xs leading-relaxed">
+        <ShieldCheck
+          className="text-primary/80 mt-0.5 size-4 shrink-0"
+          aria-hidden="true"
+        />
+        <p>
+          Approval is required before rendering. A render request for anything
+          not approved is refused on the server, and an approval can be consumed
+          only once. A preflight refusal — missing font, missing tool, short
+          disk or a URL source — leaves the approval untouched.
+        </p>
       </div>
-
-      <p className="text-muted-foreground text-xs">
-        Approval is required before rendering. A render request for anything not
-        approved is refused on the server, and an approval can be consumed only
-        once. A preflight refusal — missing font, missing tool, short disk or a
-        URL source — leaves the approval untouched.
-      </p>
 
       <SecondPassPanel sourceId={view.source.id} status={view.source.status} />
 
       <RetentionPanel sourceId={view.source.id} storage={storage} />
 
       {view.sections.length === 0 ? (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">No sections yet</CardTitle>
-            <CardDescription>
-              Sections appear when the source is laid out for scanning. Nothing
-              is fabricated while it is pending.
-            </CardDescription>
-          </CardHeader>
-        </Card>
+        <EmptyState
+          icon={<Layers className="size-5" aria-hidden="true" />}
+          title="No sections yet"
+          description="Sections appear when the source is laid out for scanning. Nothing is fabricated while it is pending."
+        />
       ) : (
         <div className="space-y-4">
           {view.sections.map((section) => (
@@ -1199,10 +1451,17 @@ export function SourceReview({
       )}
 
       {pending && (
-        <p className="text-muted-foreground inline-flex items-center gap-2 text-xs">
-          <Loader2 className="h-3 w-3 animate-spin" />
+        <div
+          role="status"
+          aria-live="polite"
+          className="border-border bg-popover/95 text-foreground fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border px-4 py-2 text-xs shadow-[var(--shadow-lg)] backdrop-blur"
+        >
+          <Loader2
+            className="text-primary size-3.5 animate-spin"
+            aria-hidden="true"
+          />
           Working… a local render can take a minute or two.
-        </p>
+        </div>
       )}
     </div>
   );

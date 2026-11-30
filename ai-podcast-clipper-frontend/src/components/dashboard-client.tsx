@@ -2,12 +2,26 @@
 
 import type { Clip } from "@prisma/client";
 import Link from "next/link";
-import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2 } from "lucide-react";
+import { useState } from "react";
+import {
+  ArrowUpRight,
+  ChevronRight,
+  Film,
+  FileVideo,
+  Layers,
+  ListChecks,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Twitch,
+  Upload,
+  Youtube,
+} from "lucide-react";
 
-import { SourceIntake } from "./source-intake";
 import { ClipDisplay } from "./clip-display";
+import { SourceIntake } from "./source-intake";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import {
@@ -17,6 +31,7 @@ import {
   CardHeader,
   CardTitle,
 } from "./ui/card";
+import { EmptyState } from "./ui/empty-state";
 import {
   Table,
   TableBody,
@@ -48,24 +63,74 @@ function formatDuration(seconds: number | null): string {
   return `${minutes}:${String(secs).padStart(2, "0")}`;
 }
 
+const KIND_META: Record<
+  string,
+  { label: string; icon: typeof FileVideo; tone: string }
+> = {
+  UPLOAD: {
+    label: "Upload",
+    icon: FileVideo,
+    tone: "text-info",
+  },
+  YOUTUBE: {
+    label: "YouTube",
+    icon: Youtube,
+    tone: "text-destructive",
+  },
+  TWITCH: {
+    label: "Twitch",
+    icon: Twitch,
+    tone: "text-[oklch(0.72_0.16_300)]",
+  },
+};
+
+function StatusDot({ tone }: { tone: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`inline-block size-1.5 shrink-0 rounded-full ${tone}`}
+    />
+  );
+}
+
 function SourceStatusBadge({ status }: { status: string }) {
   switch (status) {
     case "READY":
-      return <Badge variant="secondary">Ready</Badge>;
+      return <Badge variant="info">Ready</Badge>;
     case "FAILED":
       return <Badge variant="destructive">Failed</Badge>;
     case "PAUSED_QUOTA":
-      return <Badge variant="destructive">Paused (quota)</Badge>;
+      return <Badge variant="destructive">Paused · quota</Badge>;
     case "PAUSED_APPROVAL":
-      return <Badge variant="outline">Awaiting approval</Badge>;
+      return <Badge variant="warning">Awaiting approval</Badge>;
     case "SCANNING":
-      return <Badge variant="outline">Scanning</Badge>;
+      return (
+        <Badge variant="info">
+          <StatusDot tone="bg-info animate-pulse-soft" />
+          Scanning
+        </Badge>
+      );
     case "REVIEW":
-      return <Badge variant="outline">In review</Badge>;
+      return (
+        <Badge variant="warning">
+          <StatusDot tone="bg-warning" />
+          In review
+        </Badge>
+      );
     case "RENDERING":
-      return <Badge variant="outline">Rendering</Badge>;
+      return (
+        <Badge variant="info">
+          <StatusDot tone="bg-info animate-pulse-soft" />
+          Rendering
+        </Badge>
+      );
     case "DONE":
-      return <Badge variant="secondary">Done</Badge>;
+      return (
+        <Badge variant="success">
+          <StatusDot tone="bg-success" />
+          Done
+        </Badge>
+      );
     case "PROBING":
       return <Badge variant="outline">Probing</Badge>;
     default:
@@ -73,11 +138,50 @@ function SourceStatusBadge({ status }: { status: string }) {
   }
 }
 
-const KIND_LABEL: Record<string, string> = {
-  UPLOAD: "Upload",
-  YOUTUBE: "YouTube",
-  TWITCH: "Twitch",
-};
+function StatCard({
+  icon: Icon,
+  label,
+  value,
+  hint,
+  accent,
+}: {
+  icon: typeof Film;
+  label: string;
+  value: number;
+  hint: string;
+  accent: "primary" | "info" | "success";
+}) {
+  const accentClass = {
+    primary: "text-primary bg-primary-soft border-primary/20",
+    info: "text-info bg-info/10 border-info/20",
+    success: "text-success bg-success/10 border-success/20",
+  }[accent];
+
+  return (
+    <div className="panel group relative overflow-hidden rounded-2xl p-4 sm:p-5">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-muted-foreground text-[11px] font-medium tracking-[0.14em] uppercase">
+            {label}
+          </p>
+          <p className="numeric text-foreground mt-2 text-3xl font-semibold tracking-tight">
+            {value}
+          </p>
+        </div>
+        <span
+          className={`flex size-9 items-center justify-center rounded-xl border ${accentClass}`}
+        >
+          <Icon className="size-4" aria-hidden="true" />
+        </span>
+      </div>
+      <p className="text-muted-foreground mt-1 text-xs">{hint}</p>
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-4 -bottom-px h-px bg-[linear-gradient(90deg,transparent,oklch(1_0_0/0.12),transparent)]"
+      />
+    </div>
+  );
+}
 
 export function DashboardClient({
   uploadedFiles,
@@ -98,6 +202,10 @@ export function DashboardClient({
   const [refreshing, setRefreshing] = useState(false);
   const router = useRouter();
 
+  const inReview = sources.filter(
+    (source) => source.status === "REVIEW",
+  ).length;
+
   const handleRefresh = async () => {
     setRefreshing(true);
     router.refresh();
@@ -105,176 +213,300 @@ export function DashboardClient({
   };
 
   return (
-    <div className="mx-auto flex max-w-5xl flex-col space-y-6 px-4 py-8">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            Podcast Clipper
-          </h1>
-          <p className="text-muted-foreground">
-            Add a recording, review ranked candidates, then render only what you
-            approve
-          </p>
+    <div className="flex flex-col gap-8">
+      <section className="animate-fade-up">
+        <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
+          <div className="max-w-2xl">
+            <span className="border-border bg-surface-2/60 text-muted-foreground inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-medium tracking-[0.12em] uppercase">
+              <Sparkles className="text-primary size-3" aria-hidden="true" />
+              Long-form in. Short-form out.
+            </span>
+            <h1 className="text-foreground mt-4 text-4xl font-semibold tracking-[-0.035em] text-balance sm:text-5xl">
+              Turn long recordings into{" "}
+              <span className="text-gradient">clips worth posting</span>.
+            </h1>
+            <p className="text-muted-foreground mt-3 max-w-xl text-sm leading-relaxed text-pretty sm:text-base">
+              Upload once, scan for the strongest moments, and approve every cut
+              before anything renders. Clips come out vertical, captioned and
+              ready to download.
+            </p>
+          </div>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <Button variant="outline" asChild>
+              <Link href="/dashboard/billing">Buy credits</Link>
+            </Button>
+            <Button asChild>
+              <a href="#add-source">
+                <Plus aria-hidden="true" />
+                Add a source
+              </a>
+            </Button>
+          </div>
         </div>
-        <Link href="/dashboard/billing">
-          <Button>Buy Credits</Button>
-        </Link>
-      </div>
 
-      <Tabs defaultValue="upload">
-        <TabsList>
-          <TabsTrigger value="upload">Sources</TabsTrigger>
-          <TabsTrigger value="my-clips">My Clips</TabsTrigger>
-        </TabsList>
+        <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <StatCard
+            icon={Layers}
+            label="Sources"
+            value={sources.length}
+            hint="Recordings in your studio"
+            accent="primary"
+          />
+          <StatCard
+            icon={ListChecks}
+            label="In review"
+            value={inReview}
+            hint="Waiting on your decision"
+            accent="info"
+          />
+          <StatCard
+            icon={Film}
+            label="Clips"
+            value={clips.length}
+            hint="Rendered and ready to download"
+            accent="success"
+          />
+        </div>
+      </section>
 
-        <TabsContent value="upload">
-          <Card>
-            <CardHeader>
-              <CardTitle>Add a source</CardTitle>
-              <CardDescription>
-                Upload a recording you have the rights to. The backend verifies
-                the stored object before the source is marked ready.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <SourceIntake />
+      <Tabs
+        defaultValue="sources"
+        className="animate-fade-up [animation-delay:80ms]"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <TabsList>
+            <TabsTrigger value="sources">
+              Sources
+              <span className="numeric bg-surface-3 text-muted-foreground rounded-full px-1.5 py-0.5 text-[10px]">
+                {sources.length}
+              </span>
+            </TabsTrigger>
+            <TabsTrigger value="clips">
+              Clips
+              <span className="numeric bg-surface-3 text-muted-foreground rounded-full px-1.5 py-0.5 text-[10px]">
+                {clips.length}
+              </span>
+            </TabsTrigger>
+          </TabsList>
+        </div>
 
-              {sources.length > 0 && (
-                <div className="pt-6">
-                  <div className="mb-2 flex items-center justify-between">
-                    <h3 className="text-md font-medium">Your sources</h3>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={handleRefresh}
-                      disabled={refreshing}
-                    >
-                      {refreshing && (
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      )}
-                      Refresh
-                    </Button>
+        <TabsContent value="sources">
+          <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] xl:items-start">
+            <Card id="add-source" className="scroll-mt-24">
+              <CardHeader>
+                <div className="flex items-center gap-2">
+                  <span className="border-primary/25 bg-primary-soft text-primary flex size-8 items-center justify-center rounded-lg border">
+                    <Upload className="size-4" aria-hidden="true" />
+                  </span>
+                  <CardTitle>Add a source</CardTitle>
+                </div>
+                <CardDescription>
+                  Upload a recording you have the rights to. Storage verifies
+                  the object before the source is marked ready.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <SourceIntake />
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <CardTitle>Your sources</CardTitle>
+                    <CardDescription>
+                      Open a source to review ranked candidates and render the
+                      ones you approve.
+                    </CardDescription>
                   </div>
-                  <div className="max-h-[320px] overflow-auto rounded-md border">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Source</TableHead>
-                          <TableHead>Type</TableHead>
-                          <TableHead>Duration</TableHead>
-                          <TableHead>Status</TableHead>
-                          <TableHead>Added</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {sources.map((source) => (
-                          <TableRow key={source.id}>
-                            <TableCell className="max-w-xs truncate font-medium">
-                              <Link
-                                href={`/dashboard/sources/${source.id}`}
-                                className="hover:underline"
-                              >
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleRefresh}
+                    disabled={refreshing}
+                  >
+                    {refreshing ? (
+                      <Loader2 className="animate-spin" aria-hidden="true" />
+                    ) : (
+                      <RefreshCw aria-hidden="true" />
+                    )}
+                    Refresh
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent>
+                {sources.length === 0 ? (
+                  <EmptyState
+                    icon={<Layers className="size-5" aria-hidden="true" />}
+                    title="No sources yet"
+                    description="Your first upload will appear here with its scan status and a link into review."
+                    action={
+                      <Button variant="outline" size="sm" asChild>
+                        <a href="#add-source">
+                          <Upload aria-hidden="true" />
+                          Upload a recording
+                        </a>
+                      </Button>
+                    }
+                  />
+                ) : (
+                  <ul className="divide-border border-border divide-y overflow-hidden rounded-xl border">
+                    {sources.map((source) => {
+                      const meta = KIND_META[source.kind] ?? {
+                        label: source.kind,
+                        icon: FileVideo,
+                        tone: "text-muted-foreground",
+                      };
+                      const Icon = meta.icon;
+                      return (
+                        <li key={source.id}>
+                          <Link
+                            href={`/dashboard/sources/${source.id}`}
+                            className="group bg-surface-2/20 hover:bg-surface-2/60 flex items-center gap-3 px-3 py-3 transition-colors duration-200 sm:px-4"
+                          >
+                            <span
+                              className={`border-border bg-surface-2 flex size-9 shrink-0 items-center justify-center rounded-lg border ${meta.tone}`}
+                            >
+                              <Icon className="size-4" aria-hidden="true" />
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-foreground truncate text-sm font-medium">
                                 {source.title ?? source.id}
-                              </Link>
-                            </TableCell>
-                            <TableCell className="text-muted-foreground text-sm">
-                              {KIND_LABEL[source.kind] ?? source.kind}
-                            </TableCell>
-                            <TableCell className="text-muted-foreground text-sm">
-                              {formatDuration(source.durationSec)}
-                            </TableCell>
-                            <TableCell>
-                              <SourceStatusBadge status={source.status} />
-                            </TableCell>
-                            <TableCell className="text-muted-foreground text-sm">
-                              {new Date(source.createdAt).toLocaleDateString()}
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </div>
-                </div>
-              )}
-
-              {uploadedFiles.length > 0 && (
-                <div className="pt-6">
-                  <div className="mb-2 flex items-center justify-between">
-                    <div>
-                      <h3 className="text-md font-medium">Legacy uploads</h3>
-                      <p className="text-muted-foreground text-xs">
-                        Files processed by the previous pipeline. New uploads
-                        appear under “Your sources”.
-                      </p>
-                    </div>
-                  </div>
-                  <div className="max-h-[240px] overflow-auto rounded-md border">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>File</TableHead>
-                          <TableHead>Uploaded</TableHead>
-                          <TableHead>Status</TableHead>
-                          <TableHead>Clips created</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {uploadedFiles.map((item) => (
-                          <TableRow key={item.id}>
-                            <TableCell className="max-w-xs truncate font-medium">
-                              {item.filename}
-                            </TableCell>
-                            <TableCell className="text-muted-foreground text-sm">
-                              {new Date(item.createdAt).toLocaleDateString()}
-                            </TableCell>
-                            <TableCell>
-                              {item.status === "queued" && (
-                                <Badge variant="outline">Queued</Badge>
-                              )}
-                              {item.status === "processing" && (
-                                <Badge variant="outline">Processing</Badge>
-                              )}
-                              {item.status === "processed" && (
-                                <Badge variant="outline">Processed</Badge>
-                              )}
-                              {item.status === "no credits" && (
-                                <Badge variant="destructive">No credits</Badge>
-                              )}
-                              {item.status === "failed" && (
-                                <Badge variant="destructive">Failed</Badge>
-                              )}
-                            </TableCell>
-                            <TableCell>
-                              {item.clipsCount > 0 ? (
+                              </p>
+                              <p className="text-muted-foreground mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                                <span>{meta.label}</span>
+                                <span
+                                  aria-hidden="true"
+                                  className="text-border-strong"
+                                >
+                                  ·
+                                </span>
+                                <span className="numeric">
+                                  {formatDuration(source.durationSec)}
+                                </span>
+                                <span
+                                  aria-hidden="true"
+                                  className="text-border-strong"
+                                >
+                                  ·
+                                </span>
                                 <span>
-                                  {item.clipsCount} clip
-                                  {item.clipsCount !== 1 ? "s" : ""}
+                                  {new Date(
+                                    source.createdAt,
+                                  ).toLocaleDateString()}
                                 </span>
-                              ) : (
-                                <span className="text-muted-foreground">
-                                  No clips yet
-                                </span>
-                              )}
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </div>
+                              </p>
+                            </div>
+                            <SourceStatusBadge status={source.status} />
+                            <ChevronRight
+                              aria-hidden="true"
+                              className="text-muted-foreground group-hover:text-foreground size-4 shrink-0 transition-transform duration-200 group-hover:translate-x-0.5"
+                            />
+                          </Link>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+
+          {uploadedFiles.length > 0 && (
+            <details className="group border-border bg-surface-2/20 mt-6 overflow-hidden rounded-2xl border">
+              <summary className="hover:bg-surface-2/40 flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-4 transition-colors sm:px-6 [&::-webkit-details-marker]:hidden">
+                <div>
+                  <p className="text-foreground flex items-center gap-2 text-sm font-medium">
+                    Legacy uploads
+                    <span className="numeric bg-surface-3 text-muted-foreground rounded-full px-1.5 py-0.5 text-[10px]">
+                      {uploadedFiles.length}
+                    </span>
+                  </p>
+                  <p className="text-muted-foreground mt-0.5 text-xs">
+                    Files processed by the previous pipeline.
+                  </p>
                 </div>
-              )}
-            </CardContent>
-          </Card>
+                <ChevronRight
+                  aria-hidden="true"
+                  className="text-muted-foreground size-4 shrink-0 transition-transform duration-200 group-open:rotate-90"
+                />
+              </summary>
+              <div className="border-border border-t">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>File</TableHead>
+                      <TableHead>Uploaded</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Clips</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {uploadedFiles.map((item) => (
+                      <TableRow key={item.id}>
+                        <TableCell className="max-w-xs truncate font-medium">
+                          {item.filename}
+                        </TableCell>
+                        <TableCell className="text-muted-foreground text-sm">
+                          {new Date(item.createdAt).toLocaleDateString()}
+                        </TableCell>
+                        <TableCell>
+                          {item.status === "no credits" ||
+                          item.status === "failed" ? (
+                            <Badge variant="destructive">
+                              {item.status === "no credits"
+                                ? "No credits"
+                                : "Failed"}
+                            </Badge>
+                          ) : (
+                            <Badge variant="outline">
+                              {item.status === "processed"
+                                ? "Processed"
+                                : item.status === "processing"
+                                  ? "Processing"
+                                  : "Queued"}
+                            </Badge>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-sm">
+                          {item.clipsCount > 0 ? (
+                            <span className="numeric">
+                              {item.clipsCount} clip
+                              {item.clipsCount !== 1 ? "s" : ""}
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">
+                              No clips yet
+                            </span>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </details>
+          )}
         </TabsContent>
 
-        <TabsContent value="my-clips">
+        <TabsContent value="clips">
           <Card>
             <CardHeader>
-              <CardTitle>My Clips</CardTitle>
-              <CardDescription>
-                View and manage your generated clips here. Processing may take a
-                few minutes.
-              </CardDescription>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <CardTitle>My clips</CardTitle>
+                  <CardDescription>
+                    Rendered clips live in your own storage. Play or download
+                    any of them here.
+                  </CardDescription>
+                </div>
+                <Badge variant="outline">
+                  <ArrowUpRight aria-hidden="true" />
+                  9:16 · captioned
+                </Badge>
+              </div>
             </CardHeader>
             <CardContent>
               <ClipDisplay clips={clips} />

@@ -1,10 +1,18 @@
 "use client";
 
 import type { VariantProps } from "class-variance-authority";
-import { ArrowLeftIcon, CheckIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  CheckIcon,
+  Clock3,
+  Coins,
+  Download,
+  Sparkles,
+} from "lucide-react";
 import Link from "next/link";
 import { createCheckoutSession, type PriceId } from "~/actions/stripe";
-import { Button, buttonVariants } from "~/components/ui/button";
+import { Badge } from "~/components/ui/badge";
+import { Button, type buttonVariants } from "~/components/ui/button";
 import {
   Card,
   CardContent,
@@ -51,7 +59,7 @@ const plans: PricingPlan[] = [
   {
     title: "Large Pack",
     price: "$69.99",
-    description: "Ideal for podcast studioes and agencies",
+    description: "Ideal for podcast studios and agencies",
     features: ["500 credits", "No expiration", "Download all clips"],
     buttonText: "Buy 500 credits",
     buttonVariant: "outline",
@@ -61,39 +69,83 @@ const plans: PricingPlan[] = [
   },
 ];
 
+const HOW_IT_WORKS = [
+  {
+    icon: Coins,
+    text: "1 credit = 1 minute of podcast processing",
+  },
+  {
+    icon: Sparkles,
+    text: "The program will create around 1 clip per 5 minutes of podcast",
+  },
+  {
+    icon: Clock3,
+    text: "Credits never expire and can be used anytime",
+  },
+  {
+    icon: CheckIcon,
+    text: "Longer podcasts require more credits based on duration",
+  },
+  {
+    icon: Download,
+    text: "All packages are one-time purchases (not subscription)",
+  },
+];
+
 function PricingCard({ plan }: { plan: PricingPlan }) {
   return (
     <Card
       className={cn(
-        "relative flex flex-col",
-        plan.isPopular && "border-primary border-2",
+        "relative flex flex-col overflow-hidden transition-[transform,border-color,box-shadow] duration-300 hover:-translate-y-0.5",
+        plan.isPopular
+          ? "border-primary/40 shadow-[var(--shadow-glow)]"
+          : "hover:border-border-strong hover:shadow-[var(--shadow-lg)]",
       )}
     >
-      {plan.isPopular && (
-        <div className="bg-primary text-primary-foreground absolute top-0 left-1/2 -translate-x-1/2 -translate-y-1/2 transform rounded-full px-3 py-1 text-sm font-medium whitespace-nowrap">
-          Most Popular
-        </div>
-      )}
-      <CardHeader className="flex-1">
-        <CardTitle>{plan.title}</CardTitle>
-        <div className="text-4xl font-bold">{plan.price} </div>
-        {plan.savePercentage && (
-          <p className="text-sm font-medium text-green-600">
-            {plan.savePercentage}
-          </p>
+      <div
+        aria-hidden={!plan.isPopular}
+        className={cn(
+          "px-5 py-1.5 text-center text-[10px] font-semibold tracking-[0.18em] uppercase",
+          plan.isPopular
+            ? "text-primary-foreground [background-image:var(--gradient-primary)]"
+            : "text-transparent select-none",
         )}
+      >
+        {plan.isPopular ? "Most popular" : "\u00A0"}
+      </div>
+
+      <CardHeader className="gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <CardTitle>{plan.title}</CardTitle>
+          {plan.savePercentage && (
+            <Badge variant={plan.isPopular ? "default" : "success"}>
+              {plan.savePercentage}
+            </Badge>
+          )}
+        </div>
+        <div className="flex items-baseline gap-1.5">
+          <span className="numeric text-foreground text-4xl font-semibold tracking-[-0.03em]">
+            {plan.price}
+          </span>
+          <span className="text-muted-foreground text-xs">one-time</span>
+        </div>
         <CardDescription>{plan.description}</CardDescription>
       </CardHeader>
-      <CardContent className="space-y-2">
-        <ul className="text-muted-foreground space-y-2 text-sm">
-          {plan.features.map((feature, index) => (
-            <li key={index} className="flex items-center gap-2">
-              <CheckIcon className="text-primary size-4" />
+
+      <CardContent className="flex-1 space-y-3">
+        <div className="bg-border h-px w-full" aria-hidden="true" />
+        <ul className="text-muted-foreground space-y-2.5 text-sm">
+          {plan.features.map((feature) => (
+            <li key={feature} className="flex items-center gap-2.5">
+              <span className="border-primary/25 bg-primary-soft text-primary flex size-5 shrink-0 items-center justify-center rounded-full border">
+                <CheckIcon className="size-3" aria-hidden="true" />
+              </span>
               {feature}
             </li>
           ))}
         </ul>
       </CardContent>
+
       <CardFooter>
         <form
           action={() => createCheckoutSession(plan.priceId)}
@@ -110,47 +162,61 @@ function PricingCard({ plan }: { plan: PricingPlan }) {
 
 export default function BillingPage() {
   return (
-    <div className="mx-auto flex flex-col space-y-8 px-4 py-12">
-      <div className="relative flex items-center justify-center gap-4">
-        <Button
-          className="absolute top-0 left-0"
-          variant="outline"
-          size="icon"
-          asChild
-        >
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-10">
+      <header className="animate-fade-up">
+        <Button variant="ghost" size="sm" asChild className="mb-3 -ml-2">
           <Link href="/dashboard">
-            <ArrowLeftIcon className="size-4" />
+            <ArrowLeftIcon aria-hidden="true" />
+            Back to studio
           </Link>
         </Button>
-        <div className="space-y-2 text-center">
-          <h1 className="text-2xl font-bold tracking-tight sm:text-4xl">
-            Buy Credits
+        <div className="max-w-2xl">
+          <p className="text-primary text-[11px] font-medium tracking-[0.16em] uppercase">
+            Credits
+          </p>
+          <h1 className="text-foreground mt-2 text-4xl font-semibold tracking-[-0.035em] text-balance sm:text-5xl">
+            Top up when you need it.
           </h1>
-          <p className="text-muted-foreground">
-            Purchase credits to generate more podcast clips. The more credtis
-            you buy, the better the value.
+          <p className="text-muted-foreground mt-3 text-sm leading-relaxed text-pretty sm:text-base">
+            Purchase credits to process more recordings. The more you buy, the
+            better the value — every pack is a one-time purchase.
           </p>
         </div>
-      </div>
+      </header>
 
-      <div className="grid grid-cols-1 gap-8 md:grid-cols-3">
+      <div className="animate-fade-up grid grid-cols-1 gap-6 [animation-delay:80ms] md:grid-cols-3">
         {plans.map((plan) => (
           <PricingCard key={plan.title} plan={plan} />
         ))}
       </div>
 
-      <div className="bg-muted/50 rounded-lg p-6">
-        <h3 className="mb-4 text-lg font-semibold">How credits work</h3>
-        <ul className="text-muted-foreground list-disc space-y-2 pl-5 text-sm">
-          <li>1 credit = 1 minute of podcast processing</li>
-          <li>
-            The program will create around 1 clip per 5 minutes of podcast
-          </li>
-          <li>Credits never expire and can be used anytime</li>
-          <li>Longer podcasts require more credits based on duration</li>
-          <li>All packages are one-time purchases (not subscription)</li>
-        </ul>
-      </div>
+      <Card className="animate-fade-up [animation-delay:140ms]">
+        <CardHeader>
+          <CardTitle>How credits work</CardTitle>
+          <CardDescription>
+            Processing time is the only thing credits measure. Reviews,
+            re-ranking and rendering stay under your control.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {HOW_IT_WORKS.map((item) => {
+              const Icon = item.icon;
+              return (
+                <li
+                  key={item.text}
+                  className="border-border bg-surface-2/30 text-muted-foreground flex items-start gap-2.5 rounded-lg border p-3 text-sm"
+                >
+                  <span className="border-border bg-surface-2 text-primary mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border">
+                    <Icon className="size-3.5" aria-hidden="true" />
+                  </span>
+                  <span className="leading-relaxed">{item.text}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </CardContent>
+      </Card>
     </div>
   );
 }
