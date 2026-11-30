@@ -49,8 +49,10 @@ ai-podcast-clipper-backend/.modal*
 ai-podcast-clipper-backend/brca1_analysis_plot.png
 
 # Portable media tools: large binaries installed locally, never committed.
-# INSTALL.txt and the installer script stay tracked.
+# INSTALL.txt, MANIFEST.json and the installer scripts stay tracked.
 tools/ffmpeg/*.exe
+tools/yt-dlp/*.exe
+tools/yt-dlp/*.download
 
 # Project-local scratch space (renders, staging). Anchored so a legitimate
 # .tmp source file elsewhere is not caught.

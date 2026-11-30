@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "tool": "yt-dlp",
+  "status": "pending-approval",
+  "approved": false,
+  "preparedOn": "2026-11-30",
+  "version": "2026.11.23",
+  "releaseTag": "2026.11.23",
+  "releasePage": "https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23",
+  "asset": {
+    "filename": "yt-dlp.exe",
+    "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp.exe",
+    "sizeBytes": 23627865,
+    "sha256": "622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c",
+    "contentType": "application/octet-stream",
+    "kind": "PyInstaller standalone Windows x64 executable"
+  },
+  "verification": {
+    "githubApiAssetDigest": "sha256:622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c",
+    "publisherChecksumFile": {
+      "filename": "SHA2-256SUMS",
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/SHA2-256SUMS",
+      "sizeBytes": 1595,
+      "sha256": "40cbeef6bd7c0377479fe87e41add10488a511a1001519b7d4ba2ff67fba618c",
+      "matchingLine": "622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c  yt-dlp.exe"
+    },
+    "crossCheck": "match",
+    "openPgpSignature": {
+      "filename": "SHA2-256SUMS.sig",
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/SHA2-256SUMS.sig",
+      "sizeBytes": 566,
+      "sha256": "acffd938a5caae8dbd81881042d8bffd6a3ff340569677a7a818fc6f1de3b447",
+      "verified": false,
+      "reason": "gpg is not installed on the host and the release signing key is not in a local keyring. The SHA-256 was cross-checked against the publisher's SHA2-256SUMS instead."
+    }
+  },
+  "platform": {
+    "preparedOnOs": "Windows 11 Pro 10.0.26100",
+    "architecture": "x64",
+    "minimum": "Windows 10 x64",
+    "runtimeDependency": "The official README notes the Microsoft Visual C++ 2010 SP1 Redistributable may be required if MSVCR100.dll is missing. This package does not install it."
+  },
+  "installation": {
+    "destinationRelative": "tools/yt-dlp/yt-dlp.exe",
+    "destinationAbsolute": "C:\\Users\\SAMSUNG\\Documents\\ai-podcast-clipper-saas\\tools\\yt-dlp\\yt-dlp.exe",
+    "resolver": "ai-podcast-clipper-frontend/src/lib/sources/ytdlp.ts :: resolveYtDlpBinary",
+    "resolverEnvOverride": "YTDLP_PATH",
+    "resolverWalkUpLevels": 5,
+    "gitIgnored": true
+  },
+  "disk": {
+    "binaryBytes": 23627865,
+    "binaryMiB": 22.53,
+    "peakStagingBytes": 47255730,
+    "peakStagingMiB": 45.07,
+    "recommendedGateMiB": 64,
+    "operatingReserveBytes": 1073741824,
+    "freeAtPreparationBytes": 8312553472
+  },
+  "license": {
+    "tool": "Unlicense",
+    "bundledNotices": "THIRD_PARTY_LICENSES.txt is compiled into the executable",
+    "redistribution": "Local-only binary, gitignored, never redistributed by this repository"
+  },
+  "runtimeNotes": {
+    "probeNeedsFfmpeg": false,
+    "rangeNeedsFfmpeg": true,
+    "ffmpegLocationPassed": false,
+    "selfUpdateUsed": false,
+    "argvUsesShell": false
+  }
+}
