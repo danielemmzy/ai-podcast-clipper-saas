@@ -1,42 +1,28 @@
 /**
- * YouTube and Twitch adapters (T-012/T-013 are not started).
+ * YouTube adapter (T-012).
  *
- * They exist now so the registry can answer honestly: these kinds are known,
- * but the capability is not installed. `probe` and `planRange` both refuse with
- * `UnsupportedCapabilityError` carrying the operator action (O-05), instead of
- * a network error that looks like a bug.
+ * The probe path is implemented against the injected `YtDlpRunner`; the range
+ * plan is pure `yt-dlp-sections` data. With no runner the adapter is the same
+ * refusing adapter T-011 shipped, so URL ingestion stays visibly disabled
+ * until O-05 is approved and a runner is wired in.
  *
- * When yt-dlp is approved and pinned, these modules gain a real probe and a
- * `yt-dlp-sections` plan; nothing outside this directory changes.
+ * Nothing outside this directory changes when a real runner is supplied.
  */
 
-import type { ProbeRequest, SourceMeta, SourceKind } from "../contracts.ts";
-import { UnsupportedCapabilityError } from "./types.ts";
-import type { RangePlan, SourceAdapter, SourceRangeRequest } from "./types.ts";
+import type { SourceAdapter } from "./types.ts";
+import { createYtDlpAdapter, YTDLP_APPROVAL_NOTE } from "./ytdlp.ts";
+import type { YtDlpAdapterOptions } from "./ytdlp.ts";
 
-export const YTDLP_APPROVAL_NOTE =
-  "yt-dlp is not installed; approve O-05 before enabling URL ingestion";
+export { YTDLP_APPROVAL_NOTE };
 
-function createUnconfiguredAdapter(
-  kind: SourceKind,
-  reason: string,
+export function createYouTubeAdapter(
+  options: YtDlpAdapterOptions = {},
 ): SourceAdapter {
-  return {
-    kind,
-    capabilities: { probe: false, range: false, chatReplay: false },
-    unavailableReason: reason,
-
-    async probe(_request: ProbeRequest): Promise<SourceMeta> {
-      throw new UnsupportedCapabilityError(kind, "probe", reason);
-    },
-
-    planRange(_request: SourceRangeRequest): RangePlan {
-      throw new UnsupportedCapabilityError(kind, "range", reason);
-    },
-  };
+  return createYtDlpAdapter("YOUTUBE", {
+    ...options,
+    unavailableReason: YTDLP_APPROVAL_NOTE,
+  });
 }
 
-export const youtubeAdapter: SourceAdapter = createUnconfiguredAdapter(
-  "YOUTUBE",
-  YTDLP_APPROVAL_NOTE,
-);
+/** Production default: registered, but not installed (O-05). */
+export const youtubeAdapter: SourceAdapter = createYouTubeAdapter();

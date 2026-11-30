@@ -139,6 +139,12 @@ export interface SourceRangeRequest {
   endSec: number;
   /** Total source duration. A range past the end is a bug, not a clamp. */
   durationSec: number;
+  /**
+   * Canonical source URL. Required by URL-based adapters, ignored by uploads.
+   * It lives on the request because `planRange` is pure and must not read the
+   * database to translate a source id into a locator.
+   */
+  sourceUrl?: string;
 }
 
 export type RangeMethod = "ranged-http" | "yt-dlp-sections";
