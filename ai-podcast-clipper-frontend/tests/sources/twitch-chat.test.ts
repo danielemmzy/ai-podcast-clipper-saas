@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 
 import {
   countChatByWindow,
+  createTwitchGqlChatFetcher,
   parseTwitchChatReplay,
 } from "../../src/lib/sources/index.ts";
+import type { FetchLike } from "../../src/lib/sources/index.ts";
 
 const REPLAY = {
   comments: [
@@ -81,4 +83,150 @@ test("an invalid window is a programming error, not a silent zero", () => {
     () => countChatByWindow(REPLAY, [{ startSec: 0, endSec: Number.NaN }]),
     RangeError,
   );
+});
+
+/* ------------------------------------------------------------- GQL fetch */
+
+const PAGE_ONE = {
+  data: {
+    video: {
+      comments: {
+        edges: [
+          { node: { contentOffsetSeconds: 1 } },
+          { node: { contentOffsetSeconds: 2 } },
+          { node: { contentOffsetSeconds: "wrong" } },
+        ],
+        pageInfo: { hasNextPage: true, endCursor: "cursor-1" },
+      },
+    },
+  },
+};
+
+const PAGE_TWO = {
+  data: {
+    video: {
+      comments: {
+        edges: [{ node: { contentOffsetSeconds: 3 } }],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      },
+    },
+  },
+};
+
+interface FetchCall {
+  url: string;
+  init?: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+    signal?: AbortSignal;
+  };
+}
+
+function fakeFetch(
+  pages: unknown[],
+  options: {
+    ok?: boolean;
+    status?: number;
+    throwOn?: number;
+  } = {},
+): { fetchImpl: FetchLike; calls: FetchCall[] } {
+  const calls: FetchCall[] = [];
+  let index = 0;
+  const fetchImpl: FetchLike = async (url, init) => {
+    calls.push({ url, init });
+    const call = index;
+    index += 1;
+    if (options.throwOn === call) throw new Error("network down");
+    if (options.ok === false) {
+      return {
+        ok: false,
+        status: options.status ?? 500,
+        json: async () => ({}),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => pages[call] ?? pages[pages.length - 1],
+    };
+  };
+  return { fetchImpl, calls };
+}
+
+test("the GQL fetcher paginates and normalises offsets for the pure parser", async () => {
+  const { fetchImpl, calls } = fakeFetch([PAGE_ONE, PAGE_TWO]);
+  const fetcher = createTwitchGqlChatFetcher({
+    clientId: "test-client-id",
+    fetchImpl,
+  });
+
+  const raw = await fetcher.fetchReplay("123456789");
+  assert.deepEqual(raw, {
+    comments: [
+      { content_offset_seconds: 1 },
+      { content_offset_seconds: 2 },
+      { content_offset_seconds: 3 },
+    ],
+  });
+
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0]?.url, "https://gql.twitch.tv/gql");
+  assert.equal(calls[0]?.init?.headers?.["Client-ID"], "test-client-id");
+  assert.equal(
+    JSON.parse(calls[0]?.init?.body ?? "{}").variables.cursor,
+    null,
+  );
+  assert.equal(
+    JSON.parse(calls[1]?.init?.body ?? "{}").variables.cursor,
+    "cursor-1",
+  );
+});
+
+test("an unavailable replay is null, not an exception", async () => {
+  for (const fetchImpl of [
+    fakeFetch([PAGE_ONE], { ok: false, status: 404 }).fetchImpl,
+    fakeFetch([PAGE_ONE], { throwOn: 0 }).fetchImpl,
+    fakeFetch([{ data: { video: null } }]).fetchImpl,
+    fakeFetch([{ data: { video: { comments: null } } }]).fetchImpl,
+    fakeFetch([{ errors: [{ message: "nope" }] }]).fetchImpl,
+  ]) {
+    const fetcher = createTwitchGqlChatFetcher({
+      clientId: "test-client-id",
+      fetchImpl,
+    });
+    assert.equal(await fetcher.fetchReplay("123456789"), null);
+  }
+});
+
+test("an invalid VOD id is null without a request", async () => {
+  const { fetchImpl, calls } = fakeFetch([PAGE_ONE]);
+  const fetcher = createTwitchGqlChatFetcher({
+    clientId: "test-client-id",
+    fetchImpl,
+  });
+  assert.equal(await fetcher.fetchReplay("not-a-vod"), null);
+  assert.equal(calls.length, 0);
+});
+
+test("the GQL fetcher needs a client id and honours the comment cap", async () => {
+  assert.throws(
+    () =>
+      createTwitchGqlChatFetcher({
+        clientId: "  ",
+        fetchImpl: fakeFetch([PAGE_ONE]).fetchImpl,
+      }),
+    /client id/,
+  );
+
+  const { fetchImpl } = fakeFetch([PAGE_ONE, PAGE_TWO]);
+  const capped = createTwitchGqlChatFetcher({
+    clientId: "test-client-id",
+    fetchImpl,
+    maxComments: 2,
+  });
+  const raw = (await capped.fetchReplay("123456789")) as {
+    comments: unknown[];
+  };
+  assert.equal(raw.comments.length, 2);
 });

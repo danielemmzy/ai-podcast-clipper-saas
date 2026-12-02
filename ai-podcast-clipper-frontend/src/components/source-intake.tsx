@@ -465,10 +465,9 @@ export function SourceIntake() {
             className="text-muted-foreground/70 mt-0.5 size-3.5 shrink-0"
             aria-hidden="true"
           />
-          YouTube and Twitch ingestion needs yt-dlp, which is not installed yet.
-          This stays disabled until the download is approved (O-05) and the
-          adapters land (T-012/T-013). Nothing is fetched from these links
-          today.
+          YouTube and Twitch ingestion is wired and verified, but stays disabled
+          until activation is explicitly approved. Nothing is fetched from
+          these links today.
         </p>
       </div>
     </div>

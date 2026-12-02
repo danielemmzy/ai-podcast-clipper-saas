@@ -122,6 +122,31 @@ export class RangeVerificationError extends Error {
   }
 }
 
+/** The bytes exist, but they are not the mono 16 kHz audio ASR expects. */
+export class AudioVerificationError extends Error {
+  readonly channels: number;
+  readonly sampleRateHz: number;
+  readonly expectedChannels: number;
+  readonly expectedSampleRateHz: number;
+
+  constructor(
+    channels: number,
+    sampleRateHz: number,
+    expectedChannels = 1,
+    expectedSampleRateHz = 16_000,
+  ) {
+    super(
+      `Fetched audio is ${channels} channel(s) at ${sampleRateHz} Hz; ` +
+        `expected ${expectedChannels} channel(s) at ${expectedSampleRateHz} Hz`,
+    );
+    this.name = "AudioVerificationError";
+    this.channels = channels;
+    this.sampleRateHz = sampleRateHz;
+    this.expectedChannels = expectedChannels;
+    this.expectedSampleRateHz = expectedSampleRateHz;
+  }
+}
+
 /* ------------------------------------------------------------ capabilities */
 
 export interface AdapterCapabilities {
@@ -164,6 +189,39 @@ export interface RangePlan {
   singleObject: boolean;
 }
 
+/* --------------------------------------------------------------- fetching */
+
+export interface SourceFetchRequest extends SourceRangeRequest {
+  /** Absolute path the fetched audio must be written to. */
+  outputPath: string;
+}
+
+/** What a verified range fetch returns: the bytes and the proof they fit. */
+export interface FetchedRange {
+  audioPath: string;
+  startSec: number;
+  endSec: number;
+  /** Measured duration of the file, not the requested duration. */
+  durationSec: number;
+  channels: number;
+  sampleRateHz: number;
+}
+
+/* ------------------------------------------------------------------- chat */
+
+export interface ChatWindow {
+  startSec: number;
+  endSec: number;
+}
+
+export interface SourceChatRequest {
+  sourceId: string;
+  /** Canonical source URL. Required by URL-based adapters. */
+  sourceUrl?: string;
+  /** Half-open windows (`[start, end)`) whose message counts are wanted. */
+  windows: readonly ChatWindow[];
+}
+
 /* ---------------------------------------------------------------- adapter */
 
 export interface SourceAdapter {
@@ -177,6 +235,19 @@ export interface SourceAdapter {
 
   /** Pure. Must not perform I/O. */
   planRange(request: SourceRangeRequest): RangePlan;
+
+  /**
+   * Fetch the planned range. Optional: an adapter may be able to plan a range
+   * without being wired to a fetcher. The registry refuses rather than calling
+   * a method that does not exist.
+   */
+  fetchRange?(request: SourceFetchRequest): Promise<FetchedRange>;
+
+  /**
+   * Chat replay counts per window, or `null` when the replay is unavailable.
+   * Chat is evidence, never a dependency: `null` is a valid answer.
+   */
+  fetchChat?(request: SourceChatRequest): Promise<number[] | null>;
 }
 
 export interface SourceRegistry {
@@ -188,4 +259,8 @@ export interface SourceRegistry {
   probe(request: ProbeRequest): Promise<SourceMeta>;
   /** Capability check + range validation + plan validation. */
   planRange(kind: SourceKind, request: SourceRangeRequest): RangePlan;
+  /** Capability check + range validation + fetch + result validation. */
+  fetchRange(kind: SourceKind, request: SourceFetchRequest): Promise<FetchedRange>;
+  /** Capability check + window validation + optional chat counts. */
+  fetchChat(kind: SourceKind, request: SourceChatRequest): Promise<number[] | null>;
 }

@@ -1,12 +1,13 @@
 /**
  * YouTube adapter (T-012).
  *
- * The probe path is implemented against the injected `YtDlpRunner`; the range
- * plan is pure `yt-dlp-sections` data. With no runner the adapter is the same
- * refusing adapter T-011 shipped, so URL ingestion stays visibly disabled
- * until O-05 is approved and a runner is wired in.
+ * Probe uses the injected `YtDlpRunner`; range planning is pure
+ * `yt-dlp-sections` data; fetching uses the injected `YtDlpFetcher`. With
+ * nothing injected the adapter is the same refusing adapter T-011 shipped, so
+ * URL ingestion stays visibly disabled until the composition root wires the
+ * installed O-05 binary and its FFmpeg directory.
  *
- * Nothing outside this directory changes when a real runner is supplied.
+ * Nothing outside this directory changes when a real runner/fetcher is supplied.
  */
 
 import type { SourceAdapter } from "./types.ts";

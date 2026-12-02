@@ -47,6 +47,8 @@ export { parseSourceUrl, InvalidSourceUrlError } from "./url.ts";
 export * from "./types.ts";
 export {
   RANGE_TOLERANCE_SEC,
+  assertChatRequest,
+  assertFetchedRange,
   assertFetchedRangeDuration,
   assertMetaKind,
   assertRangePlanMatches,
@@ -56,26 +58,51 @@ export {
 } from "./base.ts";
 export {
   YTDLP_DIR,
+  AudioProbeError,
+  FetchedOutputTooLargeError,
+  FfmpegMissingError,
+  InsufficientDiskError,
   YtDlpError,
   YtDlpInfoError,
   YtDlpMissingError,
   buildYtDlpProbeArgs,
   buildYtDlpRangeArgs,
   classifyYtDlpFailure,
+  cleanupPartialOutput,
+  createFfprobeAudioProbe,
+  createSpawnYtDlpFetcher,
   createSpawnYtDlpRunner,
   createYtDlpAdapter,
   formatSectionSeconds,
+  parseFfprobeJson,
   parseYtDlpInfo,
+  resolveFfmpegDir,
   resolveYtDlpBinary,
   toSourceMeta,
   ytDlpExecutableName,
 } from "./ytdlp.ts";
 export type {
+  AudioProbe,
+  AudioProbeResult,
+  FfprobeAudioProbeOptions,
+  ResolveFfmpegDirOptions,
+  SpawnYtDlpFetcherOptions,
   SpawnYtDlpRunnerOptions,
   YtDlpAdapterOptions,
+  YtDlpFetcher,
   YtDlpFormatInfo,
   YtDlpInfo,
+  YtDlpRangeArgsInput,
   YtDlpRunner,
 } from "./ytdlp.ts";
-export { countChatByWindow, parseTwitchChatReplay } from "./twitch-chat.ts";
-export type { ChatReplayWindow } from "./twitch-chat.ts";
+export {
+  countChatByWindow,
+  createTwitchGqlChatFetcher,
+  parseTwitchChatReplay,
+} from "./twitch-chat.ts";
+export type {
+  ChatReplayWindow,
+  FetchLike,
+  TwitchChatFetcher,
+  TwitchGqlChatFetcherOptions,
+} from "./twitch-chat.ts";

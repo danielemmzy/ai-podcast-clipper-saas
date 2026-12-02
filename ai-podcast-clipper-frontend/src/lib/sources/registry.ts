@@ -15,6 +15,8 @@
 import { SourceMetaSchema } from "../contracts.ts";
 import type { ProbeRequest, SourceKind, SourceMeta } from "../contracts.ts";
 import {
+  assertChatRequest,
+  assertFetchedRange,
   assertMetaKind,
   assertRangePlanMatches,
   assertRangeRequest,
@@ -28,8 +30,11 @@ import {
 import type {
   AdapterCapabilities,
   AdapterCapability,
+  FetchedRange,
   RangePlan,
   SourceAdapter,
+  SourceChatRequest,
+  SourceFetchRequest,
   SourceRangeRequest,
   SourceRegistry,
 } from "./types.ts";
@@ -110,6 +115,48 @@ export function createSourceRegistry(
       const plan = adapter.planRange(request);
       assertRangePlanMatches(plan, adapter.kind, request);
       return plan;
+    },
+
+    async fetchRange(
+      kind: SourceKind,
+      request: SourceFetchRequest,
+    ): Promise<FetchedRange> {
+      const adapter = get(kind);
+      requireCapability(adapter, "range");
+      assertRangeRequest(request);
+
+      if (adapter.fetchRange === undefined) {
+        throw new UnsupportedCapabilityError(
+          adapter.kind,
+          "range",
+          adapter.unavailableReason ??
+            "this adapter can plan a range but is not wired to a fetcher",
+        );
+      }
+
+      const result = await adapter.fetchRange(request);
+      assertFetchedRange(adapter.kind, result, request);
+      return result;
+    },
+
+    async fetchChat(
+      kind: SourceKind,
+      request: SourceChatRequest,
+    ): Promise<number[] | null> {
+      const adapter = get(kind);
+      requireCapability(adapter, "chatReplay");
+      assertChatRequest(request);
+
+      if (adapter.fetchChat === undefined) {
+        throw new UnsupportedCapabilityError(
+          adapter.kind,
+          "chatReplay",
+          adapter.unavailableReason ??
+            "this adapter declares chat replay but is not wired to a fetcher",
+        );
+      }
+
+      return adapter.fetchChat(request);
     },
   };
 }

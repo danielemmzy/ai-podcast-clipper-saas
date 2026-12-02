@@ -9,12 +9,17 @@
 import type { SourceKind, SourceMeta } from "../contracts.ts";
 import {
   AdapterContractError,
+  AudioVerificationError,
   RangeRequestError,
   RangeVerificationError,
   SourceRejectedError,
 } from "./types.ts";
 import type {
+  ChatWindow,
+  FetchedRange,
   RangePlan,
+  SourceChatRequest,
+  SourceFetchRequest,
   SourceRangeRequest,
   SourceRejectionCode,
 } from "./types.ts";
@@ -150,5 +155,63 @@ export function assertSourceAvailable(meta: SourceMeta): void {
 export function assertMetaKind(meta: SourceMeta, kind: SourceKind): void {
   if (meta.kind !== kind) {
     throw new AdapterContractError(kind, `returned metadata for ${meta.kind}`);
+  }
+}
+
+/**
+ * Re-validate a fetched range at the registry boundary. The adapter already
+ * checked the bytes; this stops a future adapter from smuggling a stereo or
+ * wrong-length segment past the contract by returning it directly.
+ */
+export function assertFetchedRange(
+  kind: SourceKind,
+  result: FetchedRange,
+  request: SourceFetchRequest,
+): void {
+  if (typeof result.audioPath !== "string" || result.audioPath.trim() === "") {
+    throw new AdapterContractError(kind, "fetched range has no audio path");
+  }
+  if (Math.abs(result.startSec - request.startSec) > EPSILON) {
+    throw new AdapterContractError(
+      kind,
+      `fetched start ${result.startSec} for a request at ${request.startSec}`,
+    );
+  }
+  if (Math.abs(result.endSec - request.endSec) > EPSILON) {
+    throw new AdapterContractError(
+      kind,
+      `fetched end ${result.endSec} for a request at ${request.endSec}`,
+    );
+  }
+
+  assertFetchedRangeDuration(request.endSec - request.startSec, result.durationSec);
+
+  if (result.channels !== 1 || result.sampleRateHz !== 16_000) {
+    throw new AudioVerificationError(result.channels, result.sampleRateHz);
+  }
+}
+
+/** Chat windows are half-open and must be well formed before a fetch runs. */
+export function assertChatRequest(request: SourceChatRequest): void {
+  if (typeof request.sourceId !== "string" || request.sourceId.trim() === "") {
+    throw new RangeRequestError("sourceId is empty");
+  }
+  if (!Array.isArray(request.windows) || request.windows.length === 0) {
+    throw new RangeRequestError("chat windows must be a non-empty array");
+  }
+  const windows: readonly ChatWindow[] = request.windows;
+  for (let index = 0; index < windows.length; index += 1) {
+    const window = windows[index];
+    if (window === undefined) continue;
+    if (!Number.isFinite(window.startSec) || window.startSec < 0) {
+      throw new RangeRequestError(
+        `chat window ${index} start must be finite and >= 0, got ${window.startSec}`,
+      );
+    }
+    if (!Number.isFinite(window.endSec) || window.endSec <= window.startSec) {
+      throw new RangeRequestError(
+        `chat window ${index} end (${window.endSec}) must be greater than start (${window.startSec})`,
+      );
+    }
   }
 }

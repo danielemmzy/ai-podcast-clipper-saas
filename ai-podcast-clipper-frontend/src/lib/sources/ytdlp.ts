@@ -21,22 +21,35 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { statfs } from "node:fs/promises";
 import path from "node:path";
 
 import type { SourceKind, SourceMeta } from "../contracts.ts";
+import { OPERATING_RESERVE, preflightDisk } from "../pipeline/disk.ts";
+import { assertFetchedRangeDuration } from "./base.ts";
 import { parseSourceUrl } from "./url.ts";
 import type { ParsedSourceUrl } from "./url.ts";
 import {
   AdapterContractError,
+  AudioVerificationError,
   RangeRequestError,
   SourceRejectedError,
   UnsupportedCapabilityError,
 } from "./types.ts";
-import type { RangePlan, SourceAdapter, SourceRangeRequest } from "./types.ts";
+import type {
+  FetchedRange,
+  RangePlan,
+  SourceAdapter,
+  SourceChatRequest,
+  SourceFetchRequest,
+  SourceRangeRequest,
+} from "./types.ts";
+import { countChatByWindow } from "./twitch-chat.ts";
+import type { TwitchChatFetcher } from "./twitch-chat.ts";
 
 export const YTDLP_APPROVAL_NOTE =
-  "yt-dlp is not installed; approve O-05 before enabling URL ingestion";
+  "yt-dlp is installed but URL ingestion is disabled; inject a runner/fetcher and get explicit approval (O-05) before enabling it";
 
 /** The directory and file T-001's sibling installer would populate. */
 export const YTDLP_DIR = "tools/yt-dlp";
@@ -418,6 +431,11 @@ export interface YtDlpRangeArgsInput {
   endSec: number;
   /** Absolute output path. yt-dlp treats `%` as a template character. */
   outputPath: string;
+  /**
+   * Directory containing the portable `ffmpeg`/`ffprobe` pair. Passed to
+   * yt-dlp as `--ffmpeg-location`; the global PATH is never relied on.
+   */
+  ffmpegDir?: string;
 }
 
 /**
@@ -441,8 +459,11 @@ export function buildYtDlpRangeArgs(input: YtDlpRangeArgsInput): string[] {
   if (input.outputPath.trim() === "") {
     throw new RangeRequestError("outputPath is empty");
   }
+  if (input.ffmpegDir !== undefined && input.ffmpegDir.trim() === "") {
+    throw new RangeRequestError("ffmpegDir is empty");
+  }
 
-  return [
+  const args = [
     "--ignore-config",
     "--no-playlist",
     "--no-warnings",
@@ -456,10 +477,14 @@ export function buildYtDlpRangeArgs(input: YtDlpRangeArgsInput): string[] {
     "--force-keyframes-at-cuts",
     "--download-sections",
     `*${formatSectionSeconds(input.startSec)}-${formatSectionSeconds(input.endSec)}`,
-    "-o",
-    input.outputPath,
-    input.url,
   ];
+
+  if (input.ffmpegDir !== undefined) {
+    args.push("--ffmpeg-location", input.ffmpegDir);
+  }
+
+  args.push("-o", input.outputPath, input.url);
+  return args;
 }
 
 /* ------------------------------------------------------------------- binary */
@@ -510,6 +535,657 @@ export function resolveYtDlpBinary(options: ResolveYtDlpOptions = {}): string {
   }
 
   throw new YtDlpMissingError(searched);
+}
+
+/* ------------------------------------------------------------------- ffmpeg */
+
+export class FfmpegMissingError extends Error {
+  readonly directory: string;
+  readonly missing: readonly string[];
+  readonly searched: readonly string[];
+  readonly ticket = "T-001";
+
+  constructor(
+    directory: string,
+    missing: readonly string[],
+    searched: readonly string[] = [],
+  ) {
+    const where =
+      directory === "" ? "the project tools directory" : directory;
+    super(
+      `FFmpeg is not usable for range extraction at ${where}: ` +
+        `missing ${missing.length > 0 ? missing.join(", ") : "ffmpeg/ffprobe"}. ` +
+        "Install the portable pair (T-001) or set FFMPEG_PATH.",
+    );
+    this.name = "FfmpegMissingError";
+    this.directory = directory;
+    this.missing = missing;
+    this.searched = searched;
+  }
+}
+
+interface FfmpegNames {
+  ffmpeg: string;
+  ffprobe: string;
+}
+
+function ffmpegNames(platform: NodeJS.Platform): FfmpegNames {
+  return platform === "win32"
+    ? { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" }
+    : { ffmpeg: "ffmpeg", ffprobe: "ffprobe" };
+}
+
+function missingFfmpegTools(
+  dir: string,
+  platform: NodeJS.Platform,
+): string[] {
+  const names = ffmpegNames(platform);
+  return [names.ffmpeg, names.ffprobe].filter(
+    (name) => !existsSync(path.join(dir, name)),
+  );
+}
+
+export interface ResolveFfmpegDirOptions {
+  env?: Record<string, string | undefined>;
+  startDir?: string;
+  platform?: NodeJS.Platform;
+}
+
+/**
+ * Resolve the *directory* passed to `--ffmpeg-location`. Unlike `resolveTool`,
+ * this deliberately has no PATH fallback: a range fetch must use the portable
+ * pair so a machine-wide FFmpeg cannot change what a fetch means.
+ */
+export function resolveFfmpegDir(
+  options: ResolveFfmpegDirOptions = {},
+): string {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const searched: string[] = [];
+
+  const override = env.FFMPEG_PATH?.trim();
+  if (override !== undefined && override !== "") {
+    const dir = path.dirname(override);
+    searched.push(dir);
+    const missing = missingFfmpegTools(dir, platform);
+    if (missing.length === 0) return dir;
+    throw new FfmpegMissingError(dir, missing, searched);
+  }
+
+  let dir = path.resolve(options.startDir ?? process.cwd());
+  for (let level = 0; level < 5; level += 1) {
+    const candidate = path.join(dir, "tools", "ffmpeg");
+    searched.push(candidate);
+    if (existsSync(candidate)) {
+      const missing = missingFfmpegTools(candidate, platform);
+      if (missing.length === 0) return candidate;
+      throw new FfmpegMissingError(candidate, missing, searched);
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+
+  throw new FfmpegMissingError("", ["ffmpeg", "ffprobe"], searched);
+}
+
+/* --------------------------------------------------------------- audio probe */
+
+export interface AudioProbeResult {
+  durationSec: number;
+  channels: number;
+  sampleRateHz: number;
+}
+
+/** The seam tests replace so no real ffprobe is needed for mocked fetches. */
+export type AudioProbe = (audioPath: string) => Promise<AudioProbeResult>;
+
+export class AudioProbeError extends Error {
+  readonly stderr: string;
+
+  constructor(message: string, stderr = "") {
+    super(message);
+    this.name = "AudioProbeError";
+    this.stderr = stderr;
+  }
+}
+
+function numeric(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
+/** Parse the small `-of json` subset the fetcher asks ffprobe for. */
+export function parseFfprobeJson(raw: unknown): AudioProbeResult {
+  if (!isRecord(raw)) {
+    throw new AudioProbeError("ffprobe returned a non-object");
+  }
+
+  const streams: unknown[] = Array.isArray(raw.streams) ? raw.streams : [];
+  const audio = streams.find(
+    (stream) =>
+      isRecord(stream) &&
+      (stream.codec_type === undefined || stream.codec_type === "audio"),
+  );
+  if (!isRecord(audio)) {
+    throw new AudioProbeError("ffprobe reported no audio stream");
+  }
+
+  const channels = numeric(audio.channels);
+  const sampleRateHz = numeric(audio.sample_rate);
+  const format = isRecord(raw.format) ? raw.format : undefined;
+  const durationSec = format === undefined ? undefined : numeric(format.duration);
+
+  if (
+    channels === undefined ||
+    sampleRateHz === undefined ||
+    durationSec === undefined
+  ) {
+    throw new AudioProbeError(
+      "ffprobe did not report duration, channels and sample rate",
+    );
+  }
+
+  return { durationSec, channels, sampleRateHz };
+}
+
+export interface FfprobeAudioProbeOptions {
+  ffprobePath: string;
+  prefixArgs?: readonly string[];
+  timeoutMs?: number;
+  env?: Record<string, string | undefined>;
+}
+
+const DEFAULT_PROBE_TIMEOUT_MS = 30_000;
+const MAX_PROBE_STDOUT = 1024 * 1024;
+const MAX_PROBE_STDERR = 16 * 1024;
+
+export function createFfprobeAudioProbe(
+  options: FfprobeAudioProbeOptions,
+): AudioProbe {
+  if (options.ffprobePath.trim() === "") {
+    throw new Error("ffprobe path is empty");
+  }
+  const ffprobePath = options.ffprobePath;
+  const prefixArgs = options.prefixArgs ?? [];
+  const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const env =
+    options.env === undefined
+      ? process.env
+      : { ...process.env, ...options.env };
+
+  return (audioPath: string): Promise<AudioProbeResult> => {
+    const args = [
+      ...prefixArgs,
+      "-v",
+      "error",
+      "-select_streams",
+      "a:0",
+      "-show_entries",
+      "stream=channels,sample_rate",
+      "-show_entries",
+      "format=duration",
+      "-of",
+      "json",
+      audioPath,
+    ];
+
+    return new Promise<AudioProbeResult>((resolve, reject) => {
+      let stdout = "";
+      let stderr = "";
+      let settled = false;
+      let timedOut = false;
+      let overflow = false;
+
+      let child: ChildProcess;
+      try {
+        child = spawn(ffprobePath, args, {
+          env,
+          shell: false,
+          windowsHide: true,
+        });
+      } catch (error) {
+        reject(new AudioProbeError("ffprobe could not start", String(error)));
+        return;
+      }
+
+      const finish = (error?: Error, value?: AudioProbeResult): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (error !== undefined) {
+          reject(error);
+          return;
+        }
+        if (value === undefined) {
+          reject(new AudioProbeError("ffprobe returned no result"));
+          return;
+        }
+        resolve(value);
+      };
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill();
+      }, timeoutMs);
+
+      child.stdout?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string) => {
+        if (settled) return;
+        stdout += chunk;
+        if (Buffer.byteLength(stdout, "utf8") > MAX_PROBE_STDOUT) {
+          overflow = true;
+          child.kill();
+        }
+      });
+
+      child.stderr?.setEncoding("utf8");
+      child.stderr?.on("data", (chunk: string) => {
+        if (settled) return;
+        stderr = (stderr + chunk).slice(-MAX_PROBE_STDERR);
+      });
+
+      child.on("error", (error: NodeJS.ErrnoException) => {
+        finish(
+          new AudioProbeError(
+            `ffprobe could not start: ${error.message}`,
+            stderr,
+          ),
+        );
+      });
+
+      child.on("close", (code) => {
+        if (timedOut) {
+          finish(
+            new AudioProbeError(
+              `ffprobe timed out after ${timeoutMs} ms`,
+              stderr,
+            ),
+          );
+          return;
+        }
+        if (overflow) {
+          finish(new AudioProbeError("ffprobe printed too much JSON", stderr));
+          return;
+        }
+        if (code !== 0) {
+          finish(
+            new AudioProbeError(
+              `ffprobe exited ${code ?? "by signal"}: ${stderr.trim().slice(0, 300)}`,
+              stderr,
+            ),
+          );
+          return;
+        }
+
+        try {
+          finish(undefined, parseFfprobeJson(JSON.parse(stdout) as unknown));
+        } catch (error) {
+          finish(
+            error instanceof AudioProbeError
+              ? error
+              : new AudioProbeError("ffprobe printed invalid JSON", stderr),
+          );
+        }
+      });
+    });
+  };
+}
+
+/* ------------------------------------------------------------------ fetcher */
+
+export class InsufficientDiskError extends Error {
+  readonly freeBytes: number;
+  readonly requiredBytes: number;
+
+  constructor(freeBytes: number, requiredBytes: number) {
+    super(
+      `Only ${freeBytes} bytes free; a range fetch needs ${requiredBytes} ` +
+        "including the 1 GiB operating reserve.",
+    );
+    this.name = "InsufficientDiskError";
+    this.freeBytes = freeBytes;
+    this.requiredBytes = requiredBytes;
+  }
+}
+
+export class FetchedOutputTooLargeError extends Error {
+  readonly bytes: number;
+  readonly maxBytes: number;
+
+  constructor(bytes: number, maxBytes: number) {
+    super(
+      `Fetched audio is ${bytes} bytes, above the ${maxBytes}-byte output cap`,
+    );
+    this.name = "FetchedOutputTooLargeError";
+    this.bytes = bytes;
+    this.maxBytes = maxBytes;
+  }
+}
+
+export interface YtDlpFetcher {
+  fetch(request: SourceFetchRequest): Promise<FetchedRange>;
+}
+
+export interface SpawnYtDlpFetcherOptions {
+  binaryPath: string;
+  /**
+   * Prepended to the yt-dlp invocation. Needed when the "binary" is an
+   * interpreter (`python -m yt_dlp`) and when a test drives a fake script.
+   */
+  prefixArgs?: readonly string[];
+  /** Directory containing the portable ffmpeg/ffprobe pair. */
+  ffmpegDir: string;
+  timeoutMs?: number;
+  maxOutputBytes?: number;
+  env?: Record<string, string | undefined>;
+  /** Replaced in tests so no real ffprobe process is needed. */
+  probeAudio?: AudioProbe;
+  /** Replaced in tests so no real disk measurement is needed. */
+  freeBytes?: () => Promise<number>;
+  platform?: NodeJS.Platform;
+}
+
+const DEFAULT_FETCH_TIMEOUT_MS = 180_000;
+const DEFAULT_MAX_OUTPUT_BYTES = 512 * 1024 * 1024;
+const MAX_FETCH_STDERR = 64 * 1024;
+
+async function measureFreeBytes(dir: string): Promise<number> {
+  const stats = await statfs(dir);
+  return Number(stats.bavail) * Number(stats.bsize);
+}
+
+function assertFetchDisk(freeBytes: number): void {
+  if (!Number.isFinite(freeBytes) || freeBytes < 0) {
+    throw new RangeError(`freeBytes must be >= 0, got ${freeBytes}`);
+  }
+  if (freeBytes < OPERATING_RESERVE) {
+    throw new InsufficientDiskError(freeBytes, OPERATING_RESERVE);
+  }
+  const verdict = preflightDisk({
+    stage: "render",
+    freeBytes,
+    scope: "local",
+  });
+  if (!verdict.ok) {
+    throw new InsufficientDiskError(freeBytes, verdict.requiredBytes);
+  }
+}
+
+/**
+ * Remove the requested output and yt-dlp's own partial siblings. The basename
+ * is unique per chunk, so this cannot delete an unrelated file. Best effort:
+ * cleanup failure must not mask the original error.
+ */
+export function cleanupPartialOutput(outputPath: string): string[] {
+  const dir = path.dirname(outputPath);
+  const base = path.basename(outputPath);
+  const candidates = new Set<string>([outputPath]);
+
+  try {
+    for (const name of readdirSync(dir)) {
+      if (name === base) continue;
+      if (
+        name.startsWith(`${base}.part`) ||
+        name.startsWith(`${base}.temp`) ||
+        name.startsWith(`${base}.ytdl`)
+      ) {
+        candidates.add(path.join(dir, name));
+      }
+    }
+  } catch {
+    // The directory may already be gone; the exact path is still attempted.
+  }
+
+  const removed: string[] = [];
+  for (const candidate of candidates) {
+    try {
+      rmSync(candidate, { force: true });
+      removed.push(candidate);
+    } catch {
+      // Best effort only.
+    }
+  }
+  return removed;
+}
+
+export function createSpawnYtDlpFetcher(
+  options: SpawnYtDlpFetcherOptions,
+): YtDlpFetcher {
+  if (options.binaryPath.trim() === "") {
+    throw new Error("yt-dlp binary path is empty");
+  }
+  const platform = options.platform ?? process.platform;
+  const names = ffmpegNames(platform);
+  const missing = missingFfmpegTools(options.ffmpegDir, platform);
+  if (missing.length > 0) {
+    throw new FfmpegMissingError(options.ffmpegDir, missing, [
+      options.ffmpegDir,
+    ]);
+  }
+
+  const binaryPath = options.binaryPath;
+  const prefixArgs = options.prefixArgs ?? [];
+  const ffmpegDir = options.ffmpegDir;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
+  const env =
+    options.env === undefined
+      ? process.env
+      : { ...process.env, ...options.env };
+  const probeAudio =
+    options.probeAudio ??
+    createFfprobeAudioProbe({
+      ffprobePath: path.join(ffmpegDir, names.ffprobe),
+      timeoutMs: DEFAULT_PROBE_TIMEOUT_MS,
+      env: options.env,
+    });
+  const freeBytes = options.freeBytes;
+
+  return {
+    async fetch(request: SourceFetchRequest): Promise<FetchedRange> {
+      if (request.sourceUrl === undefined || request.sourceUrl.trim() === "") {
+        throw new RangeRequestError("a URL fetch needs sourceUrl");
+      }
+      if (request.outputPath.trim() === "") {
+        throw new RangeRequestError("outputPath is empty");
+      }
+      if (!path.isAbsolute(request.outputPath)) {
+        throw new RangeRequestError(
+          `outputPath must be absolute, got ${request.outputPath}`,
+        );
+      }
+      if (!Number.isFinite(request.durationSec) || request.durationSec <= 0) {
+        throw new RangeRequestError(
+          `durationSec must be finite and > 0, got ${request.durationSec}`,
+        );
+      }
+      if (request.endSec > request.durationSec + 1e-6) {
+        throw new RangeRequestError(
+          `range ${request.startSec}-${request.endSec} ends past the source duration (${request.durationSec})`,
+        );
+      }
+
+      const args = [
+        ...prefixArgs,
+        ...buildYtDlpRangeArgs({
+          url: request.sourceUrl,
+          startSec: request.startSec,
+          endSec: request.endSec,
+          outputPath: request.outputPath,
+          ffmpegDir,
+        }),
+      ];
+
+      const outputDir = path.dirname(request.outputPath);
+      const measured =
+        freeBytes === undefined
+          ? await measureFreeBytes(outputDir)
+          : await freeBytes();
+      assertFetchDisk(measured);
+
+      const run = new Promise<void>((resolve, reject) => {
+        let stderr = "";
+        let settled = false;
+        let timedOut = false;
+        let overflow = false;
+
+        let child: ChildProcess;
+        try {
+          child = spawn(binaryPath, args, {
+            env,
+            shell: false,
+            windowsHide: true,
+          });
+        } catch (error) {
+          cleanupPartialOutput(request.outputPath);
+          reject(
+            new YtDlpError("yt-dlp could not start", {
+              args,
+              cause: error,
+            }),
+          );
+          return;
+        }
+
+        const finish = (error?: Error): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (error !== undefined) reject(error);
+          else resolve();
+        };
+
+        const timer = setTimeout(() => {
+          timedOut = true;
+          child.kill();
+        }, timeoutMs);
+
+        // yt-dlp writes progress to stderr; cap it so a noisy provider cannot
+        // grow the parent's memory during a long range.
+        child.stderr?.setEncoding("utf8");
+        child.stderr?.on("data", (chunk: string) => {
+          if (settled) return;
+          stderr = (stderr + chunk).slice(-MAX_FETCH_STDERR);
+          if (Buffer.byteLength(stderr, "utf8") > MAX_FETCH_STDERR) {
+            overflow = true;
+            child.kill();
+          }
+        });
+
+        // stdout is unused for a download; drain it so the pipe cannot fill.
+        child.stdout?.resume();
+
+        child.on("error", (error: NodeJS.ErrnoException) => {
+          cleanupPartialOutput(request.outputPath);
+          finish(
+            new YtDlpError(`yt-dlp could not start: ${error.message}`, {
+              args,
+              stderr,
+              cause: error,
+            }),
+          );
+        });
+
+        child.on("close", (code, signal) => {
+          if (timedOut) {
+            cleanupPartialOutput(request.outputPath);
+            finish(
+              new YtDlpError(`yt-dlp timed out after ${timeoutMs} ms`, {
+                args,
+                exitCode: code,
+                signal,
+                stderr,
+                timedOut: true,
+              }),
+            );
+            return;
+          }
+          if (overflow) {
+            cleanupPartialOutput(request.outputPath);
+            finish(
+              new YtDlpError("yt-dlp produced too much diagnostic output", {
+                args,
+                exitCode: code,
+                signal,
+                stderr,
+              }),
+            );
+            return;
+          }
+          if (code !== 0) {
+            cleanupPartialOutput(request.outputPath);
+            finish(
+              new YtDlpError(
+                `yt-dlp exited ${code ?? "by signal"}: ${stderr.trim().slice(0, 500)}`,
+                { args, exitCode: code, signal, stderr },
+              ),
+            );
+            return;
+          }
+          finish();
+        });
+      });
+
+      await run;
+
+      let size: number;
+      try {
+        const stats = statSync(request.outputPath);
+        size = stats.size;
+      } catch {
+        cleanupPartialOutput(request.outputPath);
+        throw new YtDlpError(
+          "yt-dlp exited 0 but wrote no audio file",
+          { args },
+        );
+      }
+
+      if (size <= 0) {
+        cleanupPartialOutput(request.outputPath);
+        throw new YtDlpError("yt-dlp wrote an empty audio file", { args });
+      }
+      if (size > maxOutputBytes) {
+        cleanupPartialOutput(request.outputPath);
+        throw new FetchedOutputTooLargeError(size, maxOutputBytes);
+      }
+
+      let probed: AudioProbeResult;
+      try {
+        probed = await probeAudio(request.outputPath);
+      } catch (error) {
+        cleanupPartialOutput(request.outputPath);
+        throw error;
+      }
+
+      const expectedSec = request.endSec - request.startSec;
+      try {
+        assertFetchedRangeDuration(expectedSec, probed.durationSec);
+        if (probed.channels !== 1 || probed.sampleRateHz !== 16_000) {
+          throw new AudioVerificationError(
+            probed.channels,
+            probed.sampleRateHz,
+          );
+        }
+      } catch (error) {
+        cleanupPartialOutput(request.outputPath);
+        throw error;
+      }
+
+      return {
+        audioPath: request.outputPath,
+        startSec: request.startSec,
+        endSec: request.endSec,
+        durationSec: probed.durationSec,
+        channels: probed.channels,
+        sampleRateHz: probed.sampleRateHz,
+      };
+    },
+  };
 }
 
 /* ------------------------------------------------------------------- runner */
@@ -684,7 +1360,11 @@ export type UrlSourceKind = Extract<SourceKind, "YOUTUBE" | "TWITCH">;
 export interface YtDlpAdapterOptions {
   /** Injected by the composition root once O-05 makes a real binary usable. */
   runner?: YtDlpRunner;
-  /** Why probe/range are unavailable when no runner is supplied. */
+  /** The real range fetcher. Without it, `fetchRange` is refused. */
+  fetcher?: YtDlpFetcher;
+  /** The Twitch chat replay port. Without it, `chatReplay` stays false. */
+  chatFetcher?: TwitchChatFetcher;
+  /** Why probe/range are unavailable when nothing is configured. */
   unavailableReason?: string;
   /** Why chat replay is unavailable even when media probing works. */
   chatUnavailableReason?: string;
@@ -712,16 +1392,30 @@ function canonicalRangeUrl(
   return parseSourceUrl(kind, request.sourceUrl);
 }
 
+function canonicalChatUrl(
+  kind: UrlSourceKind,
+  request: SourceChatRequest,
+): ParsedSourceUrl {
+  if (request.sourceUrl === undefined || request.sourceUrl.trim() === "") {
+    throw new RangeRequestError("a chat request needs sourceUrl");
+  }
+  return parseSourceUrl(kind, request.sourceUrl);
+}
+
 /**
- * One implementation for YouTube and Twitch. When no runner is supplied the
+ * One implementation for YouTube and Twitch. When nothing is supplied the
  * adapter is deliberately the same refusing adapter T-011 shipped, so the
- * default registry's behaviour does not change until O-05 is approved.
+ * default registry's behaviour does not change until the composition root
+ * injects a runner/fetcher.
  */
 export function createYtDlpAdapter(
   kind: UrlSourceKind,
   options: YtDlpAdapterOptions = {},
 ): SourceAdapter {
   const runner = options.runner;
+  const fetcher = options.fetcher;
+  const chatFetcher = options.chatFetcher;
+  const configured = runner !== undefined || fetcher !== undefined;
   const reason = options.unavailableReason ?? YTDLP_APPROVAL_NOTE;
   const chatReason =
     options.chatUnavailableReason ??
@@ -731,10 +1425,10 @@ export function createYtDlpAdapter(
     kind,
     capabilities: {
       probe: runner !== undefined,
-      range: runner !== undefined,
-      chatReplay: false,
+      range: configured,
+      chatReplay: chatFetcher !== undefined,
     },
-    unavailableReason: runner === undefined ? reason : chatReason,
+    unavailableReason: configured ? chatReason : reason,
 
     async probe(request) {
       if (runner === undefined) {
@@ -760,7 +1454,7 @@ export function createYtDlpAdapter(
     },
 
     planRange(request: SourceRangeRequest): RangePlan {
-      if (runner === undefined) {
+      if (!configured) {
         throw new UnsupportedCapabilityError(kind, "range", reason);
       }
 
@@ -774,6 +1468,55 @@ export function createYtDlpAdapter(
         locator: parsed.url,
         singleObject: true,
       };
+    },
+
+    async fetchRange(request: SourceFetchRequest): Promise<FetchedRange> {
+      if (fetcher === undefined) {
+        throw new UnsupportedCapabilityError(kind, "range", reason);
+      }
+
+      const parsed = canonicalRangeUrl(kind, request);
+      const canonical: SourceFetchRequest = {
+        ...request,
+        sourceUrl: parsed.url,
+      };
+
+      try {
+        return await fetcher.fetch(canonical);
+      } catch (error) {
+        if (error instanceof YtDlpError) {
+          const rejected = classifyYtDlpFailure(
+            error.stderr === "" ? error.message : error.stderr,
+          );
+          if (rejected !== null) throw rejected;
+        }
+        throw error;
+      }
+    },
+
+    async fetchChat(
+      request: SourceChatRequest,
+    ): Promise<number[] | null> {
+      if (chatFetcher === undefined) {
+        throw new UnsupportedCapabilityError(
+          kind,
+          "chatReplay",
+          chatReason,
+        );
+      }
+
+      const parsed = canonicalChatUrl(kind, request);
+
+      let raw: unknown;
+      try {
+        raw = await chatFetcher.fetchReplay(parsed.providerId);
+      } catch {
+        // Chat is a signal, never a dependency.
+        return null;
+      }
+      if (raw === null) return null;
+
+      return countChatByWindow(raw, request.windows);
     },
   };
 }
