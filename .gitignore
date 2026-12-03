@@ -38,6 +38,9 @@ ai-podcast-clipper-frontend/next-env.d.ts
 ai-podcast-clipper-backend/__pycache__/
 ai-podcast-clipper-backend/*.pyc
 ai-podcast-clipper-backend/*.pyo
+ai-podcast-clipper-backend/**/__pycache__/
+ai-podcast-clipper-backend/**/*.pyc
+ai-podcast-clipper-backend/**/*.pyo
 ai-podcast-clipper-backend/*.pyd
 ai-podcast-clipper-backend/.venv/
 ai-podcast-clipper-backend/venv/

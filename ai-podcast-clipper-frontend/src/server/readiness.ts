@@ -82,14 +82,14 @@ export function assessReadiness(
  * the worker has gone unready, otherwise cleanup would depend on the thing being
  * cleaned up.
  */
-export function withReadiness(
-  gateway: WorkerGateway,
+export function withReadiness(  gateway: WorkerGateway,
   options: ReadinessOptions = {},
 ): WorkerGateway {
   return {
     probe: (request) => gateway.probe(request),
     render: (request, key) => gateway.render(request, key),
     getRun: (runId) => gateway.getRun(runId),
+    getRunByChunk: (chunkId) => gateway.getRunByChunk(chunkId),
     cancelRun: (runId) => gateway.cancelRun(runId),
     health: () => gateway.health(),
     async scanChunk(request, key) {
@@ -98,5 +98,21 @@ export function withReadiness(
       if (!verdict.ok) throw new WorkerNotReadyError(verdict.reasons);
       return gateway.scanChunk(request, key);
     },
+  };
+}
+
+/**
+ * The same check as `withReadiness`, exposed as a function the workflow can call
+ * **before** it claims a chunk. A refusal there changes no chunk state and burns
+ * no attempt; the wrapper stays on `scanChunk` as defence in depth.
+ */
+export function preflightWorker(
+  gateway: WorkerGateway,
+  options: ReadinessOptions = {},
+): () => Promise<void> {
+  return async () => {
+    const health = await gateway.health();
+    const verdict = assessReadiness(health, options);
+    if (!verdict.ok) throw new WorkerNotReadyError(verdict.reasons);
   };
 }

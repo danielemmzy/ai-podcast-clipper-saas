@@ -42,6 +42,8 @@ export interface ChunkRecord {
   transcriptKey: string | null;
   transcriptHash: string | null;
   wordCount: number | null;
+  /** Points at the `ChunkObservations` JSON object, when the worker produced one. */
+  observationsKey?: string | null;
   /** Duration measured by ffprobe on the downloaded segment. */
   audioDurationSec: number | null;
   /** Duration the chunk *should* have, from the layout. */

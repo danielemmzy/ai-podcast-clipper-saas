@@ -23,6 +23,12 @@ import type { WorkerGateway } from "./gateway";
 export interface FakeGatewayOptions {
   /** Fail dispatch number N (1-based) with this message. */
   failOnDispatch?: Record<number, string>;
+  /**
+   * Accept dispatch number N (1-based), then throw as if the response were lost.
+   * This is the ambiguous-dispatch case: the worker has the work, the caller
+   * does not know it.
+   */
+  loseResponseOnDispatch?: Record<number, string>;
   /** Number of polls a successful run needs before it reports done. */
   pollsToFinish?: number;
   /** Reject probes for these kinds, to exercise the refusal path. */
@@ -32,6 +38,7 @@ export interface FakeGatewayOptions {
 
 interface RunEntry {
   handle: RunHandle;
+  chunkId?: string;
   polls: number;
   pollsToFinish: number;
 }
@@ -87,23 +94,31 @@ export class FakeGateway implements WorkerGateway {
     this.runCounter += 1;
     const runId = `fake-run-${this.runCounter}`;
     const failure = this.options.failOnDispatch?.[this.dispatchCount];
+    const lostResponse = this.options.loseResponseOnDispatch?.[this.dispatchCount];
 
     const handle: RunHandle = {
       runId,
       state: failure === undefined ? "running" : "failed",
       progress: 0,
       stage: failure === undefined ? "transcribing" : "dispatch",
+      chunkId: request.chunkId,
+      idempotencyKey: key,
       ...(failure === undefined ? {} : { error: failure }),
     };
 
     this.runs.set(runId, {
       handle,
+      chunkId: request.chunkId,
       polls: 0,
       pollsToFinish: this.options.pollsToFinish ?? 2,
     });
     this.idempotency.set(key, runId);
 
-    void request; // the fake accepts any well-formed chunk request
+    if (lostResponse !== undefined) {
+      // The run exists and is pollable; only the reply was lost.
+      throw new Error(lostResponse);
+    }
+
     return { ...handle };
   }
 
@@ -132,6 +147,18 @@ export class FakeGateway implements WorkerGateway {
     }
 
     return { ...entry.handle };
+  }
+
+  /**
+   * Latest run for a chunk, newest first. Map insertion order is the run order,
+   * so the last match is the newest. Null means the fake has never seen it.
+   */
+  async getRunByChunk(chunkId: string): Promise<RunHandle | null> {
+    let latest: RunEntry | undefined;
+    for (const entry of this.runs.values()) {
+      if (entry.chunkId === chunkId) latest = entry;
+    }
+    return latest === undefined ? null : { ...latest.handle };
   }
 
   async cancelRun(runId: string): Promise<void> {

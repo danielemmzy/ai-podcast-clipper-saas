@@ -230,3 +230,117 @@ test("the GQL fetcher needs a client id and honours the comment cap", async () =
   };
   assert.equal(raw.comments.length, 2);
 });
+
+test("the client id is trimmed before it is sent", async () => {
+  const { fetchImpl, calls } = fakeFetch([PAGE_TWO]);
+  const fetcher = createTwitchGqlChatFetcher({
+    clientId: "  test-client-id  ",
+    fetchImpl,
+  });
+
+  await fetcher.fetchReplay("123456789");
+  assert.equal(calls[0]?.init?.headers?.["Client-ID"], "test-client-id");
+});
+
+test("a rate-limited request is unavailable chat, not a retry loop", async () => {
+  const { fetchImpl, calls } = fakeFetch([PAGE_ONE], {
+    ok: false,
+    status: 429,
+  });
+  const fetcher = createTwitchGqlChatFetcher({
+    clientId: "test-client-id",
+    fetchImpl,
+  });
+
+  assert.equal(await fetcher.fetchReplay("123456789"), null);
+  // Chat is optional: one refusal is enough, and the scan must not stall on it.
+  assert.equal(calls.length, 1);
+});
+
+test("a request that outlives the timeout aborts and returns null", async () => {
+  let aborted = false;
+  const fetchImpl: FetchLike = (_url, init) =>
+    new Promise<never>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        aborted = true;
+        reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+      });
+    });
+  const fetcher = createTwitchGqlChatFetcher({
+    clientId: "test-client-id",
+    fetchImpl,
+    timeoutMs: 10,
+  });
+
+  assert.equal(await fetcher.fetchReplay("123456789"), null);
+  assert.equal(aborted, true);
+});
+
+test("a page that promises more but gives no cursor stops cleanly", async () => {
+  const page = {
+    data: {
+      video: {
+        comments: {
+          edges: [{ node: { contentOffsetSeconds: 7 } }],
+          pageInfo: { hasNextPage: true, endCursor: null },
+        },
+      },
+    },
+  };
+  const { fetchImpl, calls } = fakeFetch([page]);
+  const fetcher = createTwitchGqlChatFetcher({
+    clientId: "test-client-id",
+    fetchImpl,
+  });
+
+  assert.deepEqual(await fetcher.fetchReplay("123456789"), {
+    comments: [{ content_offset_seconds: 7 }],
+  });
+  // Without a cursor there is nothing to ask for next; do not re-request page 1.
+  assert.equal(calls.length, 1);
+});
+
+test("maxPages bounds a cursor that never advances", async () => {
+  const page = {
+    data: {
+      video: {
+        comments: {
+          edges: [{ node: { contentOffsetSeconds: 5 } }],
+          pageInfo: { hasNextPage: true, endCursor: "same-cursor" },
+        },
+      },
+    },
+  };
+  const { fetchImpl, calls } = fakeFetch([page]);
+  const fetcher = createTwitchGqlChatFetcher({
+    clientId: "test-client-id",
+    fetchImpl,
+    maxPages: 3,
+  });
+
+  const raw = (await fetcher.fetchReplay("123456789")) as {
+    comments: unknown[];
+  };
+  assert.equal(raw.comments.length, 3);
+  assert.equal(calls.length, 3);
+  assert.equal(
+    JSON.parse(calls[1]?.init?.body ?? "{}").variables.cursor,
+    "same-cursor",
+  );
+});
+
+test("a body that is not JSON is null, not a parse crash", async () => {
+  const fetchImpl: FetchLike = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => {
+      throw new SyntaxError("not json");
+    },
+  });
+  const fetcher = createTwitchGqlChatFetcher({
+    clientId: "test-client-id",
+    fetchImpl,
+  });
+
+  assert.equal(await fetcher.fetchReplay("123456789"), null);
+});

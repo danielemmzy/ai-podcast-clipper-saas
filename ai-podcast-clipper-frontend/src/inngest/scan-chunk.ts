@@ -8,13 +8,27 @@
  *
  * Concurrency is 1: the pipeline is explicitly sequential, one chunk at a time,
  * so a 10-minute section cannot turn into twelve parallel media downloads.
+ *
+ * The cost gate is wired here, not inside the workflow, so the pure module keeps
+ * no Prisma or env dependency. `MODAL_CREDIT_PERIOD_START` being unset is not a
+ * default: the gate pauses and every dispatch is refused, which is the correct
+ * answer until O-01 supplies a verified period.
  */
 
+import { env } from "~/env";
+import { advanceSource } from "~/lib/pipeline/producer";
 import { runScanWorkflow } from "~/lib/pipeline/scan-run";
 import type { StepRunner } from "~/lib/pipeline/scan-run";
 import { db } from "~/server/db";
 import { createPrismaChunkStore } from "~/server/chunk-store";
 import { resolveWorkerGateway } from "~/server/gateway-factory";
+import { createModalDispatchGate } from "~/server/modal-gate";
+import {
+  createPrismaConfirmationStore,
+  createPrismaModalLedgerStore,
+} from "~/server/modal-store";
+import { createPrismaProducerStore } from "~/server/producer-store";
+import { preflightWorker } from "~/server/readiness";
 
 import { inngest } from "./client";
 
@@ -37,6 +51,7 @@ export const scanChunk = inngest.createFunction(
       // Retrying cannot fix a malformed payload.
       throw new Error("scan/chunk.requested requires a non-empty data.chunkId");
     }
+    const chunkId = data.chunkId;
 
     const approvalId =
       typeof data.approvalId === "string" && data.approvalId.length > 0
@@ -55,15 +70,49 @@ export const scanChunk = inngest.createFunction(
       sleep: (id, duration) => step.sleep(id, duration),
     };
 
-    return runScanWorkflow({
-      chunkId: data.chunkId,
-      gateway: resolveWorkerGateway(),
-      store: createPrismaChunkStore(db),
+    const gateway = resolveWorkerGateway();
+    const store = createPrismaChunkStore(db);
+
+    const report = await runScanWorkflow({
+      chunkId,
+      gateway,
+      store,
       step: steps,
       now: () => Date.now(),
       // Analysis is remote-only: the laptop never runs ASR.
       asr: "modal",
+      // Free check before any money is reserved or any attempt is burned.
+      preflight: preflightWorker(gateway),
+      gate: createModalDispatchGate({
+        ledger: createPrismaModalLedgerStore(db),
+        confirmations: createPrismaConfirmationStore(db),
+        capUsd: env.MODAL_MONTHLY_CAP_USD,
+        anchor: env.MODAL_CREDIT_PERIOD_START ?? null,
+      }),
       ...(approvalId === undefined ? {} : { approvalId }),
     });
+
+    // Sequential advance: exactly one next chunk, and only after a completion.
+    // A cancellation or failure is an operator-visible stop, not something to
+    // skip past.
+    const sourceId = report.sourceId;
+    if (report.outcome === "completed" && sourceId !== undefined) {
+      await step.run("advance-source", () =>
+        advanceSource(
+          {
+            store: createPrismaProducerStore(db),
+            emit: async ({ chunkId: nextChunkId, attempts }) => {
+              await inngest.send({
+                name: "scan/chunk.requested",
+                data: { chunkId: nextChunkId, attempts },
+              });
+            },
+          },
+          { sourceId, completedChunkId: chunkId },
+        ),
+      );
+    }
+
+    return report;
   },
 );

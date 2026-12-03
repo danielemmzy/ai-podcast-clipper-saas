@@ -9,6 +9,7 @@ import {
 import type { ChunkRecord } from "../../src/lib/pipeline/chunk-state.ts";
 import { runReconcile } from "../../src/lib/pipeline/scan-run.ts";
 import type { ReconcileReport } from "../../src/lib/pipeline/scan-run.ts";
+import type { RunHandle } from "../../src/lib/contracts.ts";
 import { MemoryChunkStore } from "../support/memory-chunk-store.ts";
 
 const NOW = 1_700_000_000_000;
@@ -28,12 +29,19 @@ function hot(overrides: Partial<ChunkRecord> = {}): {
   };
 }
 
-function recorder(): { ids: string[]; emit: (chunkId: string) => Promise<void> } {
+function recorder(): {
+  ids: string[];
+  attempts: number[];
+  emit: (chunkId: string, attempts: number) => Promise<void>;
+} {
   const ids: string[] = [];
+  const attempts: number[] = [];
   return {
     ids,
-    emit: async (chunkId: string) => {
+    attempts,
+    emit: async (chunkId: string, next: number) => {
       ids.push(chunkId);
+      attempts.push(next);
     },
   };
 }
@@ -53,12 +61,37 @@ function cancelRecorder(): {
   };
 }
 
+function lookupGateway(value: RunHandle | null | Error): {
+  cancelled: string[];
+  gateway: {
+    cancelRun: (runId: string) => Promise<void>;
+    getRunByChunk: (chunkId: string) => Promise<RunHandle | null>;
+  };
+} {
+  const cancelled: string[] = [];
+  return {
+    cancelled,
+    gateway: {
+      cancelRun: async (runId: string) => {
+        cancelled.push(runId);
+      },
+      getRunByChunk: async () => {
+        if (value instanceof Error) throw value;
+        return value;
+      },
+    },
+  };
+}
+
 function reconcile(
   store: MemoryChunkStore,
   options: {
     now?: () => number;
-    emit?: (chunkId: string) => Promise<void>;
-    gateway?: { cancelRun: (runId: string) => Promise<void> };
+    emit?: (chunkId: string, attempts: number) => Promise<void>;
+    gateway?: {
+      cancelRun: (runId: string) => Promise<void>;
+      getRunByChunk?: (chunkId: string) => Promise<RunHandle | null>;
+    };
     limit?: number;
   } = {},
 ): Promise<ReconcileReport> {
@@ -70,6 +103,79 @@ function reconcile(
     ...(options.limit === undefined ? {} : { limit: options.limit }),
   });
 }
+
+/* --------------------------------------------------------------- adoption */
+
+test("a stale chunk with a live run is adopted, not cancelled or requeued", async () => {
+  const store = new MemoryChunkStore([{ ...hot(), runId: "run-live" }]);
+  const emitted = recorder();
+  const { gateway, cancelled } = lookupGateway({
+    runId: "run-live",
+    state: "running",
+    progress: 0.4,
+    stage: "transcribing",
+  });
+
+  const report = await reconcile(store, { emit: emitted.emit, gateway });
+
+  assert.equal(report.requeued.length, 0);
+  assert.deepEqual(report.adopted, [
+    { chunkId: "chunk-1", runId: "run-live", state: "running" },
+  ]);
+  assert.deepEqual(cancelled, []);
+  // Re-enqueued for polling, with no state change on the row.
+  assert.deepEqual(emitted.ids, ["chunk-1"]);
+  assert.deepEqual(emitted.attempts, [2]);
+
+  const chunk = store.get("chunk-1")!;
+  assert.equal(chunk.chunk.status, "TRANSCRIBING");
+  assert.equal(chunk.chunk.startedAt, NOW - 16 * MIN);
+  assert.equal(chunk.runId, "run-live");
+});
+
+test("a stale chunk whose run is dead is cancelled then requeued", async () => {
+  const store = new MemoryChunkStore([{ ...hot(), runId: "run-dead" }]);
+  const emitted = recorder();
+  const { gateway, cancelled } = lookupGateway(null);
+
+  const report = await reconcile(store, { emit: emitted.emit, gateway });
+
+  assert.deepEqual(cancelled, ["run-dead"]);
+  assert.equal(report.adopted.length, 0);
+  assert.equal(report.requeued.length, 1);
+  assert.equal(store.get("chunk-1")!.runId, null);
+});
+
+test("a completed run is adopted for polling, never cancelled", async () => {
+  const store = new MemoryChunkStore([{ ...hot(), runId: "run-done" }]);
+  const emitted = recorder();
+  const { gateway, cancelled } = lookupGateway({
+    runId: "run-done",
+    state: "done",
+    progress: 1,
+  });
+
+  const report = await reconcile(store, { emit: emitted.emit, gateway });
+
+  assert.equal(report.adopted.length, 1);
+  assert.deepEqual(cancelled, []);
+  assert.equal(report.requeued.length, 0);
+});
+
+test("a lookup failure requeues without cancelling unproven work", async () => {
+  const store = new MemoryChunkStore([{ ...hot(), runId: "run-maybe" }]);
+  const emitted = recorder();
+  const { gateway, cancelled } = lookupGateway(new Error("worker offline"));
+
+  const report = await reconcile(store, { emit: emitted.emit, gateway });
+
+  assert.equal(report.lookupFailures.length, 1);
+  assert.match(report.lookupFailures[0]?.error ?? "", /worker offline/);
+  assert.deepEqual(cancelled, []);
+  // The chunk is made claimable again; the workflow does its own lookup before
+  // dispatching, so a late result from the old run still cannot be written.
+  assert.equal(report.requeued.length, 1);
+});
 
 /* --------------------------------------------------------------- requeue */
 
@@ -96,6 +202,8 @@ test("a stuck chunk is requeued exactly once and its old run is cancelled", asyn
 
   assert.deepEqual(report.requeued, [{ chunkId: "chunk-1", attempts: 1 }]);
   assert.deepEqual(emitted.ids, ["chunk-1"]);
+  // The event carries the attempt the next claim will produce.
+  assert.deepEqual(emitted.attempts, [2]);
   assert.deepEqual(cancels.ids, ["run-old"]);
   assert.deepEqual(report.lostRaces, []);
 

@@ -39,8 +39,15 @@ import {
 import type {
   AsrEngine,
   RunHandle,
+  RunState,
   ScanChunkRequest,
+  ScanResult,
+  ScanSourceLocator,
+  SourceKind,
 } from "../contracts.ts";
+import { estimateChunkDispatch } from "./cost.ts";
+import type { CostEstimate, GpuType } from "./cost.ts";
+import { sourceOriginalKey } from "../sources/upload.ts";
 import type { WorkerGateway } from "../../server/gateway.ts";
 
 /* --------------------------------------------------------------- step model */
@@ -70,8 +77,14 @@ export const MAX_CONSECUTIVE_POLL_ERRORS = 3;
 
 export interface ScanSlice {
   sourceId: string;
+  /** The section this chunk belongs to; used for approval scoping. */
+  sectionId: string | null;
   startSec: number;
   endSec: number;
+  /** What kind of source the chunk belongs to, for the worker locator. */
+  sourceKind: SourceKind;
+  /** Canonical URL for YOUTUBE/TWITCH; null for UPLOAD. */
+  sourceUrl: string | null;
 }
 
 export interface ClaimedScan {
@@ -101,6 +114,13 @@ export type CommitResult =
  */
 export interface ChunkRunStore {
   claim(chunkId: string, now: number): Promise<ClaimScanResult>;
+
+  /**
+   * Undo a claim that never reached the worker: only when `id`, `attempts` and
+   * a null `runId` still match, return the chunk to PENDING with its attempt
+   * counter decremented. False means another attempt owns it now.
+   */
+  release(chunkId: string, attempts: number, now: number): Promise<boolean>;
 
   /** Attach the run to the attempt that dispatched it. False = lost ownership. */
   setRun(chunkId: string, runId: string, attempts: number): Promise<boolean>;
@@ -206,7 +226,7 @@ export function stageForHandle(
 
 export type RunTransition =
   | { kind: "running"; stage: ChunkStatus }
-  | { kind: "completed"; chunk: ChunkRecord }
+  | { kind: "completed"; chunk: ChunkRecord; result: ScanResult }
   | { kind: "incomplete"; missing: string[] }
   | { kind: "failed"; error: string }
   | { kind: "cancelled"; error: string }
@@ -260,6 +280,27 @@ function completeFromResult(
     return { kind: "incomplete", missing: ["resultChunkIdMismatch"] };
   }
 
+  // The metrics are the ledger's input. A done result without usable usage is
+  // not a success: recording zero would understate real spend.
+  const metricProblems: string[] = [];
+  if (!Number.isFinite(result.gpuSeconds) || result.gpuSeconds < 0) {
+    metricProblems.push("gpuSeconds");
+  }
+  if (!Number.isFinite(result.computeSeconds) || result.computeSeconds < 0) {
+    metricProblems.push("computeSeconds");
+  }
+  if (!Number.isFinite(result.realtimeFactor) || result.realtimeFactor <= 0) {
+    metricProblems.push("realtimeFactor");
+  }
+  if (!Number.isFinite(result.audioDurationSec) || result.audioDurationSec <= 0) {
+    metricProblems.push("resultAudioDuration");
+  }
+  if (result.modelId.trim() === "") metricProblems.push("modelId");
+  if (result.gpu !== "L40S" && result.gpu !== "T4") metricProblems.push("gpu");
+  if (metricProblems.length > 0) {
+    return { kind: "incomplete", missing: metricProblems };
+  }
+
   const artifacts = result.artifacts;
   const merged: ChunkRecord = {
     ...chunk,
@@ -269,6 +310,7 @@ function completeFromResult(
     transcriptKey: artifacts.transcriptKey,
     transcriptHash: artifacts.transcriptHash,
     wordCount: artifacts.wordCount,
+    observationsKey: artifacts.observationsKey ?? chunk.observationsKey ?? null,
     // A worker that did not verify its segment leaves this null, and
     // `canComplete` then refuses the chunk.
     verifiedAt: artifacts.verified ? now : null,
@@ -279,10 +321,43 @@ function completeFromResult(
 
   const check = completeChunk(merged, now);
   if (!check.ok) return { kind: "incomplete", missing: check.missing };
-  return { kind: "completed", chunk: check.chunk };
+  return { kind: "completed", chunk: check.chunk, result };
 }
 
 /* ------------------------------------------------------------------ request */
+
+/**
+ * Turn a stored slice into the worker locator. The host allowlist lives here as
+ * well as in the worker: a bad `Source.url` must be refused before it becomes
+ * an outbound request.
+ */
+export function buildSourceLocator(slice: ScanSlice): ScanSourceLocator {
+  if (slice.sourceKind === "UPLOAD") {
+    return { kind: "UPLOAD", key: sourceOriginalKey(slice.sourceId) };
+  }
+
+  const url = slice.sourceUrl;
+  if (url === null || url.trim() === "") {
+    throw new Error(
+      `source ${slice.sourceId} is ${slice.sourceKind} but has no canonical URL`,
+    );
+  }
+  const parsed = new URL(url);
+  const host = parsed.hostname.toLowerCase();
+  const allowed =
+    slice.sourceKind === "YOUTUBE"
+      ? host === "youtube.com" ||
+        host.endsWith(".youtube.com") ||
+        host === "youtu.be"
+      : host === "twitch.tv" || host.endsWith(".twitch.tv");
+  if (!allowed) {
+    throw new Error(
+      `source ${slice.sourceId} has a ${slice.sourceKind} URL outside the allowlist: ${host}`,
+    );
+  }
+
+  return { kind: slice.sourceKind, url };
+}
 
 /**
  * Build the wire request from the stored slice. Validated here so a corrupt row
@@ -295,6 +370,10 @@ export function buildScanRequest(
   const request: ScanChunkRequest = {
     sourceId: claimed.slice.sourceId,
     chunkId: claimed.chunk.id,
+    ...(claimed.slice.sectionId === null
+      ? {}
+      : { sectionId: claimed.slice.sectionId }),
+    source: buildSourceLocator(claimed.slice),
     startSec: claimed.slice.startSec,
     endSec: claimed.slice.endSec,
     asr: options.asr,
@@ -314,10 +393,13 @@ export type ScanOutcomeCode =
   | "terminal"
   | "exhausted"
   | "superseded"
-  | "missing";
+  | "missing"
+  | "not-ready"
+  | "refused";
 
 export interface ScanWorkflowReport {
   chunkId: string;
+  sourceId?: string;
   outcome: ScanOutcomeCode;
   runId: string | null;
   polls: number;
@@ -327,6 +409,39 @@ export interface ScanWorkflowReport {
   chunkStatus?: ChunkStatus;
   missing?: string[];
   error?: string;
+  /** True when an existing worker run was reused instead of dispatching. */
+  adopted?: boolean;
+  /** Dollars written to the ledger for this run, when a gate is configured. */
+  measuredUsd?: number;
+}
+
+/**
+ * The two cost-gate operations the workflow needs, structurally typed so the
+ * pure module does not import Prisma or env. `ModalDispatchGate` satisfies it.
+ */
+export interface DispatchGate {
+  authorize(input: {
+    sourceId: string;
+    sectionId?: string | null;
+    estimateUsd: number;
+    gpuSeconds: number;
+  }): Promise<
+    | { ok: true; approvalId: string; periodStart: number; remainingUsd: number }
+    | { ok: false; reason: string; message: string }
+  >;
+
+  recordMeasured(input: {
+    periodStart: number;
+    gpuSeconds: number;
+    gpu?: GpuType;
+  }): Promise<{ usdSpent: number }>;
+}
+
+export interface DispatchEstimateOptions {
+  realtimeFactor?: number;
+  coldStartSec?: number;
+  retries?: number;
+  gpu?: GpuType;
 }
 
 export interface ScanWorkflowInput {
@@ -337,6 +452,17 @@ export interface ScanWorkflowInput {
   now?: () => number;
   asr?: AsrEngine;
   approvalId?: string;
+  /**
+   * Free readiness check, run before the claim. It must throw to refuse. The
+   * production wiring passes `preflightWorker(gateway)`; tests can omit it.
+   */
+  preflight?: () => Promise<void>;
+  /**
+   * Cost gate. Required for `asr: "modal"`: the workflow refuses to dispatch
+   * unauthorised GPU work. Local ASR may omit it.
+   */
+  gate?: DispatchGate;
+  estimate?: DispatchEstimateOptions;
   maxPolls?: number;
   pollInterval?: string;
   /** Real-clock step budget; the business clock is `now`. */
@@ -348,6 +474,15 @@ function describeError(error: unknown): string {
   return String(error);
 }
 
+/** A run worth adopting instead of paying for a second dispatch. */
+function isAdoptable(handle: RunHandle): boolean {
+  return (
+    handle.state === "queued" ||
+    handle.state === "running" ||
+    handle.state === "done"
+  );
+}
+
 export async function runScanWorkflow(
   input: ScanWorkflowInput,
 ): Promise<ScanWorkflowReport> {
@@ -355,6 +490,7 @@ export async function runScanWorkflow(
   const maxPolls = input.maxPolls ?? DEFAULT_MAX_POLLS;
   const pollInterval = input.pollInterval ?? DEFAULT_POLL_INTERVAL;
   const stepBudgetMs = input.stepBudgetMs ?? STEP_BUDGET_MS;
+  const asr = input.asr ?? "modal";
 
   const steps: StepRecord[] = [];
 
@@ -380,6 +516,25 @@ export async function runScanWorkflow(
     ...extra,
   });
 
+  /* ------------------------------------------------------------- preflight */
+
+  if (input.preflight !== undefined) {
+    try {
+      await stepRun("preflight", input.preflight);
+    } catch (error) {
+      // Nothing has been claimed, so there is no state to undo.
+      return report("not-ready", { error: describeError(error) });
+    }
+  }
+
+  if (asr === "modal" && input.gate === undefined) {
+    return report("failed", {
+      error:
+        "modal ASR requires a dispatch gate; refusing to dispatch " +
+        "unauthorised GPU work",
+    });
+  }
+
   /* ---------------------------------------------------------------- claim */
 
   const claim = await stepRun("claim", () =>
@@ -402,36 +557,116 @@ export async function runScanWorkflow(
   const claimed = claim.claimed;
   const attemptChunk = claimed.chunk;
   const runLabel = idempotencyKey(attemptChunk);
+  const sourceId = claimed.slice.sourceId;
+
+  /** Undo a claim that never reached the worker. */
+  const releaseClaim = async (): Promise<boolean> =>
+    stepRun("release-claim", () =>
+      input.store.release(input.chunkId, attemptChunk.attempts, now()),
+    );
 
   let request: ScanChunkRequest;
   try {
     request = buildScanRequest(claimed, {
-      asr: input.asr ?? "modal",
+      asr,
       ...(input.approvalId === undefined
         ? {}
         : { approvalId: input.approvalId }),
     });
   } catch (error) {
+    // Safe: the worker has not been called, so the attempt is not consumed.
     const message = describeError(error);
-    await stepRun("record-bad-request", () =>
-      input.store.fail(input.chunkId, null, message, now()),
-    );
-    return report("failed", { error: message });
+    const released = await releaseClaim();
+    if (!released) return report("superseded");
+    return report("failed", { error: message, sourceId });
   }
 
-  /* ------------------------------------------------------------- dispatch */
+  /* ------------------------------------------------------------ authorize */
+
+  let authorization:
+    | { ok: true; approvalId: string; periodStart: number; remainingUsd: number }
+    | null = null;
+  let estimate: CostEstimate | null = null;
+
+  if (input.gate !== undefined) {
+    const audioSec = claimed.slice.endSec - claimed.slice.startSec;
+    estimate = estimateChunkDispatch({
+      audioSec,
+      ...(input.estimate ?? {}),
+    });
+
+    const decision = await stepRun("authorize", () =>
+      input.gate!.authorize({
+        sourceId,
+        sectionId: claimed.slice.sectionId,
+        estimateUsd: estimate!.usd,
+        gpuSeconds: estimate!.gpuSeconds,
+      }),
+    );
+
+    if (!decision.ok) {
+      const released = await releaseClaim();
+      if (!released) return report("superseded", { sourceId });
+      return report("refused", {
+        sourceId,
+        error: `${decision.reason}: ${decision.message}`,
+      });
+    }
+    authorization = decision;
+
+    // The gate's approval is the one a human recorded and that this call just
+    // consumed; it is more authoritative than an id copied from the event.
+    request = { ...request, approvalId: decision.approvalId };
+  }
+
+  /* --------------------------------------------------------------- dispatch */
+
+  // A previous attempt may already have accepted this chunk. Adopt it before
+  // spending again; this is the recovery path for a lost response or a stale
+  // claim, and it is read-only on the worker.
+  const existing = await stepRun("lookup-run", async () => {
+    try {
+      return await input.gateway.getRunByChunk(input.chunkId);
+    } catch {
+      // A lookup failure must not block a fresh dispatch; the dispatch path
+      // below has its own adoption fallback.
+      return null;
+    }
+  });
 
   let handle: RunHandle;
-  try {
-    handle = await stepRun("dispatch", () =>
-      input.gateway.scanChunk(request, runLabel),
-    );
-  } catch (error) {
-    const message = `dispatch failed: ${describeError(error)}`;
-    await stepRun("record-dispatch-failure", () =>
-      input.store.fail(input.chunkId, null, message, now()),
-    );
-    return report("failed", { error: message });
+  let adopted = false;
+
+  if (existing !== null && isAdoptable(existing)) {
+    handle = existing;
+    adopted = true;
+  } else {
+    try {
+      handle = await stepRun("dispatch", () =>
+        input.gateway.scanChunk(request, runLabel),
+      );
+    } catch (error) {
+      // The request may have been accepted before the response was lost. Ask
+      // the worker by chunk id before deciding the dispatch failed.
+      const recovered = await stepRun("adopt-after-dispatch-error", async () => {
+        try {
+          return await input.gateway.getRunByChunk(input.chunkId);
+        } catch {
+          return null;
+        }
+      });
+
+      if (recovered === null) {
+        const message = `dispatch failed: ${describeError(error)}`;
+        await stepRun("record-dispatch-failure", () =>
+          input.store.fail(input.chunkId, null, message, now()),
+        );
+        return report("failed", { sourceId, error: message });
+      }
+
+      handle = recovered;
+      adopted = true;
+    }
   }
 
   // Bind the run to this attempt. If the CAS loses, a newer attempt already
@@ -440,7 +675,7 @@ export async function runScanWorkflow(
     input.store.setRun(input.chunkId, handle.runId, attemptChunk.attempts),
   );
   if (!owned) {
-    return report("superseded", { runId: handle.runId });
+    return report("superseded", { runId: handle.runId, sourceId, adopted });
   }
 
   let state: ScanRunState = { chunk: attemptChunk, runId: handle.runId };
@@ -469,14 +704,20 @@ export async function runScanWorkflow(
       await stepRun("record-poll-failure", () =>
         input.store.fail(input.chunkId, handle.runId, message, now()),
       );
-      return report("failed", { runId: handle.runId, polls, error: message });
+      return report("failed", {
+        sourceId,
+        runId: handle.runId,
+        polls,
+        error: message,
+        adopted,
+      });
     }
 
     if (isTerminalRun(current.state)) break;
 
     const transition = applyRunState(state, current, now());
     if (transition.kind === "ignored") {
-      return report("superseded", { runId: handle.runId, polls });
+      return report("superseded", { sourceId, runId: handle.runId, polls, adopted });
     }
     if (transition.kind !== "running") break;
 
@@ -490,7 +731,7 @@ export async function runScanWorkflow(
       ),
     );
     if (!persisted) {
-      return report("superseded", { runId: handle.runId, polls });
+      return report("superseded", { sourceId, runId: handle.runId, polls, adopted });
     }
     state = { chunk: { ...state.chunk, status: transition.stage }, runId: handle.runId };
   }
@@ -507,16 +748,87 @@ export async function runScanWorkflow(
     await stepRun("record-timeout", () =>
       input.store.fail(input.chunkId, handle.runId, message, now()),
     );
-    return report("failed", { runId: handle.runId, polls, error: message });
+    return report("failed", {
+      sourceId,
+      runId: handle.runId,
+      polls,
+      error: message,
+      adopted,
+    });
   }
 
   const transition = applyRunState(state, current, now());
 
   switch (transition.kind) {
     case "ignored":
-      return report("superseded", { runId: handle.runId, polls });
+      return report("superseded", { sourceId, runId: handle.runId, polls, adopted });
 
     case "completed": {
+      // Record measured spend *before* the chunk is marked complete. If the
+      // ledger write fails, the spend is real and unrecorded: fail loudly and
+      // leave the chunk non-terminal rather than understate the cap.
+      let measuredUsd: number | undefined;
+      if (input.gate !== undefined) {
+        if (transition.result.gpuSeconds <= 0) {
+          const missing = ["gpuSeconds"];
+          const message =
+            "worker reported done with zero GPU seconds; refusing to " +
+            "record a zero-cost dispatch";
+          await stepRun("record-zero-usage", () =>
+            input.store.fail(input.chunkId, handle.runId, message, now()),
+          );
+          return report("failed", {
+            sourceId,
+            runId: handle.runId,
+            polls,
+            missing,
+            error: message,
+            chunkStatus: "FAILED",
+            adopted,
+          });
+        }
+        if (authorization === null) {
+          const message =
+            "dispatch completed without an authorization record; the ledger " +
+            "cannot be updated safely";
+          await stepRun("record-missing-authorization", () =>
+            input.store.fail(input.chunkId, handle.runId, message, now()),
+          );
+          return report("failed", {
+            sourceId,
+            runId: handle.runId,
+            polls,
+            error: message,
+            chunkStatus: "FAILED",
+            adopted,
+          });
+        }
+
+        try {
+          const measured = await stepRun("record-measured", () =>
+            input.gate!.recordMeasured({
+              periodStart: authorization.periodStart,
+              gpuSeconds: transition.result.gpuSeconds,
+              gpu: transition.result.gpu,
+            }),
+          );
+          measuredUsd = measured.usdSpent;
+        } catch (error) {
+          const message = `measured spend could not be recorded: ${describeError(error)}`;
+          await stepRun("record-ledger-failure", () =>
+            input.store.fail(input.chunkId, handle.runId, message, now()),
+          );
+          return report("failed", {
+            sourceId,
+            runId: handle.runId,
+            polls,
+            error: message,
+            chunkStatus: "FAILED",
+            adopted,
+          });
+        }
+      }
+
       const commit = await stepRun("commit-completed", () =>
         input.store.commitCompleted(
           input.chunkId,
@@ -527,7 +839,13 @@ export async function runScanWorkflow(
       );
       if (!commit.ok) {
         if (commit.reason === "superseded") {
-          return report("superseded", { runId: handle.runId, polls });
+          return report("superseded", {
+            sourceId,
+            runId: handle.runId,
+            polls,
+            adopted,
+            ...(measuredUsd === undefined ? {} : { measuredUsd }),
+          });
         }
         const missing = commit.missing;
         const message = `worker reported done but the result is incomplete: ${missing.join(", ")}`;
@@ -535,17 +853,23 @@ export async function runScanWorkflow(
           input.store.fail(input.chunkId, handle.runId, message, now()),
         );
         return report("failed", {
+          sourceId,
           runId: handle.runId,
           polls,
           missing,
           error: message,
           chunkStatus: "FAILED",
+          adopted,
+          ...(measuredUsd === undefined ? {} : { measuredUsd }),
         });
       }
       return report("completed", {
+        sourceId,
         runId: handle.runId,
         polls,
         chunkStatus: "COMPLETED",
+        adopted,
+        ...(measuredUsd === undefined ? {} : { measuredUsd }),
       });
     }
 
@@ -555,11 +879,13 @@ export async function runScanWorkflow(
         input.store.fail(input.chunkId, handle.runId, message, now()),
       );
       return report("failed", {
+        sourceId,
         runId: handle.runId,
         polls,
         missing: transition.missing,
         error: message,
         chunkStatus: "FAILED",
+        adopted,
       });
     }
 
@@ -573,10 +899,12 @@ export async function runScanWorkflow(
         ),
       );
       return report("failed", {
+        sourceId,
         runId: handle.runId,
         polls,
         error: transition.error,
         chunkStatus: "FAILED",
+        adopted,
       });
     }
 
@@ -588,19 +916,23 @@ export async function runScanWorkflow(
         input.store.skip(input.chunkId, handle.runId, reason),
       );
       return report("skipped", {
+        sourceId,
         runId: handle.runId,
         polls,
         error: transition.error,
         chunkStatus: "SKIPPED",
+        adopted,
       });
     }
 
     case "running":
       // Unreachable: the loop only exits on a terminal state. Kept exhaustive.
       return report("failed", {
+        sourceId,
         runId: handle.runId,
         polls,
         error: "workflow ended while the run was still active",
+        adopted,
       });
   }
 }
@@ -642,10 +974,18 @@ export interface ReconcileStore {
 
 export interface ReconcileDeps {
   store: ReconcileStore;
-  /** Optional: used only to cancel an abandoned run before requeueing. */
-  gateway?: Pick<WorkerGateway, "cancelRun">;
-  /** Enqueue the next attempt. Must not be assumed to succeed. */
-  emit: (chunkId: string) => Promise<void>;
+  /**
+   * Optional. `getRunByChunk` is used to tell a live run from an abandoned one;
+   * `cancelRun` is only called once the run is known to be dead.
+   */
+  gateway?: Pick<WorkerGateway, "cancelRun"> &
+    Partial<Pick<WorkerGateway, "getRunByChunk">>;
+  /**
+   * Enqueue the next attempt. `attempts` is the attempt number the next claim
+   * will produce, so an event id can be derived from it. Must not be assumed to
+   * succeed; a lost event is re-detected on the next tick.
+   */
+  emit: (chunkId: string, attempts: number) => Promise<void>;
   now?: () => number;
   staleMs?: number;
   limit?: number;
@@ -661,7 +1001,14 @@ export interface ReconcileReport {
   /** Stale chunks another reconciler moved first. */
   lostRaces: string[];
   exhaustedUpdates: string[];
+  /**
+   * Stale chunks whose worker run was still alive. They were re-enqueued for
+   * polling but neither cancelled nor re-dispatched.
+   */
+  adopted: Array<{ chunkId: string; runId: string; state: RunState }>;
   cancelFailures: Array<{ chunkId: string; runId: string; error: string }>;
+  /** By-chunk lookups that could not prove the run was dead. */
+  lookupFailures: Array<{ chunkId: string; error: string }>;
   emitFailures: Array<{ chunkId: string; error: string }>;
 }
 
@@ -670,11 +1017,20 @@ export const DEFAULT_RECONCILE_LIMIT = 200;
 /**
  * One reconciliation tick.
  *
- * Order matters: cancel the abandoned run *before* making the chunk claimable,
- * so two runs for the same chunk are not deliberately started. If cancelling
- * fails we still requeue — a dead worker must not be able to strand a chunk —
- * and the runId CAS in `setRun`/`setStage`/`commitCompleted` means a late result
- * from the old run can never be written.
+ * Order matters:
+ *
+ *  1. Ask the worker whether the chunk's run is still alive. A live run is
+ *     re-enqueued for polling, never cancelled: killing it would either waste
+ *     the GPU time already spent or pay for the same chunk twice.
+ *  2. Only when the run is known dead is it cancelled, before the chunk is made
+ *     claimable, so two runs for the same chunk are not deliberately started.
+ *  3. The requeue is a compare-and-set. Two ticks that see the same stale chunk
+ *     produce exactly one requeue and one event.
+ *
+ * If the by-chunk lookup fails we cannot prove the run is dead, so we requeue
+ * without cancelling. The workflow that picks it up does the same lookup before
+ * dispatching, and a late result from the old run cannot be written because
+ * `setRun`/`setStage`/`commitCompleted` are all keyed on the run id.
  */
 export async function runReconcile(
   deps: ReconcileDeps,
@@ -702,7 +1058,9 @@ export async function runReconcile(
     active: 0,
     lostRaces: [],
     exhaustedUpdates: [],
+    adopted: [],
     cancelFailures: [],
+    lookupFailures: [],
     emitFailures: [],
   };
 
@@ -732,7 +1090,33 @@ export async function runReconcile(
     const target = byId.get(chunkId);
     if (target === undefined) continue;
 
-    if (target.runId !== null && deps.gateway !== undefined) {
+    const lookup = await lookupRun(deps, target);
+    if (lookup.kind === "failed") {
+      report.lookupFailures.push({ chunkId, error: lookup.error });
+    }
+    if (lookup.kind === "live") {
+      // Adopt by re-enqueueing a poll. No cancel, no requeue, no second run.
+      report.adopted.push({
+        chunkId,
+        runId: lookup.handle.runId,
+        state: lookup.handle.state,
+      });
+      try {
+        await deps.emit(chunkId, target.chunk.attempts + 1);
+      } catch (error) {
+        report.emitFailures.push({ chunkId, error: describeError(error) });
+      }
+      continue;
+    }
+
+    // Only cancel once the run is known dead or absent (the worker has no such
+    // run). An unprovable run is left alone so a transient lookup failure cannot
+    // kill live GPU work.
+    if (
+      target.runId !== null &&
+      (lookup.kind === "dead" || lookup.kind === "absent") &&
+      deps.gateway !== undefined
+    ) {
       try {
         await deps.gateway.cancelRun(target.runId);
       } catch (error) {
@@ -758,7 +1142,7 @@ export async function runReconcile(
     });
 
     try {
-      await deps.emit(chunkId);
+      await deps.emit(chunkId, target.chunk.attempts + 1);
     } catch (error) {
       // The chunk is PENDING with startedAt = now, so the next stale tick
       // re-detects it. Losing the event costs time, never work.
@@ -767,6 +1151,37 @@ export async function runReconcile(
   }
 
   return report;
+}
+
+type RunLookup =
+  | { kind: "live"; handle: RunHandle }
+  | { kind: "dead" }
+  | { kind: "absent" }
+  | { kind: "failed"; error: string };
+
+/**
+ * What does the worker think of this chunk's run?
+ *
+ * `absent` means the worker has never heard of the chunk, which is a safe
+ * "dead" answer. `failed` means we asked and could not get an answer; callers
+ * must not treat that as permission to kill anything.
+ */
+async function lookupRun(
+  deps: ReconcileDeps,
+  target: StoredChunk,
+): Promise<RunLookup> {
+  if (target.runId === null) return { kind: "dead" };
+  if (deps.gateway?.getRunByChunk === undefined) return { kind: "dead" };
+
+  try {
+    const handle = await deps.gateway.getRunByChunk(target.chunk.id);
+    if (handle === null) return { kind: "absent" };
+    return isAdoptable(handle)
+      ? { kind: "live", handle }
+      : { kind: "dead" };
+  } catch (error) {
+    return { kind: "failed", error: describeError(error) };
+  }
 }
 
 function requeueReason(

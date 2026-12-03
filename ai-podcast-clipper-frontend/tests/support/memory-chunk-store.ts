@@ -59,8 +59,11 @@ export function memorySeed(seed: MemorySeed = {}): MemoryEntry {
   return {
     slice: {
       sourceId: "source-1",
+      sectionId: "section-1",
       startSec: 0,
       endSec: 630,
+      sourceKind: "UPLOAD",
+      sourceUrl: null,
       ...seed.slice,
     },
     chunk: {
@@ -73,6 +76,7 @@ export function memorySeed(seed: MemorySeed = {}): MemoryEntry {
       transcriptKey: null,
       transcriptHash: null,
       wordCount: null,
+      observationsKey: null,
       audioDurationSec: null,
       expectedDurationSec: 630,
       verifiedAt: null,
@@ -147,12 +151,37 @@ export class MemoryChunkStore implements ChunkRunStore, ReconcileStore {
     };
   }
 
+  async release(
+    chunkId: string,
+    attempts: number,
+    now: number,
+  ): Promise<boolean> {
+    await Promise.resolve();
+
+    const entry = this.entries.get(chunkId);
+    if (entry === undefined) return false;
+    // Only an attempt that never recorded a run may be undone.
+    if (entry.runId !== null) return false;
+    if (entry.chunk.attempts !== attempts) return false;
+    if (isTerminal(entry.chunk.status)) return false;
+
+    entry.chunk = {
+      ...entry.chunk,
+      status: "PENDING",
+      attempts: Math.max(0, attempts - 1),
+      startedAt: null,
+    };
+    entry.lastError = null;
+    this.log("release", chunkId, `attempt ${attempts}`);
+    void now;
+    return true;
+  }
+
   async setRun(
     chunkId: string,
     runId: string,
     attempts: number,
-  ): Promise<boolean> {
-    await Promise.resolve();
+  ): Promise<boolean> {    await Promise.resolve();
 
     const entry = this.entries.get(chunkId);
     if (entry === undefined) return false;

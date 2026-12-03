@@ -8,6 +8,8 @@ function request(overrides: Partial<ScanChunkRequest> = {}): ScanChunkRequest {
   return {
     sourceId: "source-1",
     chunkId: "chunk-1",
+    sectionId: "section-1",
+    source: { kind: "UPLOAD", key: "sources/source-1/original" },
     startSec: 0,
     endSec: 630,
     asr: "local",
@@ -82,6 +84,49 @@ test("an unknown run id reports failed rather than throwing", async () => {
 test("cancelling an unknown run is a no-op", async () => {
   const gateway = new FakeGateway();
   await assert.doesNotReject(() => gateway.cancelRun("nope"));
+});
+
+test("the handle echoes the dispatch identity", async () => {
+  const gateway = new FakeGateway();
+  const handle = await gateway.scanChunk(request(), "chunk-1:3");
+
+  assert.equal(handle.chunkId, "chunk-1");
+  assert.equal(handle.idempotencyKey, "chunk-1:3");
+});
+
+test("getRunByChunk returns the newest run and null when unknown", async () => {
+  const gateway = new FakeGateway();
+
+  assert.equal(await gateway.getRunByChunk("chunk-1"), null);
+
+  const first = await gateway.scanChunk(request(), "chunk-1:1");
+  assert.equal((await gateway.getRunByChunk("chunk-1"))?.runId, first.runId);
+
+  const second = await gateway.scanChunk(request(), "chunk-1:2");
+  const found = await gateway.getRunByChunk("chunk-1");
+  assert.equal(found?.runId, second.runId);
+  assert.equal(found?.idempotencyKey, "chunk-1:2");
+});
+
+test("a lost dispatch response leaves an adoptable run behind", async () => {
+  const gateway = new FakeGateway({
+    loseResponseOnDispatch: { 1: "socket closed before the response" },
+  });
+
+  await assert.rejects(
+    () => gateway.scanChunk(request(), "chunk-1:1"),
+    /socket closed/,
+  );
+
+  const adopted = await gateway.getRunByChunk("chunk-1");
+  assert.ok(adopted);
+  assert.equal(adopted.chunkId, "chunk-1");
+  assert.equal(adopted.state, "running");
+
+  // Replaying the same key returns the run rather than dispatching again.
+  const replay = await gateway.scanChunk(request(), "chunk-1:1");
+  assert.equal(replay.runId, adopted.runId);
+  assert.equal(gateway.dispatchAttempts, 1);
 });
 
 test("probe returns metadata without touching media", async () => {

@@ -50,6 +50,7 @@ function row(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: "chunk-1",
     sourceId: "source-1",
+    sectionId: "section-1",
     startSec: 0,
     endSec: 630,
     status: "PENDING",
@@ -66,6 +67,7 @@ function row(overrides: Record<string, unknown> = {}): Record<string, unknown> {
     rmsPeak: null,
     startedAt: null,
     verifiedAt: null,
+    source: { kind: "UPLOAD", url: null },
     ...overrides,
   };
 }
@@ -113,8 +115,11 @@ test("claim maps the row and writes a compare-and-set on status and attempts", a
   assert.equal(result.claimed.chunk.expectedDurationSec, 630);
   assert.deepEqual(result.claimed.slice, {
     sourceId: "source-1",
+    sectionId: "section-1",
     startSec: 0,
     endSec: 630,
+    sourceKind: "UPLOAD",
+    sourceUrl: null,
   });
 
   assert.equal(table.updates.length, 1);
@@ -190,6 +195,32 @@ test("setRun binds the run to the attempt that dispatched it", async () => {
     status: { notIn: ["COMPLETED", "SKIPPED"] },
   });
   assert.deepEqual(table.updates[0]!.data, { runId: "run-1" });
+});
+
+test("release returns a pre-dispatch claim to PENDING without consuming an attempt", async () => {
+  const { table, store } = setup();
+
+  assert.equal(await store.release("chunk-1", 1, NOW), true);
+
+  const call = table.updates[0]!;
+  assert.deepEqual(call.where, {
+    id: "chunk-1",
+    attempts: 1,
+    // Only an attempt that never recorded a run may be undone.
+    runId: null,
+    status: { notIn: ["COMPLETED", "SKIPPED"] },
+  });
+  assert.equal(call.data.status, "PENDING");
+  assert.equal(call.data.attempts, 0, "the attempt is refunded");
+  assert.equal(call.data.startedAt, null);
+  assert.equal(call.data.lastError, null);
+});
+
+test("release never undoes an attempt that already has a run", async () => {
+  const { table, store } = setup();
+  table.updateCount = 0;
+
+  assert.equal(await store.release("chunk-1", 1, NOW), false);
 });
 
 /* --------------------------------------------------------------- complete */

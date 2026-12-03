@@ -53,6 +53,13 @@ T-014 (upload source UI) hangs off T-011 and is independent of B and C.
 \* T-008's ASS generation and font resolution land in A; the burn test needs
 the font (O-03), so the burn is gated, not stubbed.
 
+The remaining worker work (T-015/T-019/T-020/T-021) is sequenced separately in
+[`docs/WORKER-MILESTONE-PLAN.md`](docs/WORKER-MILESTONE-PLAN.md). Phase 0 is
+offline and needs no approval; the first GPU run needs O-01 and O-06. **Phase 0
+is now implemented and tested offline** (contracts, workflow order, ambiguous
+dispatch adoption, producer, `chunk_worker.py` skeleton); GPU transcription is
+still interfaces only.
+
 ## 3. Batching rules
 
 1. One migration per batch at most, and only when the batch needs it. A and B
@@ -94,7 +101,7 @@ The $24 cap (T-019) is not touched by A, B or C.
 |---|---|
 | A | **done** — T-007, T-009, T-010 complete; T-008 built but the burn waits on O-03 |
 | B | **done** — T-016, T-017, T-018 complete; T-019 built and tested but pauses at the boundary until O-01 |
-| C | **done** — T-011 and T-014 (intake) complete. T-012/T-013 real fetch integration complete (2026-11-30): yt-dlp `-J` mapping, typed failure classification, pure `yt-dlp-sections` plan, mono-16 kHz range argv with the exact portable `--ffmpeg-location`, a spawn runner and spawn fetcher, ffprobe verification (mono, 16 kHz, ±2 s), disk-reserve/output-cap enforcement, partial-file cleanup, and an optional Twitch GraphQL chat port with half-open window counts. Real YouTube and Twitch ranges were fetched and verified. The default registry still refuses both URL kinds; enabling ingestion is a separate approval. 708 tests, typecheck clean |
+| C | **done** — T-011 and T-014 (intake) complete. T-012/T-013 real fetch integration complete (2026-11-30): yt-dlp `-J` mapping, typed failure classification, pure `yt-dlp-sections` plan, mono-16 kHz range argv with the exact portable `--ffmpeg-location`, a spawn runner and spawn fetcher, ffprobe verification (mono, 16 kHz, ±2 s), disk-reserve/output-cap enforcement, partial-file cleanup, and an optional Twitch GraphQL chat port with half-open window counts. Real YouTube and Twitch ranges were fetched and verified. Twitch chat now has mocked coverage for 429, timeout/abort, cursor edges, `maxPages` and non-JSON bodies, plus the Client-ID handling note in `docs/TWITCH-CHAT-VERIFICATION.md`. The default registry still refuses both URL kinds; enabling ingestion is a separate approval. 714 tests, typecheck clean |
 | D | **offline slice done** — T-023 complete; T-021 contract/interpretation and T-022 client/parser/quota latch/caps complete. Remote extraction waits on O-06; the live Gemini call waits on an operator key plus the consent UI and transactional store. 461 tests, typecheck and build clean |
 | E | **done** — T-024 and T-025 complete: candidate write planning with the 40-per-source cap, transactional review feedback, word-snapped nudges from stored transcripts, a source review page with real section/chunk state, and a once-only approval gate. The render queue itself is T-027. 499 tests, typecheck and build clean |
 | F | **T-027, T-028 and T-029 done offline** — durable sequential queue (claim + job in one transaction), pure planner with stale recovery and a disk pause that never claims, preflight before the approval is consumed, captions from the stored transcript, presigned `source-original` seeking, and review UI render/queue controls. T-028 adds a per-source retention planner (app-owned keys only, idle-source gate, age window), an owner-scoped store, an object-before-row confirmed sweep with per-item failures and a 200-item cap, and a review panel plus the URL-source irreversibility banner. T-029 adds a pure 10 GB B2 budget, account usage and per-source prunable reporting, an enqueue refusal before an approval is consumed, and an upload-time size check. 606 tests, typecheck and build clean. A real clip still needs O-03 (Anton); URL sources are now wired and fetch-verified, but activation awaits explicit approval |

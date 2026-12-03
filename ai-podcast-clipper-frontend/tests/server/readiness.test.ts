@@ -14,6 +14,7 @@ import type { WorkerGateway } from "../../src/server/gateway.ts";
 import {
   WorkerNotReadyError,
   assessReadiness,
+  preflightWorker,
   withReadiness,
 } from "../../src/server/readiness.ts";
 
@@ -60,6 +61,10 @@ function stub(health: Health): Stub {
       calls.push("getRun");
       return RUN;
     },
+    async getRunByChunk(_chunkId: string): Promise<RunHandle | null> {
+      calls.push("getRunByChunk");
+      return null;
+    },
     async cancelRun(_runId: string): Promise<void> {
       calls.push("cancelRun");
     },
@@ -81,6 +86,8 @@ function stub(health: Health): Stub {
 const SCAN: ScanChunkRequest = {
   sourceId: "source-1",
   chunkId: "chunk-1",
+  sectionId: "section-1",
+  source: { kind: "UPLOAD", key: "sources/source-1/original" },
   startSec: 0,
   endSec: 600,
   asr: "modal",
@@ -192,5 +199,27 @@ test("readiness options are forwarded, so a cold volume can be refused", async (
   const gated = withReadiness(inner, { requireVolumeWarm: true });
 
   await assert.rejects(() => gated.scanChunk(SCAN, "chunk-1:1"), WorkerNotReadyError);
+  assert.deepEqual(inner.calls, ["health"]);
+});
+
+/* -------------------------------------------------------------- preflight */
+
+test("preflight refuses an unready worker before any state changes", async () => {
+  const inner = stub(healthy({ asrRemote: false }));
+  const preflight = preflightWorker(inner);
+
+  await assert.rejects(
+    () => preflight(),
+    (error: unknown) =>
+      error instanceof WorkerNotReadyError && /remote ASR/.test(error.message),
+  );
+  assert.deepEqual(inner.calls, ["health"]);
+});
+
+test("preflight resolves against a ready worker without dispatching", async () => {
+  const inner = stub(healthy());
+  const preflight = preflightWorker(inner);
+
+  await preflight();
   assert.deepEqual(inner.calls, ["health"]);
 });

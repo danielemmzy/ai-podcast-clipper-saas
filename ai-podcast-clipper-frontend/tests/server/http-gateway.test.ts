@@ -85,6 +85,8 @@ function gateway(baseUrl: string, extra: Record<string, unknown> = {}): HttpWork
 const SCAN: ScanChunkRequest = {
   sourceId: "source-1",
   chunkId: "chunk-1",
+  sectionId: "section-1",
+  source: { kind: "UPLOAD", key: "sources/source-1/original" },
   startSec: 0,
   endSec: 600,
   asr: "modal",
@@ -255,6 +257,37 @@ test("getRun encodes the id into the path", async (t) => {
   assert.equal(handle.runId, "run-1");
   assert.equal(server.requests[0]!.url, "/v1/runs/run%2Fwith%20spaces");
   assert.equal(server.requests[0]!.method, "GET");
+});
+
+test("getRunByChunk reads the by-chunk route and maps 404 to null", async (t) => {
+  const server = await startServer(t, (request, _body, response) => {
+    if (request.url === "/v1/runs/by-chunk/chunk-1") {
+      json(response, 200, RUN);
+      return;
+    }
+    json(response, 404, { error: "no run for this chunk" });
+  });
+  const client = gateway(server.baseUrl);
+
+  const found = await client.getRunByChunk("chunk-1");
+  assert.deepEqual(found, RUN);
+  assert.equal(server.requests[0]!.url, "/v1/runs/by-chunk/chunk-1");
+
+  // A 404 is a fact, not a transport failure: the recovery lookup must be able
+  // to say "the worker has never heard of this chunk".
+  assert.equal(await client.getRunByChunk("chunk-2"), null);
+});
+
+test("getRunByChunk refuses an empty id locally", async (t) => {
+  const server = await startServer(t, (_request, _body, response) =>
+    json(response, 200, RUN),
+  );
+
+  await assert.rejects(
+    () => gateway(server.baseUrl).getRunByChunk("  "),
+    (error: unknown) => error instanceof GatewayRejectedError && error.status === 400,
+  );
+  assert.equal(server.requests.length, 0);
 });
 
 test("an empty run id is refused locally", async (t) => {

@@ -25,6 +25,12 @@ export interface WorkerGateway {
   /** Cheap status read, suitable for polling every few seconds. */
   getRun(runId: string): Promise<RunHandle>;
 
+  /**
+   * Read-only recovery lookup: the latest run the worker has for a chunk.
+   * Returns null when the worker has never heard of it. Never starts work.
+   */
+  getRunByChunk(chunkId: string): Promise<RunHandle | null>;
+
   cancelRun(runId: string): Promise<void>;
 
   render(request: RenderRequest, key: string): Promise<RunHandle>;

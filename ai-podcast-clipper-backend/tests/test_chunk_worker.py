@@ -1,0 +1,506 @@
+"""Tests for the chunk worker's non-GPU surface.
+
+Run with either:
+
+    python -m unittest discover -s tests -v
+    pytest tests/test_chunk_worker.py -q
+
+The HTTP tests are skipped when FastAPI or its test client is unavailable; the
+hash, validation, idempotency and lifecycle tests use only the standard library.
+"""
+
+from __future__ import annotations
+
+import json
+import unittest
+from pathlib import Path
+
+import chunk_worker as worker
+
+FIXTURE = (
+    Path(__file__).resolve().parents[2]
+    / "ai-podcast-clipper-frontend"
+    / "tests"
+    / "fixtures"
+    / "transcript-hash-golden.json"
+)
+
+
+def golden() -> dict:
+    with FIXTURE.open("r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def valid_payload(**overrides):
+    payload = {
+        "sourceId": "source-abc123",
+        "chunkId": "chunk-0007",
+        "sectionId": "section-1",
+        "source": {"kind": "UPLOAD", "key": "sources/source-abc123/original"},
+        "startSec": 600,
+        "endSec": 1230,
+        "asr": "modal",
+        "approvalId": "approval-1",
+    }
+    payload.update(overrides)
+    return payload
+
+
+class FakeClock:
+    def __init__(self, start: float = 1_000.0, step: float = 0.5) -> None:
+        self.value = start
+        self.step = step
+
+    def __call__(self) -> float:
+        self.value += self.step
+        return self.value
+
+
+class RecordingSpawner:
+    def __init__(self) -> None:
+        self.jobs: list = []
+
+    def __call__(self, job) -> None:
+        self.jobs.append(job)
+
+
+class FakeMedia:
+    available = True
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def read_range(self, media, dest_dir):
+        self.calls += 1
+        path = Path(dest_dir) / "audio.wav"
+        path.write_bytes(b"RIFF")
+        return path
+
+
+class FakeTranscriber:
+    available = True
+    model_id = "large-v2"
+
+    def __init__(self, *, cancel=None) -> None:
+        self.cancel = cancel
+
+    def transcribe(self, audio_path, **kwargs):
+        if self.cancel is not None:
+            self.cancel()
+        return {
+            "model": "large-v2",
+            "audioDurationSec": 630.0,
+            "verified": True,
+            "words": [
+                {"word": "Hello", "start": 0.1, "end": 0.4},
+                {"word": "world", "start": 0.4, "end": 0.9},
+            ],
+        }
+
+
+class FakeObservations:
+    available = True
+
+    def extract(self, media_path, *, start_sec):
+        return {
+            "scenes": [start_sec + 1.0, start_sec + 5.0],
+            "loudness": [{"atSec": start_sec + 1.0, "rmsDbfs": -18.5}],
+        }
+
+
+class FakeUploader:
+    available = True
+
+    def __init__(self) -> None:
+        self.files: dict[str, bytes] = {}
+        self.json: dict[str, dict] = {}
+
+    def upload_file(self, local_path, key):
+        self.files[key] = Path(local_path).read_bytes()
+
+    def upload_json(self, payload, key):
+        self.json[key] = payload
+
+
+class FakeDict:
+    """Minimal duck-typed modal.Dict."""
+
+    def __init__(self) -> None:
+        self.data: dict = {}
+
+    def get(self, key):
+        return self.data.get(key)
+
+    def put(self, key, value):
+        self.data[key] = value
+
+    def __contains__(self, key):
+        return key in self.data
+
+
+def deps(**overrides) -> worker.WorkerDeps:
+    base = worker.WorkerDeps(
+        runs=worker.MemoryRunStore(),
+        media=FakeMedia(),
+        transcriber=FakeTranscriber(),
+        uploader=FakeUploader(),
+        observations=None,
+        wall_clock=FakeClock(step=2.0),
+        monotonic=FakeClock(step=0.5),
+        spawn=RecordingSpawner(),
+        gpu="L40S",
+        build_id="build-test",
+    )
+    for key, value in overrides.items():
+        setattr(base, key, value)
+    return base
+
+
+def request(payload=None, key="chunk-0007:1") -> worker.ScanRequest:
+    return worker.validate_scan_request(payload or valid_payload(), key)
+
+
+# --------------------------------------------------------------------------- #
+# Hash parity                                                                   #
+# --------------------------------------------------------------------------- #
+
+
+class TranscriptHashTests(unittest.TestCase):
+    def test_matches_shared_golden_fixture(self):
+        fixture = golden()
+        self.assertEqual(
+            worker.canonical_transcript_json(fixture["input"]),
+            fixture["canonical"],
+        )
+        self.assertEqual(worker.transcript_hash(fixture["input"]), fixture["hash"])
+
+    def test_round3_matches_javascript(self):
+        # Math.round rounds .5 up; Python's round() would give 1.0 here.
+        self.assertEqual(worker.round3(1.0005), 1.001)
+        self.assertEqual(worker.round3(600.0), 600)
+        self.assertIsInstance(worker.round3(600.0), int)
+        self.assertEqual(worker.round3(0.1234), 0.123)
+
+    def test_model_or_window_change_alters_hash(self):
+        fixture = golden()
+        self.assertNotEqual(
+            worker.transcript_hash({**fixture["input"], "model": "small-int8"}),
+            fixture["hash"],
+        )
+        self.assertNotEqual(
+            worker.transcript_hash({**fixture["input"], "endSec": 1231}),
+            fixture["hash"],
+        )
+
+
+# --------------------------------------------------------------------------- #
+# Validation                                                                    #
+# --------------------------------------------------------------------------- #
+
+
+class ValidationTests(unittest.TestCase):
+    def test_accepts_an_upload_request(self):
+        parsed = request()
+        self.assertEqual(parsed.chunk_id, "chunk-0007")
+        self.assertEqual(parsed.source, {"kind": "UPLOAD", "key": "sources/source-abc123/original"})
+        self.assertEqual(parsed.section_id, "section-1")
+
+    def test_accepts_youtube_and_twitch_hosts(self):
+        for kind, url in (
+            ("YOUTUBE", "https://www.youtube.com/watch?v=abc"),
+            ("YOUTUBE", "https://youtu.be/abc"),
+            ("TWITCH", "https://www.twitch.tv/videos/1"),
+        ):
+            parsed = request(valid_payload(source={"kind": kind, "url": url}))
+            self.assertEqual(parsed.source["kind"], kind)
+
+    def test_refuses_a_host_outside_the_allowlist(self):
+        with self.assertRaises(worker.RequestError):
+            request(
+                valid_payload(
+                    source={"kind": "YOUTUBE", "url": "https://evil.example/x"}
+                )
+            )
+
+    def test_refuses_a_lookalike_host(self):
+        with self.assertRaises(worker.RequestError):
+            request(
+                valid_payload(
+                    source={"kind": "YOUTUBE", "url": "https://youtube.com.evil/x"}
+                )
+            )
+
+    def test_refuses_key_traversal(self):
+        with self.assertRaises(worker.RequestError):
+            request(
+                valid_payload(
+                    source={"kind": "UPLOAD", "key": "sources/../../etc/passwd"}
+                )
+            )
+
+    def test_refuses_a_reversed_range(self):
+        with self.assertRaises(worker.RequestError):
+            request(valid_payload(startSec=100, endSec=100))
+
+    def test_refuses_an_oversized_chunk(self):
+        with self.assertRaises(worker.RequestError):
+            request(valid_payload(startSec=0, endSec=worker.MAX_CHUNK_SEC + 1))
+
+    def test_refuses_a_mismatched_idempotency_key(self):
+        with self.assertRaises(worker.RequestError):
+            request(valid_payload(), key="other-chunk:1")
+
+    def test_refuses_a_malformed_idempotency_key(self):
+        for key in ("", "chunk-0007", "chunk-0007:x", "bad key:1", "chunk-0007:1:2"):
+            with self.assertRaises(worker.RequestError, msg=key):
+                request(valid_payload(), key=key)
+
+
+# --------------------------------------------------------------------------- #
+# Submission and idempotency                                                    #
+# --------------------------------------------------------------------------- #
+
+
+class SubmitTests(unittest.TestCase):
+    def test_same_key_never_creates_a_second_run(self):
+        d = deps()
+        submitter = worker.ScanSubmitter(d)
+        parsed = request()
+
+        first = submitter.submit(parsed)
+        second = submitter.submit(parsed)
+
+        self.assertTrue(first.created)
+        self.assertFalse(second.created)
+        self.assertEqual(first.handle["runId"], second.handle["runId"])
+        self.assertEqual(first.handle["runId"], worker.run_id_for(parsed.idempotency_key))
+        self.assertEqual(len(d.spawn.jobs), 1)
+
+    def test_binds_by_chunk_before_returning(self):
+        d = deps()
+        submitted = worker.ScanSubmitter(d).submit(request())
+        run_id = d.runs.get_by_chunk("chunk-0007")
+        self.assertEqual(run_id, submitted.handle["runId"])
+        self.assertEqual(d.runs.get_by_idem("chunk-0007:1"), run_id)
+
+    def test_a_new_attempt_gets_a_new_run(self):
+        d = deps()
+        submitter = worker.ScanSubmitter(d)
+        first = submitter.submit(request(key="chunk-0007:1"))
+        second = submitter.submit(request(key="chunk-0007:2"))
+        self.assertNotEqual(first.handle["runId"], second.handle["runId"])
+        self.assertEqual(d.runs.get_by_chunk("chunk-0007"), second.handle["runId"])
+
+    def test_modal_dict_store_round_trip(self):
+        store = worker.ModalDictRunStore(FakeDict())
+        record = worker.RunRecord(
+            run_id="run_1",
+            chunk_id="chunk-1",
+            source_id="source-1",
+            idempotency_key="chunk-1:1",
+            created_at=1.0,
+            updated_at=1.0,
+        )
+        self.assertTrue(store.create(record))
+        self.assertFalse(store.create(record))
+        store.bind_idem("chunk-1:1", "run_1")
+        store.bind_chunk("chunk-1", "run_1")
+        self.assertEqual(store.get_by_idem("chunk-1:1"), "run_1")
+        self.assertEqual(store.get_by_chunk("chunk-1"), "run_1")
+        self.assertEqual(store.get("run_1").chunk_id, "chunk-1")
+        self.assertFalse(store.is_cancelled("run_1"))
+        store.request_cancel("run_1")
+        self.assertTrue(store.is_cancelled("run_1"))
+
+
+# --------------------------------------------------------------------------- #
+# Execution                                                                     #
+# --------------------------------------------------------------------------- #
+
+
+class ExecutionTests(unittest.TestCase):
+    def _record(self, d):
+        submitted = worker.ScanSubmitter(d).submit(request())
+        return submitted.handle["runId"]
+
+    def test_placeholder_pipeline_fails_without_usage(self):
+        d = deps(media=worker.UnavailableMediaReader())
+        run_id = self._record(d)
+        worker.execute_run(run_id, request(), d)
+
+        record = d.runs.get(run_id)
+        self.assertEqual(record.state, "failed")
+        self.assertIn("not implemented", record.error)
+        self.assertIsNone(record.result)
+
+    def test_success_reports_measured_usage_and_artifacts(self):
+        d = deps(
+            observations=FakeObservations(),
+            gpu="L40S",
+        )
+        run_id = self._record(d)
+        worker.execute_run(run_id, request(), d)
+
+        record = d.runs.get(run_id)
+        self.assertEqual(record.state, "done", record.error)
+        result = record.result
+
+        self.assertEqual(result["chunkId"], "chunk-0007")
+        self.assertEqual(result["gpu"], "L40S")
+        self.assertGreater(result["gpuSeconds"], 0)
+        self.assertGreater(result["computeSeconds"], 0)
+        self.assertGreater(result["realtimeFactor"], 0)
+        self.assertEqual(result["artifacts"]["wordCount"], 2)
+        self.assertTrue(result["artifacts"]["verified"])
+        self.assertEqual(
+            result["artifacts"]["transcriptHash"],
+            worker.transcript_hash(
+                {
+                    "chunkId": "chunk-0007",
+                    "sourceId": "source-abc123",
+                    "startSec": 600,
+                    "endSec": 1230,
+                    "model": "large-v2",
+                    "words": [
+                        {"word": "Hello", "start": 0.1, "end": 0.4},
+                        {"word": "world", "start": 0.4, "end": 0.9},
+                    ],
+                }
+            ),
+        )
+        self.assertEqual(result["artifacts"]["observationsKey"], "observations/source-abc123/chunk-0007.json")
+        self.assertEqual(result["artifacts"]["sceneCount"], 2)
+        self.assertIn("transcripts/source-abc123/chunk-0007.json", d.uploader.json)
+
+    def test_unverified_transcript_is_carried_through(self):
+        class Unverified(FakeTranscriber):
+            def transcribe(self, audio_path, **kwargs):
+                result = super().transcribe(audio_path, **kwargs)
+                result["verified"] = False
+                return result
+
+        d = deps(transcriber=Unverified())
+        run_id = self._record(d)
+        worker.execute_run(run_id, request(), d)
+        record = d.runs.get(run_id)
+        self.assertEqual(record.state, "done")
+        self.assertFalse(record.result["artifacts"]["verified"])
+
+    def test_cancel_before_start_does_no_work(self):
+        d = deps()
+        run_id = self._record(d)
+        d.runs.request_cancel(run_id)
+        worker.execute_run(run_id, request(), d)
+
+        self.assertEqual(d.runs.get(run_id).state, "cancelled")
+        self.assertEqual(d.media.calls, 0)
+
+    def test_cancel_during_transcription_stops_upload(self):
+        d = deps()
+        run_id = self._record(d)
+
+        def cancel():
+            d.runs.request_cancel(run_id)
+
+        d.transcriber = FakeTranscriber(cancel=cancel)
+        worker.execute_run(run_id, request(), d)
+
+        self.assertEqual(d.runs.get(run_id).state, "cancelled")
+        self.assertEqual(d.uploader.files, {})
+
+    def test_zero_measurement_is_refused(self):
+        # A clock that never advances produces gpuSeconds == 0; the run must fail
+        # instead of reporting a free dispatch.
+        d = deps(monotonic=lambda: 5.0)
+        run_id = self._record(d)
+        worker.execute_run(run_id, request(), d)
+        record = d.runs.get(run_id)
+        self.assertEqual(record.state, "failed")
+        self.assertIn("zero-cost", record.error)
+
+
+# --------------------------------------------------------------------------- #
+# Health                                                                        #
+# --------------------------------------------------------------------------- #
+
+
+class HealthTests(unittest.TestCase):
+    def test_placeholder_worker_is_not_ready_for_asr(self):
+        health = worker.build_health(deps(transcriber=worker.UnavailableTranscriber()))
+        self.assertFalse(health["asrRemote"])
+        self.assertFalse(health["asrLocal"])
+        self.assertFalse(health["fonts"])
+        self.assertIn("buildId", health)
+        self.assertEqual(health["buildId"], "build-test")
+
+    def test_real_transcriber_reports_remote_asr(self):
+        health = worker.build_health(deps())
+        self.assertTrue(health["asrRemote"])
+        self.assertEqual(health["modelId"], "large-v2")
+
+    def test_missing_build_id_is_omitted_not_invented(self):
+        health = worker.build_health(deps(build_id=None))
+        self.assertNotIn("buildId", health)
+
+
+# --------------------------------------------------------------------------- #
+# HTTP (optional)                                                               #
+# --------------------------------------------------------------------------- #
+
+try:  # pragma: no cover - environment dependent
+    import fastapi  # noqa: F401
+    from fastapi.testclient import TestClient  # noqa: F401
+
+    FASTAPI_AVAILABLE = True
+except Exception:  # pragma: no cover
+    FASTAPI_AVAILABLE = False
+
+
+@unittest.skipUnless(FASTAPI_AVAILABLE, "fastapi/httpx not installed")
+class HttpTests(unittest.TestCase):
+    def setUp(self):
+        self.d = deps()
+        self.app = worker.create_app(self.d)
+        self.client = TestClient(self.app)
+
+    def test_health(self):
+        response = self.client.get("/v1/health")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["asrRemote"])
+
+    def test_scan_requires_an_idempotency_key(self):
+        response = self.client.post("/v1/scan", json=valid_payload())
+        self.assertEqual(response.status_code, 400)
+
+    def test_scan_is_idempotent(self):
+        headers = {"Idempotency-Key": "chunk-0007:1"}
+        first = self.client.post("/v1/scan", json=valid_payload(), headers=headers)
+        second = self.client.post("/v1/scan", json=valid_payload(), headers=headers)
+        self.assertEqual(first.status_code, 202)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(first.json()["runId"], second.json()["runId"])
+
+    def test_by_chunk_and_not_found(self):
+        headers = {"Idempotency-Key": "chunk-0007:1"}
+        self.client.post("/v1/scan", json=valid_payload(), headers=headers)
+
+        found = self.client.get("/v1/runs/by-chunk/chunk-0007")
+        self.assertEqual(found.status_code, 200)
+        self.assertEqual(found.json()["chunkId"], "chunk-0007")
+
+        missing = self.client.get("/v1/runs/by-chunk/unknown")
+        self.assertEqual(missing.status_code, 404)
+
+    def test_cancel_is_idempotent_and_404_is_success(self):
+        headers = {"Idempotency-Key": "chunk-0007:1"}
+        run_id = self.client.post(
+            "/v1/scan", json=valid_payload(), headers=headers
+        ).json()["runId"]
+
+        self.assertEqual(self.client.post(f"/v1/runs/{run_id}/cancel").status_code, 204)
+        self.assertEqual(self.client.post(f"/v1/runs/{run_id}/cancel").status_code, 204)
+        self.assertEqual(self.client.post("/v1/runs/unknown/cancel").status_code, 204)
+
+
+if __name__ == "__main__":
+    unittest.main()

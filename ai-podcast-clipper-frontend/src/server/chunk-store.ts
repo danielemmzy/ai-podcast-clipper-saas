@@ -16,6 +16,7 @@
  */
 
 import type { PrismaClient } from "@prisma/client";
+import type { SourceKind } from "@prisma/client";
 
 import {
   DEFAULT_MAX_ATTEMPTS,
@@ -39,6 +40,7 @@ const MAX_ERROR_CHARS = 1_000;
 const CHUNK_SELECT = {
   id: true,
   sourceId: true,
+  sectionId: true,
   startSec: true,
   endSec: true,
   status: true,
@@ -55,11 +57,13 @@ const CHUNK_SELECT = {
   rmsPeak: true,
   startedAt: true,
   verifiedAt: true,
+  source: { select: { kind: true, url: true } },
 } as const;
 
 interface ChunkRow {
   id: string;
   sourceId: string;
+  sectionId: string;
   startSec: number;
   endSec: number;
   status: ChunkStatus;
@@ -76,6 +80,7 @@ interface ChunkRow {
   rmsPeak: number | null;
   startedAt: Date | null;
   verifiedAt: Date | null;
+  source: { kind: SourceKind; url: string | null };
 }
 
 function epoch(value: Date | null): number | null {
@@ -93,6 +98,10 @@ function toRecord(row: ChunkRow): ChunkRecord {
     transcriptKey: row.transcriptKey,
     transcriptHash: row.transcriptHash,
     wordCount: row.wordCount,
+    // `Chunk` has no observationsKey column yet, so the key is carried through
+    // the workflow and the wire contract but not persisted. Adding the column
+    // is a migration, which is out of scope for this checkpoint.
+    observationsKey: null,
     audioDurationSec: row.audioDurationSec,
     expectedDurationSec: Math.max(0, row.endSec - row.startSec),
     verifiedAt: epoch(row.verifiedAt),
@@ -151,12 +160,42 @@ export function createPrismaChunkStore(db: PrismaClient): PrismaChunkStore {
           chunk: next,
           slice: {
             sourceId: row.sourceId,
+            sectionId: row.sectionId,
             startSec: row.startSec,
             endSec: row.endSec,
+            sourceKind: row.source.kind,
+            sourceUrl: row.source.url,
           },
           runId: null,
         },
       };
+    },
+
+    async release(
+      chunkId: string,
+      attempts: number,
+      _now: number,
+    ): Promise<boolean> {
+      const result = await db.chunk.updateMany({
+        where: {
+          id: chunkId,
+          attempts,
+          // Only an attempt that never recorded a run may be undone: once a
+          // runId exists the worker may already be spending money.
+          runId: null,
+          status: { notIn: ["COMPLETED", "SKIPPED"] },
+        },
+        data: {
+          status: "PENDING",
+          // The attempt never reached the worker, so it must not count against
+          // maxAttempts. The CAS on `attempts` still makes this a single-winner
+          // operation.
+          attempts: Math.max(0, attempts - 1),
+          startedAt: null,
+          lastError: null,
+        },
+      });
+      return result.count > 0;
     },
 
     async setRun(

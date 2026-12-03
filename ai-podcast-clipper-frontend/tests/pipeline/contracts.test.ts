@@ -9,7 +9,9 @@ import {
   IDEMPOTENCY_KEY_PATTERN,
   isTerminalRun,
   parseOrThrow,
+  ScanArtifactsSchema,
   ScanChunkRequestSchema,
+  ScanResultSchema,
   SegmentProofSchema,
   SegmentVerificationError,
   SourceMetaSchema,
@@ -66,6 +68,7 @@ test("a scan request with inverted timestamps is rejected", () => {
   const result = ScanChunkRequestSchema.safeParse({
     sourceId: "s1",
     chunkId: "c1",
+    source: { kind: "UPLOAD", key: "sources/s1/original" },
     startSec: 600,
     endSec: 600,
     asr: "local",
@@ -77,10 +80,124 @@ test("a valid scan request parses", () => {
   const result = ScanChunkRequestSchema.safeParse({
     sourceId: "s1",
     chunkId: "c1",
+    sectionId: "sec-1",
+    source: { kind: "UPLOAD", key: "sources/s1/original" },
     startSec: 570,
     endSec: 1_200,
     asr: "modal",
     approvalId: "appr_1",
+  });
+  assert.equal(result.success, true);
+});
+
+test("a scan request requires a source locator", () => {
+  const result = ScanChunkRequestSchema.safeParse({
+    sourceId: "s1",
+    chunkId: "c1",
+    startSec: 570,
+    endSec: 1_200,
+    asr: "local",
+  });
+  assert.equal(result.success, false);
+});
+
+test("a source locator must match its kind", () => {
+  const base = {
+    sourceId: "s1",
+    chunkId: "c1",
+    startSec: 570,
+    endSec: 1_200,
+    asr: "local" as const,
+  };
+  assert.equal(
+    ScanChunkRequestSchema.safeParse({
+      ...base,
+      source: { kind: "UPLOAD", url: "https://youtu.be/x" },
+    }).success,
+    false,
+  );
+  assert.equal(
+    ScanChunkRequestSchema.safeParse({
+      ...base,
+      source: { kind: "YOUTUBE", key: "sources/s1/original" },
+    }).success,
+    false,
+  );
+  assert.equal(
+    ScanChunkRequestSchema.safeParse({
+      ...base,
+      source: { kind: "YOUTUBE", url: "https://youtu.be/x" },
+    }).success,
+    true,
+  );
+});
+
+test("a scan result must carry measured GPU and compute metrics", () => {
+  const artifacts = {
+    audioKey: "sources/s1/chunks/c1/audio.wav",
+    audioDurationSec: 630,
+    transcriptKey: "transcripts/s1/c1.json",
+    transcriptHash: "sha256:abc",
+    wordCount: 120,
+    observationsKey: "observations/s1/c1.json",
+    verified: true,
+  };
+  assert.equal(ScanArtifactsSchema.safeParse(artifacts).success, true);
+
+  const base = {
+    chunkId: "c1",
+    artifacts,
+    candidateCount: 2,
+    audioDurationSec: 630,
+    modelId: "large-v2",
+    gpu: "L40S" as const,
+  };
+  assert.equal(
+    ScanResultSchema.safeParse({
+      ...base,
+      gpuSeconds: 42,
+      computeSeconds: 40,
+      realtimeFactor: 15.75,
+    }).success,
+    true,
+  );
+  // Every metric is measured by the worker; none may be omitted.
+  for (const missing of ["gpuSeconds", "computeSeconds", "realtimeFactor"]) {
+    const withMissing: Record<string, unknown> = {
+      ...base,
+      gpuSeconds: 42,
+      computeSeconds: 40,
+      realtimeFactor: 15.75,
+    };
+    delete withMissing[missing];
+    assert.equal(
+      ScanResultSchema.safeParse(withMissing).success,
+      false,
+      `${missing} must be required`,
+    );
+  }
+});
+
+test("a zero GPU second appears valid at the contract layer but is refused upstream", () => {
+  // The schema is not the cost gate: a zero is structurally valid, and the
+  // workflow is what refuses to record a free dispatch.
+  const result = ScanResultSchema.safeParse({
+    chunkId: "c1",
+    artifacts: {
+      audioKey: "a",
+      audioDurationSec: 630,
+      transcriptKey: "t",
+      transcriptHash: "sha256:abc",
+      wordCount: 1,
+      verified: true,
+    },
+    candidateCount: 0,
+    gpuSeconds: 0,
+    computeSeconds: 40,
+    audioDurationSec: 630,
+    realtimeFactor: 15.75,
+    modelId: "large-v2",
+    gpu: "L40S",
   });
   assert.equal(result.success, true);
 });

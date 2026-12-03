@@ -110,6 +110,43 @@ export function estimateAsrCost(input: AsrEstimateInput): CostEstimate {
 }
 
 /**
+ * Conservative defaults for the pre-dispatch estimate. They are deliberately
+ * pessimistic: until T-020 measures a real RTF, an estimate that is too small
+ * would let the workflow spend past the cap. The measured value replaces these
+ * at runtime, never the other way round.
+ */
+export const CONSERVATIVE_REALTIME_FACTOR = 20;
+export const DEFAULT_COLD_START_SEC = 60;
+
+export interface ChunkDispatchEstimateInput {
+  /** Length of the chunk, in source seconds. */
+  audioSec: number;
+  realtimeFactor?: number;
+  coldStartSec?: number;
+  /** Retries expected for this dispatch; each one is paid time. */
+  retries?: number;
+  rateUsdPerSecond?: number;
+}
+
+/**
+ * Estimate one chunk dispatch. Thin wrapper over `estimateAsrCost` so the
+ * workflow and the ledger use the same arithmetic and the same rate table.
+ */
+export function estimateChunkDispatch(
+  input: ChunkDispatchEstimateInput,
+): CostEstimate {
+  return estimateAsrCost({
+    audioSec: input.audioSec,
+    realtimeFactor: input.realtimeFactor ?? CONSERVATIVE_REALTIME_FACTOR,
+    coldStartSec: input.coldStartSec ?? DEFAULT_COLD_START_SEC,
+    attempts: 1 + (input.retries ?? 0),
+    ...(input.rateUsdPerSecond === undefined
+      ? {}
+      : { rateUsdPerSecond: input.rateUsdPerSecond }),
+  });
+}
+
+/**
  * The throughput at which a source of this length exactly hits the cap.
  * Below this factor the cap is breached. Returned so Phase 3 can compare the
  * measured factor against a number instead of a guess.

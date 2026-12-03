@@ -103,6 +103,30 @@ export class HttpWorkerGateway implements WorkerGateway {
     return parseResponse<RunHandle>(RunHandleSchema, payload, "run status response");
   }
 
+  /**
+   * Read-only recovery lookup. A 404 is a fact ("no run for this chunk"), not a
+   * transport failure, so it maps to null instead of throwing. Every other
+   * failure keeps the normal "not now" meaning.
+   */
+  async getRunByChunk(chunkId: string): Promise<RunHandle | null> {
+    if (chunkId.trim() === "") {
+      throw new GatewayRejectedError(400, "empty chunk id");
+    }
+    const payload = await this.call(
+      "GET",
+      `/v1/runs/by-chunk/${encodeURIComponent(chunkId)}`,
+      undefined,
+      {},
+      true,
+    );
+    if (payload === null) return null;
+    return parseResponse<RunHandle>(
+      RunHandleSchema,
+      payload,
+      "run lookup response",
+    );
+  }
+
   async cancelRun(runId: string): Promise<void> {
     if (runId.trim() === "") throw new GatewayRejectedError(400, "empty run id");
     await this.call("POST", `/v1/runs/${encodeURIComponent(runId)}/cancel`);
@@ -129,6 +153,7 @@ export class HttpWorkerGateway implements WorkerGateway {
     path: string,
     body?: unknown,
     extraHeaders: Record<string, string> = {},
+    notFoundIsNull = false,
   ): Promise<unknown> {
     const headers: Record<string, string> = {
       accept: "application/json",
@@ -158,6 +183,7 @@ export class HttpWorkerGateway implements WorkerGateway {
         `${method} ${path} was rate limited by the worker`,
       );
     }
+    if (response.status === 404 && notFoundIsNull) return null;
     if (response.status >= 400 && response.status < 500) {
       throw new GatewayRejectedError(
         response.status,

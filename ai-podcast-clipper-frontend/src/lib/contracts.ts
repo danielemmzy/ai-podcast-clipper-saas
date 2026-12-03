@@ -109,10 +109,35 @@ export function assertProcessableSource(meta: SourceMeta): void {
 
 /* ------------------------------------------------------------------- chunks */
 
+/** `<chunkId>:<attempt>` — one dispatch identity per claim. */
+export const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_-]{1,64}:\d+$/;
+
+export const IdempotencyKeySchema = z
+  .string()
+  .regex(IDEMPOTENCY_KEY_PATTERN, "expected '<chunkId>:<attempt>'");
+export type IdempotencyKey = z.infer<typeof IdempotencyKeySchema>;
+
+/**
+ * How the worker can reach the media for a chunk.
+ *
+ * This is a deliberate SSRF boundary, not a convenience: the worker only knows
+ * the canonical locator the orchestrator stored. `UPLOAD` is an object key; the
+ * URL variants are validated again by the worker against a host allowlist.
+ */
+export const ScanSourceLocatorSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("UPLOAD"), key: z.string().min(1) }),
+  z.object({ kind: z.literal("YOUTUBE"), url: z.string().url() }),
+  z.object({ kind: z.literal("TWITCH"), url: z.string().url() }),
+]);
+export type ScanSourceLocator = z.infer<typeof ScanSourceLocatorSchema>;
+
 export const ScanChunkRequestSchema = z
   .object({
     sourceId: z.string().min(1),
     chunkId: z.string().min(1),
+    /** Warm-container grouping and approval scoping; not the work unit. */
+    sectionId: z.string().min(1).optional(),
+    source: ScanSourceLocatorSchema,
     startSec: z.number().finite().nonnegative(),
     endSec: z.number().finite().positive(),
     asr: AsrEngineSchema,
@@ -140,6 +165,11 @@ export const ScanArtifactsSchema = z.object({
   transcriptKey: z.string().min(1),
   transcriptHash: z.string().min(1),
   wordCount: z.number().int().positive(),
+  /**
+   * Points at a `ChunkObservations` JSON object. Optional so a worker without
+   * scene detection still produces a valid transcript-only chunk.
+   */
+  observationsKey: z.string().min(1).optional(),
   sceneCount: z.number().int().nonnegative().optional(),
   rmsPeak: z.number().min(0).max(1).optional(),
   verified: z.boolean(),
@@ -152,6 +182,15 @@ export const ScanResultSchema = z.object({
   artifacts: ScanArtifactsSchema,
   /** Reported for observability; candidate policies live in ranking (T-023). */
   candidateCount: z.number().int().nonnegative(),
+  /** Wall-clock seconds the GPU function was alive for this run. */
+  gpuSeconds: z.number().finite().nonnegative(),
+  /** Seconds actually spent in ASR + analysis, excluding cold start. */
+  computeSeconds: z.number().finite().nonnegative(),
+  audioDurationSec: z.number().finite().positive(),
+  /** audioDurationSec / computeSeconds; the T-020 number. */
+  realtimeFactor: z.number().finite().positive(),
+  modelId: z.string().min(1),
+  gpu: z.enum(["L40S", "T4"]),
 });
 export type ScanResult = z.infer<typeof ScanResultSchema>;
 
@@ -162,6 +201,9 @@ export const RunHandleSchema = z.object({
   progress: z.number().min(0).max(1).default(0),
   stage: z.string().min(1).optional(),
   error: z.string().min(1).optional(),
+  /** Echoes the dispatch identity so a poll can prove which attempt it is. */
+  chunkId: z.string().min(1).optional(),
+  idempotencyKey: IdempotencyKeySchema.optional(),
   /**
    * Present only on a `done` scan. Optional at the schema level because render
    * handles also use this shape; the scan workflow enforces that `done` without
@@ -170,13 +212,6 @@ export const RunHandleSchema = z.object({
   result: ScanResultSchema.optional(),
 });
 export type RunHandle = z.infer<typeof RunHandleSchema>;
-
-export const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_-]{1,64}:\d+$/;
-
-export const IdempotencyKeySchema = z
-  .string()
-  .regex(IDEMPOTENCY_KEY_PATTERN, "expected '<chunkId>:<attempt>'");
-export type IdempotencyKey = z.infer<typeof IdempotencyKeySchema>;
 
 /* ------------------------------------------------------------------ segment */
 

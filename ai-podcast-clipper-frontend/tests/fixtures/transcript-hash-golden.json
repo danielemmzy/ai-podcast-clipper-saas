@@ -1,0 +1,74 @@
+{
+  "description": "Shared Node/Python transcript-hash golden fixture. The canonical string is what both implementations must hash, byte for byte. Do not regenerate it to make a broken implementation pass.",
+  "input": {
+    "chunkId": "chunk-0007",
+    "sourceId": "source-abc123",
+    "startSec": 600,
+    "endSec": 1230,
+    "model": "large-v2",
+    "words": [
+      {
+        "word": "Hello",
+        "start": 0.12,
+        "end": 0.4
+      },
+      {
+        "word": "everyone,",
+        "start": 0.4,
+        "end": 0.92
+      },
+      {
+        "word": "and",
+        "start": 0.92,
+        "end": 1.05
+      },
+      {
+        "word": "welcome",
+        "start": 1.05,
+        "end": 1.4
+      },
+      {
+        "word": "to",
+        "start": 1.4,
+        "end": 1.52
+      },
+      {
+        "word": "the",
+        "start": 1.52,
+        "end": 1.6
+      },
+      {
+        "word": "show.",
+        "start": 1.6,
+        "end": 1.98
+      },
+      {
+        "word": "don’t",
+        "start": 2,
+        "end": 2.3
+      },
+      {
+        "word": "touch",
+        "start": 2.3,
+        "end": 2.55
+      },
+      {
+        "word": "that",
+        "start": 2.55,
+        "end": 2.7
+      },
+      {
+        "word": "dial.",
+        "start": 2.7,
+        "end": 2.95
+      },
+      {
+        "word": "café",
+        "start": 3,
+        "end": 3.3
+      }
+    ]
+  },
+  "canonical": "{\"chunkId\":\"chunk-0007\",\"sourceId\":\"source-abc123\",\"startSec\":600,\"endSec\":1230,\"model\":\"large-v2\",\"words\":[[\"Hello\",0.12,0.4],[\"everyone,\",0.4,0.92],[\"and\",0.92,1.05],[\"welcome\",1.05,1.4],[\"to\",1.4,1.52],[\"the\",1.52,1.6],[\"show.\",1.6,1.98],[\"don’t\",2,2.3],[\"touch\",2.3,2.55],[\"that\",2.55,2.7],[\"dial.\",2.7,2.95],[\"café\",3,3.3]]}",
+  "hash": "sha256:e6aef161736428a042cca90b7efab290253d462448f2d6c20b02f529ec94a672"
+}

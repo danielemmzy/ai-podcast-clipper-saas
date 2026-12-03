@@ -13,6 +13,7 @@ import {
   STEP_BUDGET_MS,
 } from "../../src/lib/pipeline/scan-run.ts";
 import type {
+  DispatchGate,
   StepRunner,
   ScanWorkflowReport,
 } from "../../src/lib/pipeline/scan-run.ts";
@@ -52,6 +53,8 @@ class RecordingSteps implements StepRunner {
 interface Script {
   dispatch?: (request: ScanChunkRequest, key: string) => RunHandle | Error;
   polls?: Array<RunHandle | Error>;
+  /** Results for successive getRunByChunk calls; the last one repeats. */
+  lookups?: Array<RunHandle | null | Error>;
 }
 
 class ScriptedGateway implements WorkerGateway {
@@ -59,6 +62,8 @@ class ScriptedGateway implements WorkerGateway {
   readonly keys: string[] = [];
   readonly requests: ScanChunkRequest[] = [];
   readonly cancelled: string[] = [];
+  readonly lookupCount = { value: 0 };
+  readonly healthCount = { value: 0 };
   private readonly script: Script;
   private pollIndex = 0;
 
@@ -103,6 +108,17 @@ class ScriptedGateway implements WorkerGateway {
     return value;
   }
 
+  async getRunByChunk(_chunkId: string): Promise<RunHandle | null> {
+    const list = this.script.lookups ?? [];
+    const index = Math.min(this.lookupCount.value, list.length - 1);
+    this.lookupCount.value += 1;
+
+    const value = list[index];
+    if (value === undefined) return null;
+    if (value instanceof Error) throw value;
+    return value;
+  }
+
   async cancelRun(runId: string): Promise<void> {
     this.cancelled.push(runId);
   }
@@ -112,6 +128,7 @@ class ScriptedGateway implements WorkerGateway {
   }
 
   async health(): Promise<Health> {
+    this.healthCount.value += 1;
     throw new Error("health is not part of the scan workflow");
   }
 }
@@ -144,6 +161,31 @@ function doneHandle(overrides: Partial<RunHandle> = {}): RunHandle {
         verified: true,
       },
       candidateCount: 2,
+      gpuSeconds: 42,
+      computeSeconds: 40,
+      audioDurationSec: 630,
+      realtimeFactor: 15.75,
+      modelId: "large-v2",
+      gpu: "L40S",
+    },
+    ...overrides,
+  };
+}
+
+const GATE_PERIOD_START = NOW - 86_400_000;
+
+function allowGate(overrides: Partial<DispatchGate> = {}): DispatchGate {
+  return {
+    async authorize() {
+      return {
+        ok: true as const,
+        approvalId: "approval-gate",
+        periodStart: GATE_PERIOD_START,
+        remainingUsd: 20,
+      };
+    },
+    async recordMeasured(input) {
+      return { usdSpent: input.gpuSeconds * 0.000542 };
     },
     ...overrides,
   };
@@ -162,24 +204,37 @@ function run(
     pollInterval?: string;
     asr?: "local" | "modal";
     approvalId?: string;
+    /** `null` deliberately omits the gate, to exercise the refusal path. */
+    gate?: DispatchGate | null;
+    preflight?: () => Promise<void>;
   } = {},
 ): Promise<ScanWorkflowReport> {
+  const asr = overrides.asr ?? "modal";
+  const gate =
+    overrides.gate === null
+      ? undefined
+      : overrides.gate ?? (asr === "modal" ? allowGate() : undefined);
+
   return runScanWorkflow({
     chunkId: "chunk-1",
     gateway,
     store,
     step: overrides.steps ?? new RecordingSteps(),
     now,
+    asr,
     ...(overrides.maxPolls === undefined
       ? {}
       : { maxPolls: overrides.maxPolls }),
     ...(overrides.pollInterval === undefined
       ? {}
       : { pollInterval: overrides.pollInterval }),
-    ...(overrides.asr === undefined ? {} : { asr: overrides.asr }),
     ...(overrides.approvalId === undefined
       ? {}
       : { approvalId: overrides.approvalId }),
+    ...(gate === undefined ? {} : { gate }),
+    ...(overrides.preflight === undefined
+      ? {}
+      : { preflight: overrides.preflight }),
   });
 }
 
@@ -215,14 +270,18 @@ test("a chunk is dispatched, polled in short steps, and committed", async () => 
   assert.equal(chunk.chunk.verifiedAt, NOW);
   assert.equal(chunk.runId, "run-1");
 
-  // The attempt is the idempotency key; the request is exactly the slice.
+  // The attempt is the idempotency key; the request is exactly the slice, and
+  // the gate's approval id replaces the one carried by the event.
   assert.equal(gateway.keys[0], "chunk-1:1");
   assert.deepEqual(gateway.requests[0], {
     sourceId: "source-1",
     chunkId: "chunk-1",
+    sectionId: "section-1",
+    source: { kind: "UPLOAD", key: "sources/source-1/original" },
     startSec: 0,
     endSec: 630,
     asr: "modal",
+    approvalId: "approval-gate",
   });
 
   // Waiting is step.sleep, never a request held open.
@@ -233,7 +292,13 @@ test("a chunk is dispatched, polled in short steps, and committed", async () => 
 
   // Each poll is its own short step, and dispatch happens exactly once.
   const order = report.steps.map((step) => step.id);
-  assert.deepEqual(order.slice(0, 3), ["claim", "dispatch", "record-run"]);
+  assert.deepEqual(order.slice(0, 5), [
+    "claim",
+    "authorize",
+    "lookup-run",
+    "dispatch",
+    "record-run",
+  ]);
   assert.equal(order.filter((id) => id === "dispatch").length, 1);
 
   const pollIds = report.steps
@@ -250,11 +315,24 @@ test("a chunk is dispatched, polled in short steps, and committed", async () => 
   assert.equal(store.ops("commitCompleted").length, 1);
 });
 
-test("the approval id is forwarded when supplied", async () => {
+test("the gate's approval id overrides the event's", async () => {
   const store = new MemoryChunkStore([seed()]);
   const gateway = new ScriptedGateway({ polls: [doneHandle()] });
 
-  await run(store, gateway, { approvalId: "approval-7", asr: "modal" });
+  await run(store, gateway, { approvalId: "approval-7" });
+
+  assert.equal(gateway.requests[0]?.approvalId, "approval-gate");
+});
+
+test("a local scan forwards the event's approval id", async () => {
+  const store = new MemoryChunkStore([seed()]);
+  const gateway = new ScriptedGateway({ polls: [doneHandle()] });
+
+  await run(store, gateway, {
+    approvalId: "approval-7",
+    asr: "local",
+    gate: null,
+  });
 
   assert.equal(gateway.requests[0]?.approvalId, "approval-7");
 });
@@ -469,6 +547,162 @@ test("a corrupt slice is refused before the worker is called", async () => {
   assert.equal(report.outcome, "failed");
   assert.match(report.error ?? "", /endSec must be greater than startSec/);
   assert.equal(gateway.dispatchCount.value, 0);
+  // Build failure happened before dispatch, so the attempt is released rather
+  // than consumed.
+  const chunk = store.get("chunk-1")!;
+  assert.equal(chunk.chunk.status, "PENDING");
+  assert.equal(chunk.chunk.attempts, 0);
+});
+
+/* ------------------------------------------------- authorised dispatch */
+
+test("modal ASR without a gate refuses before claiming", async () => {
+  const store = new MemoryChunkStore([seed()]);
+  const steps = new RecordingSteps();
+  const gateway = new ScriptedGateway({ polls: [doneHandle()] });
+
+  const report = await run(store, gateway, { gate: null, steps });
+
+  assert.equal(report.outcome, "failed");
+  assert.match(report.error ?? "", /dispatch gate/);
+  assert.deepEqual(steps.runs, []);
+  assert.equal(gateway.dispatchCount.value, 0);
+  const chunk = store.get("chunk-1")!;
+  assert.equal(chunk.chunk.status, "PENDING");
+  assert.equal(chunk.chunk.attempts, 0);
+});
+
+test("a preflight refusal changes no chunk state and claims nothing", async () => {
+  const store = new MemoryChunkStore([seed()]);
+  const steps = new RecordingSteps();
+  const gateway = new ScriptedGateway({ polls: [doneHandle()] });
+
+  const report = await run(store, gateway, {
+    steps,
+    preflight: async () => {
+      throw new Error("worker is not ready: ffmpeg is missing");
+    },
+  });
+
+  assert.equal(report.outcome, "not-ready");
+  assert.match(report.error ?? "", /ffmpeg is missing/);
+  assert.deepEqual(steps.runs, ["preflight"]);
+  assert.equal(gateway.dispatchCount.value, 0);
+  const chunk = store.get("chunk-1")!;
+  assert.equal(chunk.chunk.status, "PENDING");
+  assert.equal(chunk.chunk.attempts, 0);
+});
+
+test("an authorization refusal releases the claim without dispatching", async () => {
+  const store = new MemoryChunkStore([seed()]);
+  const gateway = new ScriptedGateway({ polls: [doneHandle()] });
+  const gate = allowGate({
+    async authorize() {
+      return { ok: false as const, reason: "cap", message: "monthly cap reached" };
+    },
+  });
+
+  const report = await run(store, gateway, { gate });
+
+  assert.equal(report.outcome, "refused");
+  assert.match(report.error ?? "", /monthly cap reached/);
+  assert.equal(gateway.dispatchCount.value, 0);
+  assert.equal(store.ops("release").length, 1);
+  // A refusal must not consume an attempt.
+  const chunk = store.get("chunk-1")!;
+  assert.equal(chunk.chunk.status, "PENDING");
+  assert.equal(chunk.chunk.attempts, 0);
+});
+
+test("a lost dispatch response is recovered by the chunk lookup", async () => {
+  const store = new MemoryChunkStore([seed()]);
+  const gateway = new ScriptedGateway({
+    dispatch: () => {
+      throw new Error("socket closed before the response");
+    },
+    // First lookup (before dispatch) finds nothing; the recovery lookup finds
+    // the run the worker accepted before the reply was lost.
+    lookups: [null, doneHandle()],
+  });
+
+  const report = await run(store, gateway);
+
+  assert.equal(report.outcome, "completed");
+  assert.equal(report.adopted, true);
+  assert.equal(gateway.dispatchCount.value, 1);
+  assert.equal(store.ops("commitCompleted").length, 1);
+  assert.equal(store.get("chunk-1")!.runId, "run-1");
+});
+
+test("an existing live run is adopted instead of dispatched again", async () => {
+  const store = new MemoryChunkStore([seed()]);
+  const gateway = new ScriptedGateway({
+    lookups: [running({ runId: "run-existing" })],
+    polls: [doneHandle({ runId: "run-existing" })],
+  });
+
+  const report = await run(store, gateway);
+
+  assert.equal(report.outcome, "completed");
+  assert.equal(report.adopted, true);
+  assert.equal(gateway.dispatchCount.value, 0);
+  assert.equal(store.get("chunk-1")!.runId, "run-existing");
+});
+
+test("measured usage is recorded before the chunk is committed", async () => {
+  const store = new MemoryChunkStore([seed()]);
+  const steps = new RecordingSteps();
+  const gateway = new ScriptedGateway({ polls: [doneHandle()] });
+  const recorded: number[] = [];
+  const gate = allowGate({
+    async recordMeasured(input) {
+      recorded.push(input.gpuSeconds);
+      return { usdSpent: 0.0123 };
+    },
+  });
+
+  const report = await run(store, gateway, { steps, gate });
+
+  assert.equal(report.outcome, "completed");
+  assert.deepEqual(recorded, [42]);
+  assert.equal(report.measuredUsd, 0.0123);
+
+  const order = steps.runs;
+  assert.ok(order.indexOf("record-measured") < order.indexOf("commit-completed"));
+});
+
+test("a done run with zero GPU seconds fails instead of committing", async () => {
+  const store = new MemoryChunkStore([seed()]);
+  const gateway = new ScriptedGateway({
+    polls: [
+      doneHandle({
+        result: { ...doneHandle().result!, gpuSeconds: 0 },
+      }),
+    ],
+  });
+
+  const report = await run(store, gateway);
+
+  assert.equal(report.outcome, "failed");
+  assert.deepEqual(report.missing, ["gpuSeconds"]);
+  assert.equal(store.ops("commitCompleted").length, 0);
+  assert.equal(store.get("chunk-1")!.chunk.status, "FAILED");
+});
+
+test("a ledger failure fails the chunk before commit", async () => {
+  const store = new MemoryChunkStore([seed()]);
+  const gateway = new ScriptedGateway({ polls: [doneHandle()] });
+  const gate = allowGate({
+    async recordMeasured() {
+      throw new Error("ledger write timed out");
+    },
+  });
+
+  const report = await run(store, gateway, { gate });
+
+  assert.equal(report.outcome, "failed");
+  assert.match(report.error ?? "", /could not be recorded/);
+  assert.equal(store.ops("commitCompleted").length, 0);
   assert.equal(store.get("chunk-1")!.chunk.status, "FAILED");
 });
 
@@ -579,18 +813,64 @@ test("the poll budget is fifteen minutes", () => {
 test("building a request validates the stored slice", () => {
   const claimed = {
     chunk: new MemoryChunkStore([seed()]).get("chunk-1")!.chunk,
-    slice: { sourceId: "source-1", startSec: 10, endSec: 20 },
+    slice: {
+      sourceId: "source-1",
+      sectionId: "section-1",
+      startSec: 10,
+      endSec: 20,
+      sourceKind: "UPLOAD" as const,
+      sourceUrl: null,
+    },
     runId: null,
   };
 
-  assert.deepEqual(
-    buildScanRequest(claimed, { asr: "local" }),
-    {
+  assert.deepEqual(buildScanRequest(claimed, { asr: "local" }), {
+    sourceId: "source-1",
+    chunkId: "chunk-1",
+    sectionId: "section-1",
+    source: { kind: "UPLOAD", key: "sources/source-1/original" },
+    startSec: 10,
+    endSec: 20,
+    asr: "local",
+  });
+});
+
+test("a YouTube locator is built from the canonical URL", () => {
+  const claimed = {
+    chunk: new MemoryChunkStore([seed()]).get("chunk-1")!.chunk,
+    slice: {
       sourceId: "source-1",
-      chunkId: "chunk-1",
+      sectionId: "section-1",
       startSec: 10,
       endSec: 20,
-      asr: "local",
+      sourceKind: "YOUTUBE" as const,
+      sourceUrl: "https://www.youtube.com/watch?v=abc123",
     },
+    runId: null,
+  };
+
+  assert.deepEqual(buildScanRequest(claimed, { asr: "local" }).source, {
+    kind: "YOUTUBE",
+    url: "https://www.youtube.com/watch?v=abc123",
+  });
+});
+
+test("an off-allowlist URL is refused before dispatch", () => {
+  const claimed = {
+    chunk: new MemoryChunkStore([seed()]).get("chunk-1")!.chunk,
+    slice: {
+      sourceId: "source-1",
+      sectionId: "section-1",
+      startSec: 10,
+      endSec: 20,
+      sourceKind: "TWITCH" as const,
+      sourceUrl: "https://evil.example/videos/1",
+    },
+    runId: null,
+  };
+
+  assert.throws(
+    () => buildScanRequest(claimed, { asr: "local" }),
+    /outside the allowlist/,
   );
 });

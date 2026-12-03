@@ -29,14 +29,18 @@ export const reconcileChunks = inngest.createFunction(
   async () => {
     return runReconcile({
       store: createPrismaChunkStore(db),
-      // Without a worker client we can still requeue; we just cannot cancel the
-      // abandoned run first. That is recorded, not silently ignored.
+      // Without a worker client we can still requeue; we just cannot prove the
+      // run is dead, so nothing is cancelled and a live run is not killed by a
+      // transient lookup failure. That is recorded, not silently ignored.
       gateway: tryResolveWorkerGateway() ?? undefined,
       now: () => Date.now(),
-      emit: async (chunkId) => {
+      // No event id on purpose. `requeue` is the compare-and-set that makes a
+      // duplicate event harmless, while an id repeated across ticks could be
+      // swallowed by Inngest's dedupe and strand a chunk that is still stuck.
+      emit: async (chunkId, attempts) => {
         await inngest.send({
           name: "scan/chunk.requested",
-          data: { chunkId },
+          data: { chunkId, attempts },
         });
       },
     });

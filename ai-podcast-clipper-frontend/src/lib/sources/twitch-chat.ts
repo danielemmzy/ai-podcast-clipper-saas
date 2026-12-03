@@ -10,9 +10,11 @@
  * is already relative to the VOD start. Messages are counted per chunk window,
  * matching the `{ atSec, count }` buckets `ChunkObservations` consumes.
  *
- * It does not fetch. The replay request needs a Twitch client id and is part of
- * the scan path (T-015/T-020); until then the Twitch adapter does not claim
- * `chatReplay`.
+ * Fetching is opt-in: `createTwitchGqlChatFetcher` takes a Twitch GraphQL
+ * Client-ID from the composition root (this module never reads env), and the
+ * adapter claims `chatReplay` only when that fetcher is injected. Supplying the
+ * Client-ID through an ignored local env file, and the redaction rules for the
+ * one live verification run, are documented in `docs/TWITCH-CHAT-VERIFICATION.md`.
  */
 
 export interface ChatReplayWindow {
