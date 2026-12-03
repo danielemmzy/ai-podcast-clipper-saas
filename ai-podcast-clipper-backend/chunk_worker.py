@@ -70,6 +70,8 @@ YOUTUBE_HOSTS = ("youtube.com", "youtu.be")
 TWITCH_HOSTS = ("twitch.tv",)
 
 DEFAULT_GPU = "L40S"
+#: Must match ``ScanResultSchema.gpu`` on the Node side.
+GPU_TYPES = ("L40S", "T4")
 MAX_ERROR_CHARS = 300
 RUN_ID_PREFIX = "run_"
 
@@ -247,12 +249,16 @@ def validate_scan_request(
         raise RequestError(400, "asr must be 'local' or 'modal'")
 
     section_id = payload.get("sectionId")
-    if section_id is not None and not isinstance(section_id, str):
-        raise RequestError(400, "sectionId must be a string when present")
+    if section_id is not None and (
+        not isinstance(section_id, str) or section_id == ""
+    ):
+        raise RequestError(400, "sectionId must be a non-empty string when present")
 
     approval_id = payload.get("approvalId")
-    if approval_id is not None and not isinstance(approval_id, str):
-        raise RequestError(400, "approvalId must be a string when present")
+    if approval_id is not None and (
+        not isinstance(approval_id, str) or approval_id == ""
+    ):
+        raise RequestError(400, "approvalId must be a non-empty string when present")
 
     # The key names the chunk it belongs to. A mismatch means a caller bug that
     # would make run adoption pick the wrong run.
@@ -693,8 +699,115 @@ def measured_usage(
         "gpuSeconds": round3(gpu_seconds),
         "computeSeconds": round3(compute_seconds),
         "audioDurationSec": round3(audio_duration_sec),
-        "realtimeFactor": round3(audio_duration_sec / compute_seconds),
+        # Keep full precision: rounding a small positive RTF to 0 would make a
+        # valid measurement fail the wire contract, which requires > 0.
+        "realtimeFactor": audio_duration_sec / compute_seconds,
     }
+
+
+# --------------------------------------------------------------------------- #
+# Result wire-contract check (mirrors ScanResultSchema)                         #
+# --------------------------------------------------------------------------- #
+
+
+def _is_number(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _nonempty(value: Any) -> bool:
+    return isinstance(value, str) and value != ""
+
+
+def scan_result_problems(result: Any) -> list[str]:
+    """Return every way ``result`` would fail ``ScanResultSchema``.
+
+    The worker is the only producer of this object and the orchestrator's parser
+    is strict, so a malformed result must fail here rather than be published and
+    rejected on the other side of the wire. This mirrors the shape checks in
+    ``src/lib/contracts.ts`` (not its upstream cost policy: a zero ``gpuSeconds``
+    is structurally valid there but is refused by ``measured_usage`` above).
+    """
+
+    if not isinstance(result, dict):
+        return ["result must be an object"]
+
+    problems: list[str] = []
+
+    if not _nonempty(result.get("chunkId")):
+        problems.append("chunkId must be a non-empty string")
+    if not _is_int(result.get("candidateCount")) or result["candidateCount"] < 0:
+        problems.append("candidateCount must be a non-negative integer")
+
+    for key in ("gpuSeconds", "computeSeconds"):
+        value = result.get(key)
+        if not _is_number(value) or value < 0:
+            problems.append(f"{key} must be a non-negative number")
+    for key in ("audioDurationSec", "realtimeFactor"):
+        value = result.get(key)
+        if not _is_number(value) or value <= 0:
+            problems.append(f"{key} must be a positive number")
+
+    if not _nonempty(result.get("modelId")):
+        problems.append("modelId must be a non-empty string")
+    if result.get("gpu") not in GPU_TYPES:
+        problems.append(f"gpu must be one of {', '.join(GPU_TYPES)}")
+
+    artifacts = result.get("artifacts")
+    if not isinstance(artifacts, dict):
+        return problems + ["artifacts must be an object"]
+
+    for key in ("audioKey", "transcriptKey", "transcriptHash"):
+        if not _nonempty(artifacts.get(key)):
+            problems.append(f"artifacts.{key} must be a non-empty string")
+
+    audio_duration = artifacts.get("audioDurationSec")
+    if not _is_number(audio_duration) or audio_duration <= 0:
+        problems.append("artifacts.audioDurationSec must be a positive number")
+
+    word_count = artifacts.get("wordCount")
+    if not _is_int(word_count) or word_count <= 0:
+        problems.append("artifacts.wordCount must be a positive integer")
+
+    if not isinstance(artifacts.get("verified"), bool):
+        problems.append("artifacts.verified must be a boolean")
+
+    if "audioBytes" in artifacts:
+        audio_bytes = artifacts["audioBytes"]
+        if not _is_int(audio_bytes) or audio_bytes < 0:
+            problems.append("artifacts.audioBytes must be a non-negative integer")
+    if "sceneCount" in artifacts:
+        scene_count = artifacts["sceneCount"]
+        if not _is_int(scene_count) or scene_count < 0:
+            problems.append("artifacts.sceneCount must be a non-negative integer")
+    if "observationsKey" in artifacts and not _nonempty(
+        artifacts["observationsKey"]
+    ):
+        problems.append("artifacts.observationsKey must be a non-empty string")
+    if "rmsPeak" in artifacts:
+        rms_peak = artifacts["rmsPeak"]
+        if not _is_number(rms_peak) or not 0 <= rms_peak <= 1:
+            problems.append("artifacts.rmsPeak must be between 0 and 1")
+
+    return problems
+
+
+def validate_scan_result(result: Any) -> None:
+    """Raise ``DependencyUnavailable`` if the result cannot cross the wire."""
+
+    problems = scan_result_problems(result)
+    if problems:
+        raise DependencyUnavailable(
+            "worker produced a result that violates the wire contract: "
+            + "; ".join(problems)
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -922,6 +1035,7 @@ def execute_run(run_id: str, request: ScanRequest, deps: WorkerDeps) -> None:
                     "model cannot be measured"
                 )
             canonical["model"] = model_id
+            digest = transcript_hash(canonical)
 
             audio_duration = float(transcript["audioDurationSec"])
             verified = bool(transcript.get("verified"))
@@ -933,22 +1047,15 @@ def execute_run(run_id: str, request: ScanRequest, deps: WorkerDeps) -> None:
                 gpu_seconds=gpu_seconds,
             )
 
-            deps.uploader.upload_file(audio_path, audio_key)
-            deps.uploader.upload_json(
-                {**canonical, "hash": transcript_hash(canonical), "words": words},
-                transcript_key,
-            )
-
             artifacts: dict[str, Any] = {
                 "audioKey": audio_key,
                 "audioDurationSec": usage["audioDurationSec"],
                 "transcriptKey": transcript_key,
-                "transcriptHash": transcript_hash(canonical),
+                "transcriptHash": digest,
                 "wordCount": len(words),
                 "verified": verified,
             }
             if observations is not None:
-                deps.uploader.upload_json(observations, observations_key)
                 artifacts["observationsKey"] = observations_key
                 scenes = observations.get("scenes")
                 if isinstance(scenes, list):
@@ -962,6 +1069,19 @@ def execute_run(run_id: str, request: ScanRequest, deps: WorkerDeps) -> None:
                 **usage,
                 "artifacts": artifacts,
             }
+
+            # Never upload or publish a result the orchestrator's parser would
+            # reject. A bad GPU label or a zero word count is a worker bug, and
+            # failing the run is safer than leaving unusable artifacts behind.
+            validate_scan_result(result)
+
+            deps.uploader.upload_file(audio_path, audio_key)
+            deps.uploader.upload_json(
+                {**canonical, "hash": digest, "words": words},
+                transcript_key,
+            )
+            if observations is not None:
+                deps.uploader.upload_json(observations, observations_key)
 
             # Final cancel check: a cancel that arrived while the last stage ran
             # must not be overwritten by a "done" write.
@@ -1075,6 +1195,7 @@ def create_app(deps: WorkerDeps | None = None) -> Any:
     """Build the FastAPI app. Raises ImportError when FastAPI is absent."""
 
     from fastapi import FastAPI, Header, HTTPException, Response
+    from fastapi.responses import JSONResponse
 
     resolved = deps or default_deps()
     submitter = ScanSubmitter(resolved)
@@ -1096,15 +1217,16 @@ def create_app(deps: WorkerDeps | None = None) -> Any:
         check_auth(authorization)
         return build_health(resolved)
 
-    @app.post("/v1/scan", status_code=202)
+    # `response_model=None` keeps FastAPI from trying to resolve the deferred
+    # return annotation against this function-local import.
+    @app.post("/v1/scan", status_code=202, response_model=None)
     def scan(
         payload: dict[str, Any],
-        response: Response,
         authorization: str | None = Header(default=None),
         idempotency_key: str | None = Header(
             default=None, alias="Idempotency-Key"
         ),
-    ) -> dict[str, Any]:
+    ) -> Any:
         check_auth(authorization)
         try:
             request = validate_scan_request(payload, idempotency_key)
@@ -1113,8 +1235,8 @@ def create_app(deps: WorkerDeps | None = None) -> Any:
 
         submitted = submitter.submit(request)
         # 202 for new work, 200 for an idempotent replay of the same key.
-        response.status_code = 202 if submitted.created else 200
-        return submitted.handle
+        status = 202 if submitted.created else 200
+        return JSONResponse(status_code=status, content=submitted.handle)
 
     # Declared before `/v1/runs/{run_id}` so "by-chunk" is not read as a run id.
     @app.get("/v1/runs/by-chunk/{chunk_id}")
@@ -1140,7 +1262,14 @@ def create_app(deps: WorkerDeps | None = None) -> Any:
             raise HTTPException(status_code=404, detail="unknown run")
         return record.handle()
 
-    @app.post("/v1/runs/{run_id}/cancel", status_code=204)
+    @app.post(
+        "/v1/runs/{run_id}/cancel",
+        status_code=204,
+        response_class=Response,
+        # `from __future__ import annotations` leaves `-> Response` unresolved
+        # against the local FastAPI import, so opt out of response modelling.
+        response_model=None,
+    )
     def cancel(
         run_id: str,
         authorization: str | None = Header(default=None),

@@ -1,0 +1,251 @@
+# First controlled run — one 60-second chunk
+
+Status: **procedure only.** Nothing here has been executed. It is the checklist
+for the first time the worker is allowed to spend money, and every step that
+spends is gated.
+
+Read with:
+
+- `docs/WORKER-MILESTONE-PLAN.md` §6 (cost), §7 (retry/cancel), §10.2 (GPU tests)
+- `TICKETS.md` — T-015, T-019, T-020
+- `docs/TWITCH-CHAT-VERIFICATION.md` — unrelated chat gate
+
+---
+
+## 0. What this run proves (and what it does not)
+
+Proves, on a real GPU:
+
+1. the worker fetches **only** the requested range, not the whole object;
+2. audio extraction, transcription and artifact upload succeed end to end;
+3. the returned `ScanResult` validates against `ScanResultSchema` — including
+   `verified`, `gpuSeconds`, `computeSeconds`, `realtimeFactor`, `modelId`
+   and `gpu`;
+4. measured spend is recorded **before** the chunk completes;
+5. a replay of the same key returns the same run and does not charge again.
+
+Does **not** prove:
+
+- throughput (`realtimeFactor` on 60 s is cold-start dominated — T-020 uses a
+  10-minute chunk);
+- section batching or warm-container reuse (Phase 3);
+- URL ingestion (stays disabled);
+- scene/loudness extraction (separate approval, Phase 2).
+
+---
+
+## 1. Preconditions — both are hard gates
+
+| Gate | Required state |
+|---|---|
+| **O-01** | Verified Modal credit-period start, plan, included credit, renewal date and timezone. `MODAL_CREDIT_PERIOD_START` must be set to that verified value. If it is absent, the gate pauses and **no dispatch happens** — that is correct, not a bug. |
+| **O-06** | An explicit approval for *this one dispatch*, plus a "Modal dashboard checked" confirmation row. One approval is consumed per dispatch. |
+
+Also required:
+
+- `MODAL_MONTHLY_CAP_USD` unchanged (must resolve to `24`; the code refuses
+  anything above it and never clamps).
+- A bearer token in `WORKER_AUTH_TOKEN` on the worker, and the same token in
+  the orchestrator's gateway config.
+- `WORKER_GPU=L40S` (or `T4`), matching the rate the ledger will price.
+- `WORKER_BUILD_ID` set, so the readiness check can prove the image identity.
+- The chunk's audio is already in object storage at
+  `sources/<sourceId>/original`. Nothing is downloaded from a URL.
+
+Do **not** proceed if any of these is missing. Do not invent a period, raise the
+cap, or reuse an approval.
+
+---
+
+## 2. The fixture
+
+One uploaded source, one chunk, no overlap with a previous chunk:
+
+| Field | Value |
+|---|---|
+| `sourceId` | `source-first60` |
+| `chunkId` | `chunk-first60` |
+| `sectionId` | `section-first60` |
+| `source` | `{ "kind": "UPLOAD", "key": "sources/source-first60/original" }` |
+| `startSec` | `0` |
+| `endSec` | `60` |
+| `asr` | `modal` |
+| `approvalId` | the id of the O-06 approval |
+| `Idempotency-Key` | `chunk-first60:1` |
+
+The idempotency key **must** name the chunk (`<chunkId>:<attempt>`); the worker
+refuses a mismatch. Attempt `1` is the first and only dispatch.
+
+---
+
+## 3. Pre-dispatch checks (read-only)
+
+1. **Worker health.** `GET /v1/health` with the bearer token. Require:
+   - `ffmpeg` and `ffprobe` true;
+   - `asrRemote` true (a skeleton reports false and must not be dispatched);
+   - `diskFreeMb` above the project reserve (the 1 GiB reserve is preserved);
+   - `buildId` and `modelId` non-empty.
+2. **Readiness.** The orchestrator's `preflightWorker` must pass before the claim.
+3. **Estimate.** Compute the conservative estimate with the existing helper:
+
+   ```
+   estimateChunkDispatch({ audioSec: 60 })
+     = gpuSeconds (60 / 20) + 60 cold start = 63 s
+     = 63 × 0.000542 ≈ $0.0341
+   ```
+
+   Confirm `estimate ≤ 24 − month_to_date`. Equality passes; one cent over
+   refuses. A 60 s run is cold-start dominated, so its per-source-hour figure is
+   **not** the T-020 throughput number.
+4. **Approval.** Record the dashboard check and confirm the approval row is
+   unconsumed. The gate consumes it only on a successful authorization.
+
+If any check fails, stop. No claim is taken and no attempt is consumed.
+
+---
+
+## 4. Dispatch — exactly once
+
+```
+POST /v1/scan
+Authorization: Bearer <token>
+Idempotency-Key: chunk-first60:1
+Content-Type: application/json
+
+{ "sourceId": "source-first60",
+  "chunkId": "chunk-first60",
+  "sectionId": "section-first60",
+  "source": { "kind": "UPLOAD", "key": "sources/source-first60/original" },
+  "startSec": 0,
+  "endSec": 60,
+  "asr": "modal",
+  "approvalId": "<approval-id>" }
+```
+
+Expect `202` and a `runId`. Persist the `runId` immediately.
+
+Rules:
+
+- **Never** re-POST the same key to "hurry it up". A replay returns `200` with
+  the same run; it never starts a second executor.
+- Poll `GET /v1/runs/<runId>` in short intervals. Do not hold the dispatch
+  request open.
+- If the dispatch response is lost (timeout/5xx), call
+  `GET /v1/runs/by-chunk/chunk-first60` **before** considering a retry. A run
+  found there is adopted; the workflow does not dispatch again.
+- If both the dispatch and the by-chunk lookup fail, let the workflow decide:
+  a transient failure is retried with the **same** key, which cannot create a
+  second run.
+
+---
+
+## 5. Expected artifacts
+
+On `done`, `result.artifacts` must contain:
+
+| Field | Expected |
+|---|---|
+| `audioKey` | `sources/source-first60/chunks/chunk-first60/audio.wav` |
+| `audioDurationSec` | 60 ± the segment tolerance |
+| `transcriptKey` | `transcripts/source-first60/chunk-first60.json` |
+| `transcriptHash` | `sha256:…`, equal to the hash of the uploaded transcript |
+| `wordCount` | > 0 |
+| `verified` | `true` — this is the ffprobe segment proof |
+| `observationsKey` | absent in Phase 1 (scene extraction not yet approved) |
+
+The uploaded transcript JSON must contain `chunkId`, `sourceId`, `startSec`,
+`endSec`, `model`, `words` and a `hash` equal to
+`result.artifacts.transcriptHash`. The Node/Python golden fixture is the
+contract; a mismatch is a failure, not a warning.
+
+---
+
+## 6. Measured metrics to record
+
+`result` must also carry, all measured (never synthesised):
+
+| Metric | Meaning | Sanity check |
+|---|---|---|
+| `gpuSeconds` | GPU function alive | `> 0`; zero is refused by the workflow |
+| `computeSeconds` | ASR + analysis, excluding cold start | `> 0` |
+| `audioDurationSec` | ffprobe duration of the chunk | ≈ 60 |
+| `realtimeFactor` | `audioDurationSec / computeSeconds` | `> 0` |
+| `modelId` | model actually used | non-empty |
+| `gpu` | GPU actually used | `L40S` or `T4` |
+
+Record these verbatim; do not round or reinterpret them for the report.
+
+---
+
+## 7. Cost verification
+
+1. Compute measured USD exactly as the ledger does:
+   `round4(gpuSeconds × rate)`, with `L40S = 0.000542` or `T4 = 0.000164`.
+2. Read month-to-date before and after the run. The delta must equal the
+   measured USD (to four decimals).
+3. Confirm the approval row is now consumed and the period key is the verified
+   O-01 value — unchanged.
+4. Stop if the delta disagrees with the measured USD. An unrecorded or
+   double-recorded dispatch is a stop-the-line event: do not run a second chunk
+   until it is explained.
+
+---
+
+## 8. Cancellation and rollback
+
+Cancellation is **cooperative** and not a refund.
+
+- `POST /v1/runs/<runId>/cancel` returns `204` whether or not the run exists.
+  It sets a flag; the worker checks it between stages and stops further work.
+  It cannot interrupt a transcription already running, and it cannot undo GPU
+  seconds already spent.
+- A cancelled chunk is terminal. To retry, use a **new** attempt key
+  `chunk-first60:2`; never reuse `:1`.
+- Rollback of the *run*: cancel, wait for a terminal state, and leave persisted
+  artifacts in place. Do not delete objects by hand; retention owns that.
+- Rollback of the *configuration*: restore the previous `WORKER_GPU` /
+  `WORKER_AUTH_TOKEN` / build id. Do not change the cap or the period.
+- If the ledger and the invoice disagree, pause all dispatch (set the period
+  anchor aside only through the documented O-01 process) and report.
+
+---
+
+## 9. Failure matrix
+
+| Symptom | Meaning | Action |
+|---|---|---|
+| Gate refuses before dispatch | O-01 unset, cap reached, no approval, or estimate over remaining | Stop. Fix the gate input; do not retry around it. |
+| `401` from worker | Token mismatch | Fix config; no run was created. |
+| `400` on dispatch | Validation bug | Fix the request; do not weaken the schema. |
+| Dispatch timeout / 5xx | Ambiguous | `GET /v1/runs/by-chunk/<chunkId>`; adopt if found. |
+| Run `failed` with "not implemented" | Placeholder stage hit | The GPU body is missing; stop, do not retry. |
+| Run `failed` with "wire contract" | Worker emitted an invalid result | Treat as a code bug; artifacts are not uploaded in that case. |
+| `done` with `verified: false` | Segment proof failed | Chunk must not complete; investigate the range extraction. |
+| `done` with zero `gpuSeconds` | Measurement bug | Workflow refuses to commit; investigate the clock. |
+| Ledger delta ≠ measured USD | Billing bug | Stop all dispatch and report. |
+
+---
+
+## 10. Explicit stop conditions
+
+Stop and report — do not start the second run — if any of these is true:
+
+- O-01 is unset or the period cannot be verified.
+- O-06 approval or dashboard confirmation is missing.
+- The health check reports `asrRemote: false`.
+- `verified` is false, `wordCount` is zero, or any metric is missing/zero.
+- The measured USD does not match the ledger delta.
+- The month-to-date would exceed `$24` at any point.
+
+The **same chunk is then run a second time** with the same key to prove
+idempotency, and only after that is the result reviewed.
+
+---
+
+## 11. What is still not implemented after this run
+
+- Scene/loudness extraction (`observationsKey`) — Phase 2, separate approval.
+- Section-scale / warm-container evidence — Phase 3.
+- The 10-minute RTF measurement and the T-020 decision — Phase 2.
+- Real Modal app packaging and deployment; the current `chunk_worker.py` is an
+  HTTP/lifecycle skeleton with explicit `Unavailable*` stage implementations.

@@ -1,0 +1,736 @@
+{
+  "description": "Wire-contract parity cases shared by the Node and Python suites. Both sides must accept every `valid: true` case and refuse every `valid: false` case.",
+  "requests": [
+    {
+      "name": "upload locator",
+      "idempotencyKey": "chunk-1:1",
+      "valid": true,
+      "payload": {
+        "sourceId": "source-1",
+        "chunkId": "chunk-1",
+        "sectionId": "section-1",
+        "source": { "kind": "UPLOAD", "key": "sources/source-1/original" },
+        "startSec": 0,
+        "endSec": 600,
+        "asr": "modal",
+        "approvalId": "approval-1"
+      }
+    },
+    {
+      "name": "youtube locator",
+      "idempotencyKey": "chunk-1:1",
+      "valid": true,
+      "payload": {
+        "sourceId": "source-1",
+        "chunkId": "chunk-1",
+        "source": {
+          "kind": "YOUTUBE",
+          "url": "https://www.youtube.com/watch?v=abc123"
+        },
+        "startSec": 600,
+        "endSec": 1230,
+        "asr": "local"
+      }
+    },
+    {
+      "name": "twitch locator",
+      "idempotencyKey": "chunk-1:1",
+      "valid": true,
+      "payload": {
+        "sourceId": "source-1",
+        "chunkId": "chunk-1",
+        "source": { "kind": "TWITCH", "url": "https://www.twitch.tv/videos/1" },
+        "startSec": 0,
+        "endSec": 60,
+        "asr": "local"
+      }
+    },
+    {
+      "name": "section id is optional",
+      "idempotencyKey": "chunk-1:1",
+      "valid": true,
+      "payload": {
+        "sourceId": "source-1",
+        "chunkId": "chunk-1",
+        "source": { "kind": "UPLOAD", "key": "sources/source-1/original" },
+        "startSec": 0,
+        "endSec": 60,
+        "asr": "local"
+      }
+    },
+    {
+      "name": "sourceId is required",
+      "idempotencyKey": "chunk-1:1",
+      "valid": false,
+      "payload": {
+        "chunkId": "chunk-1",
+        "source": { "kind": "UPLOAD", "key": "sources/source-1/original" },
+        "startSec": 0,
+        "endSec": 60,
+        "asr": "local"
+      }
+    },
+    {
+      "name": "chunkId is required",
+      "idempotencyKey": "chunk-1:1",
+      "valid": false,
+      "payload": {
+        "sourceId": "source-1",
+        "source": { "kind": "UPLOAD", "key": "sources/source-1/original" },
+        "startSec": 0,
+        "endSec": 60,
+        "asr": "local"
+      }
+    },
+    {
+      "name": "media locator is required",
+      "idempotencyKey": "chunk-1:1",
+      "valid": false,
+      "payload": {
+        "sourceId": "source-1",
+        "chunkId": "chunk-1",
+        "startSec": 0,
+        "endSec": 60,
+        "asr": "local"
+      }
+    },
+    {
+      "name": "unknown source kind",
+      "idempotencyKey": "chunk-1:1",
+      "valid": false,
+      "payload": {
+        "sourceId": "source-1",
+        "chunkId": "chunk-1",
+        "source": { "kind": "VIMEO", "url": "https://vimeo.com/1" },
+        "startSec": 0,
+        "endSec": 60,
+        "asr": "local"
+      }
+    },
+    {
+      "name": "upload must carry a key, not a url",
+      "idempotencyKey": "chunk-1:1",
+      "valid": false,
+      "payload": {
+        "sourceId": "source-1",
+        "chunkId": "chunk-1",
+        "source": { "kind": "UPLOAD", "url": "https://youtu.be/x" },
+        "startSec": 0,
+        "endSec": 60,
+        "asr": "local"
+      }
+    },
+    {
+      "name": "youtube must carry a url, not a key",
+      "idempotencyKey": "chunk-1:1",
+      "valid": false,
+      "payload": {
+        "sourceId": "source-1",
+        "chunkId": "chunk-1",
+        "source": { "kind": "YOUTUBE", "key": "sources/source-1/original" },
+        "startSec": 0,
+        "endSec": 60,
+        "asr": "local"
+      }
+    },
+    {
+      "name": "endSec must exceed startSec",
+      "idempotencyKey": "chunk-1:1",
+      "valid": false,
+      "payload": {
+        "sourceId": "source-1",
+        "chunkId": "chunk-1",
+        "source": { "kind": "UPLOAD", "key": "sources/source-1/original" },
+        "startSec": 600,
+        "endSec": 600,
+        "asr": "local"
+      }
+    },
+    {
+      "name": "startSec cannot be negative",
+      "idempotencyKey": "chunk-1:1",
+      "valid": false,
+      "payload": {
+        "sourceId": "source-1",
+        "chunkId": "chunk-1",
+        "source": { "kind": "UPLOAD", "key": "sources/source-1/original" },
+        "startSec": -1,
+        "endSec": 60,
+        "asr": "local"
+      }
+    },
+    {
+      "name": "endSec cannot be zero",
+      "idempotencyKey": "chunk-1:1",
+      "valid": false,
+      "payload": {
+        "sourceId": "source-1",
+        "chunkId": "chunk-1",
+        "source": { "kind": "UPLOAD", "key": "sources/source-1/original" },
+        "startSec": 0,
+        "endSec": 0,
+        "asr": "local"
+      }
+    },
+    {
+      "name": "asr must be known",
+      "idempotencyKey": "chunk-1:1",
+      "valid": false,
+      "payload": {
+        "sourceId": "source-1",
+        "chunkId": "chunk-1",
+        "source": { "kind": "UPLOAD", "key": "sources/source-1/original" },
+        "startSec": 0,
+        "endSec": 60,
+        "asr": "gpu"
+      }
+    },
+    {
+      "name": "asr is required",
+      "idempotencyKey": "chunk-1:1",
+      "valid": false,
+      "payload": {
+        "sourceId": "source-1",
+        "chunkId": "chunk-1",
+        "source": { "kind": "UPLOAD", "key": "sources/source-1/original" },
+        "startSec": 0,
+        "endSec": 60
+      }
+    },
+    {
+      "name": "sectionId cannot be empty",
+      "idempotencyKey": "chunk-1:1",
+      "valid": false,
+      "payload": {
+        "sourceId": "source-1",
+        "chunkId": "chunk-1",
+        "sectionId": "",
+        "source": { "kind": "UPLOAD", "key": "sources/source-1/original" },
+        "startSec": 0,
+        "endSec": 60,
+        "asr": "local"
+      }
+    },
+    {
+      "name": "approvalId cannot be empty",
+      "idempotencyKey": "chunk-1:1",
+      "valid": false,
+      "payload": {
+        "sourceId": "source-1",
+        "chunkId": "chunk-1",
+        "source": { "kind": "UPLOAD", "key": "sources/source-1/original" },
+        "startSec": 0,
+        "endSec": 60,
+        "asr": "modal",
+        "approvalId": ""
+      }
+    },
+    {
+      "name": "timestamps must be numbers",
+      "idempotencyKey": "chunk-1:1",
+      "valid": false,
+      "payload": {
+        "sourceId": "source-1",
+        "chunkId": "chunk-1",
+        "source": { "kind": "UPLOAD", "key": "sources/source-1/original" },
+        "startSec": "0",
+        "endSec": 60,
+        "asr": "local"
+      }
+    },
+    {
+      "name": "endSec is required",
+      "idempotencyKey": "chunk-1:1",
+      "valid": false,
+      "payload": {
+        "sourceId": "source-1",
+        "chunkId": "chunk-1",
+        "source": { "kind": "UPLOAD", "key": "sources/source-1/original" },
+        "startSec": 0,
+        "asr": "local"
+      }
+    }
+  ],
+  "results": [
+    {
+      "name": "full L40S result",
+      "valid": true,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": 0,
+        "gpuSeconds": 42,
+        "computeSeconds": 40,
+        "audioDurationSec": 630,
+        "realtimeFactor": 15.75,
+        "modelId": "large-v2",
+        "gpu": "L40S",
+        "artifacts": {
+          "audioKey": "sources/source-1/chunks/chunk-1/audio.wav",
+          "audioDurationSec": 630,
+          "audioBytes": 123456,
+          "transcriptKey": "transcripts/source-1/chunk-1.json",
+          "transcriptHash": "sha256:abc",
+          "wordCount": 120,
+          "observationsKey": "observations/source-1/chunk-1.json",
+          "sceneCount": 4,
+          "rmsPeak": 0.71,
+          "verified": true
+        }
+      }
+    },
+    {
+      "name": "minimal T4 result with zero GPU seconds is structurally valid",
+      "valid": true,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": 0,
+        "gpuSeconds": 0,
+        "computeSeconds": 40,
+        "audioDurationSec": 60,
+        "realtimeFactor": 1.5,
+        "modelId": "small-int8",
+        "gpu": "T4",
+        "artifacts": {
+          "audioKey": "sources/source-1/chunks/chunk-1/audio.wav",
+          "audioDurationSec": 60,
+          "transcriptKey": "transcripts/source-1/chunk-1.json",
+          "transcriptHash": "sha256:abc",
+          "wordCount": 1,
+          "verified": false
+        }
+      }
+    },
+    {
+      "name": "gpuSeconds is required",
+      "valid": false,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": 0,
+        "computeSeconds": 40,
+        "audioDurationSec": 630,
+        "realtimeFactor": 15.75,
+        "modelId": "large-v2",
+        "gpu": "L40S",
+        "artifacts": {
+          "audioKey": "a",
+          "audioDurationSec": 630,
+          "transcriptKey": "t",
+          "transcriptHash": "sha256:abc",
+          "wordCount": 1,
+          "verified": true
+        }
+      }
+    },
+    {
+      "name": "computeSeconds is required",
+      "valid": false,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": 0,
+        "gpuSeconds": 42,
+        "audioDurationSec": 630,
+        "realtimeFactor": 15.75,
+        "modelId": "large-v2",
+        "gpu": "L40S",
+        "artifacts": {
+          "audioKey": "a",
+          "audioDurationSec": 630,
+          "transcriptKey": "t",
+          "transcriptHash": "sha256:abc",
+          "wordCount": 1,
+          "verified": true
+        }
+      }
+    },
+    {
+      "name": "realtimeFactor is required",
+      "valid": false,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": 0,
+        "gpuSeconds": 42,
+        "computeSeconds": 40,
+        "audioDurationSec": 630,
+        "modelId": "large-v2",
+        "gpu": "L40S",
+        "artifacts": {
+          "audioKey": "a",
+          "audioDurationSec": 630,
+          "transcriptKey": "t",
+          "transcriptHash": "sha256:abc",
+          "wordCount": 1,
+          "verified": true
+        }
+      }
+    },
+    {
+      "name": "realtimeFactor must be positive",
+      "valid": false,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": 0,
+        "gpuSeconds": 42,
+        "computeSeconds": 40,
+        "audioDurationSec": 630,
+        "realtimeFactor": 0,
+        "modelId": "large-v2",
+        "gpu": "L40S",
+        "artifacts": {
+          "audioKey": "a",
+          "audioDurationSec": 630,
+          "transcriptKey": "t",
+          "transcriptHash": "sha256:abc",
+          "wordCount": 1,
+          "verified": true
+        }
+      }
+    },
+    {
+      "name": "gpuSeconds cannot be negative",
+      "valid": false,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": 0,
+        "gpuSeconds": -1,
+        "computeSeconds": 40,
+        "audioDurationSec": 630,
+        "realtimeFactor": 15.75,
+        "modelId": "large-v2",
+        "gpu": "L40S",
+        "artifacts": {
+          "audioKey": "a",
+          "audioDurationSec": 630,
+          "transcriptKey": "t",
+          "transcriptHash": "sha256:abc",
+          "wordCount": 1,
+          "verified": true
+        }
+      }
+    },
+    {
+      "name": "audioDurationSec must be positive",
+      "valid": false,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": 0,
+        "gpuSeconds": 42,
+        "computeSeconds": 40,
+        "audioDurationSec": 0,
+        "realtimeFactor": 15.75,
+        "modelId": "large-v2",
+        "gpu": "L40S",
+        "artifacts": {
+          "audioKey": "a",
+          "audioDurationSec": 630,
+          "transcriptKey": "t",
+          "transcriptHash": "sha256:abc",
+          "wordCount": 1,
+          "verified": true
+        }
+      }
+    },
+    {
+      "name": "modelId is required",
+      "valid": false,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": 0,
+        "gpuSeconds": 42,
+        "computeSeconds": 40,
+        "audioDurationSec": 630,
+        "realtimeFactor": 15.75,
+        "modelId": "",
+        "gpu": "L40S",
+        "artifacts": {
+          "audioKey": "a",
+          "audioDurationSec": 630,
+          "transcriptKey": "t",
+          "transcriptHash": "sha256:abc",
+          "wordCount": 1,
+          "verified": true
+        }
+      }
+    },
+    {
+      "name": "gpu must be a supported type",
+      "valid": false,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": 0,
+        "gpuSeconds": 42,
+        "computeSeconds": 40,
+        "audioDurationSec": 630,
+        "realtimeFactor": 15.75,
+        "modelId": "large-v2",
+        "gpu": "A100",
+        "artifacts": {
+          "audioKey": "a",
+          "audioDurationSec": 630,
+          "transcriptKey": "t",
+          "transcriptHash": "sha256:abc",
+          "wordCount": 1,
+          "verified": true
+        }
+      }
+    },
+    {
+      "name": "candidateCount cannot be negative",
+      "valid": false,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": -1,
+        "gpuSeconds": 42,
+        "computeSeconds": 40,
+        "audioDurationSec": 630,
+        "realtimeFactor": 15.75,
+        "modelId": "large-v2",
+        "gpu": "L40S",
+        "artifacts": {
+          "audioKey": "a",
+          "audioDurationSec": 630,
+          "transcriptKey": "t",
+          "transcriptHash": "sha256:abc",
+          "wordCount": 1,
+          "verified": true
+        }
+      }
+    },
+    {
+      "name": "wordCount must be positive",
+      "valid": false,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": 0,
+        "gpuSeconds": 42,
+        "computeSeconds": 40,
+        "audioDurationSec": 630,
+        "realtimeFactor": 15.75,
+        "modelId": "large-v2",
+        "gpu": "L40S",
+        "artifacts": {
+          "audioKey": "a",
+          "audioDurationSec": 630,
+          "transcriptKey": "t",
+          "transcriptHash": "sha256:abc",
+          "wordCount": 0,
+          "verified": true
+        }
+      }
+    },
+    {
+      "name": "audioKey is required",
+      "valid": false,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": 0,
+        "gpuSeconds": 42,
+        "computeSeconds": 40,
+        "audioDurationSec": 630,
+        "realtimeFactor": 15.75,
+        "modelId": "large-v2",
+        "gpu": "L40S",
+        "artifacts": {
+          "audioKey": "",
+          "audioDurationSec": 630,
+          "transcriptKey": "t",
+          "transcriptHash": "sha256:abc",
+          "wordCount": 1,
+          "verified": true
+        }
+      }
+    },
+    {
+      "name": "transcriptHash is required",
+      "valid": false,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": 0,
+        "gpuSeconds": 42,
+        "computeSeconds": 40,
+        "audioDurationSec": 630,
+        "realtimeFactor": 15.75,
+        "modelId": "large-v2",
+        "gpu": "L40S",
+        "artifacts": {
+          "audioKey": "a",
+          "audioDurationSec": 630,
+          "transcriptKey": "t",
+          "transcriptHash": "",
+          "wordCount": 1,
+          "verified": true
+        }
+      }
+    },
+    {
+      "name": "verified must be a boolean",
+      "valid": false,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": 0,
+        "gpuSeconds": 42,
+        "computeSeconds": 40,
+        "audioDurationSec": 630,
+        "realtimeFactor": 15.75,
+        "modelId": "large-v2",
+        "gpu": "L40S",
+        "artifacts": {
+          "audioKey": "a",
+          "audioDurationSec": 630,
+          "transcriptKey": "t",
+          "transcriptHash": "sha256:abc",
+          "wordCount": 1,
+          "verified": "yes"
+        }
+      }
+    },
+    {
+      "name": "artifacts.audioDurationSec must be positive",
+      "valid": false,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": 0,
+        "gpuSeconds": 42,
+        "computeSeconds": 40,
+        "audioDurationSec": 630,
+        "realtimeFactor": 15.75,
+        "modelId": "large-v2",
+        "gpu": "L40S",
+        "artifacts": {
+          "audioKey": "a",
+          "audioDurationSec": 0,
+          "transcriptKey": "t",
+          "transcriptHash": "sha256:abc",
+          "wordCount": 1,
+          "verified": true
+        }
+      }
+    },
+    {
+      "name": "audioBytes cannot be negative",
+      "valid": false,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": 0,
+        "gpuSeconds": 42,
+        "computeSeconds": 40,
+        "audioDurationSec": 630,
+        "realtimeFactor": 15.75,
+        "modelId": "large-v2",
+        "gpu": "L40S",
+        "artifacts": {
+          "audioKey": "a",
+          "audioDurationSec": 630,
+          "audioBytes": -1,
+          "transcriptKey": "t",
+          "transcriptHash": "sha256:abc",
+          "wordCount": 1,
+          "verified": true
+        }
+      }
+    },
+    {
+      "name": "sceneCount cannot be negative",
+      "valid": false,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": 0,
+        "gpuSeconds": 42,
+        "computeSeconds": 40,
+        "audioDurationSec": 630,
+        "realtimeFactor": 15.75,
+        "modelId": "large-v2",
+        "gpu": "L40S",
+        "artifacts": {
+          "audioKey": "a",
+          "audioDurationSec": 630,
+          "transcriptKey": "t",
+          "transcriptHash": "sha256:abc",
+          "wordCount": 1,
+          "sceneCount": -1,
+          "verified": true
+        }
+      }
+    },
+    {
+      "name": "observationsKey cannot be empty",
+      "valid": false,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": 0,
+        "gpuSeconds": 42,
+        "computeSeconds": 40,
+        "audioDurationSec": 630,
+        "realtimeFactor": 15.75,
+        "modelId": "large-v2",
+        "gpu": "L40S",
+        "artifacts": {
+          "audioKey": "a",
+          "audioDurationSec": 630,
+          "transcriptKey": "t",
+          "transcriptHash": "sha256:abc",
+          "wordCount": 1,
+          "observationsKey": "",
+          "verified": true
+        }
+      }
+    },
+    {
+      "name": "rmsPeak must be within 0..1",
+      "valid": false,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": 0,
+        "gpuSeconds": 42,
+        "computeSeconds": 40,
+        "audioDurationSec": 630,
+        "realtimeFactor": 15.75,
+        "modelId": "large-v2",
+        "gpu": "L40S",
+        "artifacts": {
+          "audioKey": "a",
+          "audioDurationSec": 630,
+          "transcriptKey": "t",
+          "transcriptHash": "sha256:abc",
+          "wordCount": 1,
+          "rmsPeak": 2,
+          "verified": true
+        }
+      }
+    },
+    {
+      "name": "artifacts are required",
+      "valid": false,
+      "result": {
+        "chunkId": "chunk-1",
+        "candidateCount": 0,
+        "gpuSeconds": 42,
+        "computeSeconds": 40,
+        "audioDurationSec": 630,
+        "realtimeFactor": 15.75,
+        "modelId": "large-v2",
+        "gpu": "L40S"
+      }
+    },
+    {
+      "name": "chunkId is required",
+      "valid": false,
+      "result": {
+        "candidateCount": 0,
+        "gpuSeconds": 42,
+        "computeSeconds": 40,
+        "audioDurationSec": 630,
+        "realtimeFactor": 15.75,
+        "modelId": "large-v2",
+        "gpu": "L40S",
+        "artifacts": {
+          "audioKey": "a",
+          "audioDurationSec": 630,
+          "transcriptKey": "t",
+          "transcriptHash": "sha256:abc",
+          "wordCount": 1,
+          "verified": true
+        }
+      }
+    }
+  ]
+}

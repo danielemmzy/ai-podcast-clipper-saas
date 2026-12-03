@@ -654,21 +654,32 @@ step mistakes one for the other.
 - **Python worker.** `ai-podcast-clipper-backend/chunk_worker.py` serves the five
   `/v1/*` routes, validates input with a chunk-size ceiling and URL allowlist,
   keeps durable run identity (`run_id_for`), binds the run store before spawning,
-  supports cooperative cancel and a measured-usage refusal, and computes the
-  transcript hash that matches the Node golden fixture. It imports with the
-  standard library only.
+  supports cooperative cancel and a measured-usage refusal, validates its own
+  `ScanResult` against a Python mirror of `ScanResultSchema` before uploading or
+  publishing, and computes the transcript hash that matches the Node golden
+  fixture. Core imports use the standard library only; FastAPI is imported lazily
+  inside `create_app`.
 - **Shared hash fixture.** `tests/fixtures/transcript-hash-golden.json` is asserted
   by both the Node and Python suites, so a hash drift fails in both languages.
+- **Shared wire-contract fixture.** `tests/fixtures/scan-contract-cases.json`
+  carries 19 request and 22 result cases consumed by both suites; a payload one
+  side accepts and the other refuses fails in both languages.
+- **First-run procedure.** `docs/FIRST-60S-RUN.md` is the gated checklist for the
+  first 60-second chunk: preconditions, fixture, pre-dispatch checks, artifacts,
+  measured metrics, cost verification, cancel/rollback and stop conditions.
 
-**Placeholders (raise `NotImplementedError`, no GPU work):**
+**Placeholders (raise `DependencyUnavailable`, no GPU work):**
 
 - Ranged media read, transcription, scene/loudness extraction and artifact
   upload in `chunk_worker.py`.
 - Any live Modal app, endpoint or model load. `main.py` is untouched.
 
-**Verification at this checkpoint:** Node — 755 tests pass; `tsc --noEmit`
-clean; `next build` succeeds. Python — 30 tests pass, 5 HTTP tests skip because
-FastAPI/httpx are not installed locally.
+**Verification at this checkpoint:** Node — 758 tests pass (0 skipped);
+`tsc --noEmit` clean; `next build` succeeds. Python — 55 tests pass in the
+project-local `.venv`, HTTP routes included (validation, idempotent replay,
+duplicate-dispatch prevention, by-chunk adoption after a spawn crash, unknown
+runs, cancellation, auth, malformed bodies). `requirements-dev.txt` pins the
+test-only `httpx`; the pinned ML stack is untouched.
 
 **Still blocked (unchanged):** O-01 verified Modal period start (dispatch gate
 pauses), O-06 per-dispatch GPU approval, O-02 eight eval URLs. No dispatch, no

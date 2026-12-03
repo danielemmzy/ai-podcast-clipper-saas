@@ -1,0 +1,11 @@
+# Test-only dependencies for the chunk worker.
+#
+# Install into the project-local virtualenv, not a global interpreter:
+#
+#   ai-podcast-clipper-backend/.venv/Scripts/python -m pip install -r requirements-dev.txt
+#
+# The worker core (`chunk_worker.py`) imports with the standard library only.
+# FastAPI is imported lazily inside `create_app`, and `httpx` is only needed by
+# Starlette's `TestClient` to exercise the HTTP routes. Do not add the ML stack
+# here: GPU tests need the pinned `requirements.txt` image, not a laptop.
+httpx>=0.27,<0.29

@@ -12,8 +12,10 @@ hash, validation, idempotency and lifecycle tests use only the standard library.
 from __future__ import annotations
 
 import json
+import os
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import chunk_worker as worker
 
@@ -25,9 +27,16 @@ FIXTURE = (
     / "transcript-hash-golden.json"
 )
 
+CONTRACT_FIXTURE = FIXTURE.parent / "scan-contract-cases.json"
+
 
 def golden() -> dict:
     with FIXTURE.open("r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def contract_cases() -> dict:
+    with CONTRACT_FIXTURE.open("r", encoding="utf-8") as handle:
         return json.load(handle)
 
 
@@ -62,6 +71,20 @@ class RecordingSpawner:
 
     def __call__(self, job) -> None:
         self.jobs.append(job)
+
+
+class ImmediateSpawner:
+    """Runs the job inline, so an HTTP test sees a terminal run on return."""
+
+    def __call__(self, job) -> None:
+        job()
+
+
+class ExplodingSpawner:
+    """Models a crash after the run bindings were written but before work."""
+
+    def __call__(self, job) -> None:
+        raise RuntimeError("spawn failed")
 
 
 class FakeMedia:
@@ -192,6 +215,66 @@ class TranscriptHashTests(unittest.TestCase):
             fixture["hash"],
         )
 
+    def test_extra_fields_and_dict_order_do_not_change_hash(self):
+        # `ChunkTranscriptSchema` strips unknown fields and JSON key order is not
+        # semantic; the hash must ignore both. This is the same property the Node
+        # suite asserts, from the other language.
+        fixture = golden()
+        reordered = {
+            "words": fixture["input"]["words"],
+            "model": fixture["input"].get("model"),
+            "endSec": fixture["input"]["endSec"],
+            "startSec": fixture["input"]["startSec"],
+            "sourceId": fixture["input"]["sourceId"],
+            "chunkId": fixture["input"]["chunkId"],
+            "extra": "ignored",
+        }
+        self.assertEqual(worker.transcript_hash(reordered), fixture["hash"])
+
+    def test_a_changed_word_is_an_incompatible_hash(self):
+        fixture = golden()
+        tampered = dict(fixture["input"])
+        tampered["words"] = [
+            {"word": "different", "start": 0.0, "end": 0.5}
+        ]
+        self.assertNotEqual(worker.transcript_hash(tampered), fixture["hash"])
+
+
+# --------------------------------------------------------------------------- #
+# Node/Python wire-contract parity                                              #
+# --------------------------------------------------------------------------- #
+
+
+class ContractParityTests(unittest.TestCase):
+    """Run the shared JSON cases both languages must agree on."""
+
+    def test_request_cases(self):
+        for case in contract_cases()["requests"]:
+            with self.subTest(case=case["name"]):
+                if case["valid"]:
+                    parsed = worker.validate_scan_request(
+                        case["payload"], case["idempotencyKey"]
+                    )
+                    self.assertEqual(parsed.chunk_id, case["payload"]["chunkId"])
+                else:
+                    with self.assertRaises(worker.RequestError):
+                        worker.validate_scan_request(
+                            case["payload"], case["idempotencyKey"]
+                        )
+
+    def test_result_cases(self):
+        for case in contract_cases()["results"]:
+            with self.subTest(case=case["name"]):
+                problems = worker.scan_result_problems(case["result"])
+                self.assertEqual(problems == [], case["valid"], problems)
+
+    def test_fixture_has_both_outcomes(self):
+        cases = contract_cases()
+        for label in ("requests", "results"):
+            values = [case["valid"] for case in cases[label]]
+            self.assertIn(True, values, label)
+            self.assertIn(False, values, label)
+
 
 # --------------------------------------------------------------------------- #
 # Validation                                                                    #
@@ -312,6 +395,69 @@ class SubmitTests(unittest.TestCase):
         store.request_cancel("run_1")
         self.assertTrue(store.is_cancelled("run_1"))
 
+    def test_a_replay_after_a_terminal_run_does_not_spawn_again(self):
+        d = deps()
+        submitter = worker.ScanSubmitter(d)
+        first = submitter.submit(request())
+        worker.execute_run(first.handle["runId"], request(), d)
+        self.assertEqual(d.runs.get(first.handle["runId"]).state, "done")
+
+        replay = submitter.submit(request())
+
+        self.assertFalse(replay.created)
+        self.assertEqual(replay.handle["runId"], first.handle["runId"])
+        self.assertEqual(len(d.spawn.jobs), 1)
+
+    def test_a_blind_retry_after_failure_does_not_relaunch(self):
+        # A failed run is terminal. Re-posting the same key must return the same
+        # run, not start a second executor; a genuine retry needs a new attempt.
+        d = deps(gpu="A100")
+        submitter = worker.ScanSubmitter(d)
+        first = submitter.submit(request())
+        worker.execute_run(first.handle["runId"], request(), d)
+        self.assertEqual(d.runs.get(first.handle["runId"]).state, "failed")
+
+        replay = submitter.submit(request())
+
+        self.assertFalse(replay.created)
+        self.assertEqual(replay.handle["runId"], first.handle["runId"])
+        self.assertEqual(len(d.spawn.jobs), 1)
+        self.assertNotEqual(
+            submitter.submit(request(key="chunk-0007:2")).handle["runId"],
+            first.handle["runId"],
+        )
+
+    def test_a_spawn_crash_leaves_an_adoptable_binding(self):
+        d = deps(spawn=ExplodingSpawner())
+
+        with self.assertRaises(RuntimeError):
+            worker.ScanSubmitter(d).submit(request())
+
+        # The record and both bindings were written before the crash, so a lost
+        # reply can still be recovered by chunk id.
+        run_id = d.runs.get_by_chunk("chunk-0007")
+        self.assertIsNotNone(run_id)
+        self.assertEqual(d.runs.get_by_idem("chunk-0007:1"), run_id)
+        self.assertEqual(d.runs.get(run_id).state, "queued")
+
+    def test_a_restart_with_a_durable_store_adopts_the_same_run(self):
+        backing = FakeDict()
+        first = worker.ScanSubmitter(
+            deps(runs=worker.ModalDictRunStore(backing))
+        ).submit(request())
+
+        # A "restarted" process rebuilds the store over the same dict and has a
+        # fresh spawner. The deterministic id must prevent a second executor.
+        second_deps = deps(
+            runs=worker.ModalDictRunStore(backing),
+            spawn=RecordingSpawner(),
+        )
+        replay = worker.ScanSubmitter(second_deps).submit(request())
+
+        self.assertFalse(replay.created)
+        self.assertEqual(replay.handle["runId"], first.handle["runId"])
+        self.assertEqual(len(second_deps.spawn.jobs), 0)
+
 
 # --------------------------------------------------------------------------- #
 # Execution                                                                     #
@@ -418,6 +564,66 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(record.state, "failed")
         self.assertIn("zero-cost", record.error)
 
+    def test_a_successful_result_satisfies_the_wire_contract(self):
+        d = deps(observations=FakeObservations())
+        run_id = self._record(d)
+        worker.execute_run(run_id, request(), d)
+
+        result = d.runs.get(run_id).result
+        self.assertEqual(worker.scan_result_problems(result), [])
+        self.assertIn(result["gpu"], worker.GPU_TYPES)
+
+    def test_an_invalid_gpu_label_fails_before_uploading(self):
+        d = deps(gpu="A100")
+        run_id = self._record(d)
+        worker.execute_run(run_id, request(), d)
+
+        record = d.runs.get(run_id)
+        self.assertEqual(record.state, "failed")
+        self.assertIn("wire contract", record.error)
+        self.assertIsNone(record.result)
+        # Nothing was persisted for a result that could never be accepted.
+        self.assertEqual(d.uploader.files, {})
+        self.assertEqual(d.uploader.json, {})
+
+    def test_the_uploaded_transcript_hash_matches_the_result(self):
+        d = deps()
+        run_id = self._record(d)
+        worker.execute_run(run_id, request(), d)
+
+        result = d.runs.get(run_id).result
+        uploaded = d.uploader.json[
+            f"transcripts/source-abc123/chunk-0007.json"
+        ]
+        self.assertEqual(uploaded["hash"], result["artifacts"]["transcriptHash"])
+        self.assertEqual(
+            uploaded["hash"],
+            worker.transcript_hash(
+                {
+                    "chunkId": "chunk-0007",
+                    "sourceId": "source-abc123",
+                    "startSec": 600,
+                    "endSec": 1230,
+                    "model": "large-v2",
+                    "words": [
+                        {"word": "Hello", "start": 0.1, "end": 0.4},
+                        {"word": "world", "start": 0.4, "end": 0.9},
+                    ],
+                }
+            ),
+        )
+
+    def test_cancelling_after_completion_does_not_rewrite_the_run(self):
+        d = deps()
+        run_id = self._record(d)
+        worker.execute_run(run_id, request(), d)
+        self.assertEqual(d.runs.get(run_id).state, "done")
+
+        d.runs.request_cancel(run_id)
+        worker.execute_run(run_id, request(), d)
+
+        self.assertEqual(d.runs.get(run_id).state, "done")
+
 
 # --------------------------------------------------------------------------- #
 # Health                                                                        #
@@ -448,6 +654,12 @@ class HealthTests(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 
 try:  # pragma: no cover - environment dependent
+    import warnings
+
+    warnings.filterwarnings(
+        "ignore",
+        message=r"Using `httpx` with `starlette\.testclient` is deprecated",
+    )
     import fastapi  # noqa: F401
     from fastapi.testclient import TestClient  # noqa: F401
 
@@ -462,27 +674,92 @@ class HttpTests(unittest.TestCase):
         self.d = deps()
         self.app = worker.create_app(self.d)
         self.client = TestClient(self.app)
+        self.headers = {"Idempotency-Key": "chunk-0007:1"}
 
-    def test_health(self):
+    def _submit(self, payload=None, headers=None, client=None):
+        return (client or self.client).post(
+            "/v1/scan",
+            json=payload if payload is not None else valid_payload(),
+            headers=headers or self.headers,
+        )
+
+    def test_health_reports_the_measured_surface(self):
         response = self.client.get("/v1/health")
         self.assertEqual(response.status_code, 200)
-        self.assertTrue(response.json()["asrRemote"])
+        body = response.json()
+        for key in ("ffmpeg", "ffprobe", "ytdlp", "fonts", "diskFreeMb"):
+            self.assertIn(key, body)
+        self.assertTrue(body["asrRemote"])
+        self.assertEqual(body["modelId"], "large-v2")
+        self.assertEqual(body["buildId"], "build-test")
+        self.assertIsInstance(body["diskFreeMb"], int)
 
     def test_scan_requires_an_idempotency_key(self):
         response = self.client.post("/v1/scan", json=valid_payload())
         self.assertEqual(response.status_code, 400)
 
+    def test_scan_without_a_media_locator_is_400(self):
+        payload = valid_payload()
+        payload.pop("source")
+        response = self._submit(payload)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("source", response.json()["detail"])
+
+    def test_scan_with_invalid_timestamps_is_400(self):
+        response = self._submit(valid_payload(startSec=600, endSec=600))
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("endSec", response.json()["detail"])
+
+    def test_scan_with_a_non_object_body_is_422(self):
+        response = self._submit(payload=[])
+
+        # FastAPI rejects the body before the route sees it; still a clear 4xx,
+        # never a 5xx or a dispatch.
+        self.assertEqual(response.status_code, 422)
+
     def test_scan_is_idempotent(self):
-        headers = {"Idempotency-Key": "chunk-0007:1"}
-        first = self.client.post("/v1/scan", json=valid_payload(), headers=headers)
-        second = self.client.post("/v1/scan", json=valid_payload(), headers=headers)
+        first = self._submit()
+        second = self._submit()
+
         self.assertEqual(first.status_code, 202)
         self.assertEqual(second.status_code, 200)
         self.assertEqual(first.json()["runId"], second.json()["runId"])
 
+    def test_a_replay_never_spawns_a_second_executor(self):
+        d = deps(spawn=ImmediateSpawner())
+        client = TestClient(worker.create_app(d))
+
+        first = self._submit(client=client)
+        second = self._submit(client=client)
+        third = self._submit(client=client)
+
+        self.assertEqual([first.status_code, second.status_code, third.status_code], [202, 200, 200])
+        # The first submit ran the (fake) pipeline once; replays did not.
+        self.assertEqual(d.media.calls, 1)
+
+    def test_a_new_attempt_is_a_new_run(self):
+        first = self._submit(headers={"Idempotency-Key": "chunk-0007:1"})
+        second = self._submit(headers={"Idempotency-Key": "chunk-0007:2"})
+
+        self.assertEqual([first.status_code, second.status_code], [202, 202])
+        self.assertNotEqual(first.json()["runId"], second.json()["runId"])
+
+    def test_run_by_id_and_unknown(self):
+        run_id = self._submit().json()["runId"]
+
+        found = self.client.get(f"/v1/runs/{run_id}")
+        self.assertEqual(found.status_code, 200)
+        self.assertEqual(found.json()["runId"], run_id)
+        self.assertEqual(found.json()["chunkId"], "chunk-0007")
+
+        missing = self.client.get("/v1/runs/unknown")
+        self.assertEqual(missing.status_code, 404)
+        self.assertIn("detail", missing.json())
+
     def test_by_chunk_and_not_found(self):
-        headers = {"Idempotency-Key": "chunk-0007:1"}
-        self.client.post("/v1/scan", json=valid_payload(), headers=headers)
+        self._submit()
 
         found = self.client.get("/v1/runs/by-chunk/chunk-0007")
         self.assertEqual(found.status_code, 200)
@@ -490,16 +767,94 @@ class HttpTests(unittest.TestCase):
 
         missing = self.client.get("/v1/runs/by-chunk/unknown")
         self.assertEqual(missing.status_code, 404)
+        # The Node client reads `detail`; the message must be present.
+        self.assertEqual(missing.json()["detail"], "no run for this chunk")
 
-    def test_cancel_is_idempotent_and_404_is_success(self):
-        headers = {"Idempotency-Key": "chunk-0007:1"}
-        run_id = self.client.post(
-            "/v1/scan", json=valid_payload(), headers=headers
-        ).json()["runId"]
+    def test_cancel_is_idempotent_and_unknown_is_success(self):
+        run_id = self._submit().json()["runId"]
 
-        self.assertEqual(self.client.post(f"/v1/runs/{run_id}/cancel").status_code, 204)
-        self.assertEqual(self.client.post(f"/v1/runs/{run_id}/cancel").status_code, 204)
+        self.assertEqual(
+            self.client.post(f"/v1/runs/{run_id}/cancel").status_code, 204
+        )
+        self.assertEqual(
+            self.client.post(f"/v1/runs/{run_id}/cancel").status_code, 204
+        )
         self.assertEqual(self.client.post("/v1/runs/unknown/cancel").status_code, 204)
+
+    def test_cancelling_a_queued_run_marks_it_cancelled(self):
+        run_id = self._submit().json()["runId"]
+
+        self.assertEqual(
+            self.client.post(f"/v1/runs/{run_id}/cancel").status_code, 204
+        )
+        self.assertEqual(
+            self.client.get(f"/v1/runs/{run_id}").json()["state"], "cancelled"
+        )
+
+    def test_cancelling_a_done_run_is_a_noop(self):
+        d = deps(spawn=ImmediateSpawner())
+        client = TestClient(worker.create_app(d))
+        run_id = self._submit(client=client).json()["runId"]
+        self.assertEqual(client.get(f"/v1/runs/{run_id}").json()["state"], "done")
+
+        self.assertEqual(client.post(f"/v1/runs/{run_id}/cancel").status_code, 204)
+        self.assertEqual(client.get(f"/v1/runs/{run_id}").json()["state"], "done")
+
+    def test_a_spawn_crash_is_adoptable_by_chunk(self):
+        d = deps(spawn=ExplodingSpawner())
+        client = TestClient(worker.create_app(d), raise_server_exceptions=False)
+
+        crashed = self._submit(client=client)
+        self.assertEqual(crashed.status_code, 500)
+
+        # The bindings were written before the crash, so the caller can recover
+        # the accepted run instead of retrying blindly.
+        found = client.get("/v1/runs/by-chunk/chunk-0007")
+        self.assertEqual(found.status_code, 200)
+        self.assertEqual(found.json()["state"], "queued")
+
+    def test_scan_rejects_a_mismatched_idempotency_key(self):
+        response = self._submit(headers={"Idempotency-Key": "other-chunk:1"})
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("names chunk", response.json()["detail"])
+
+
+@unittest.skipUnless(FASTAPI_AVAILABLE, "fastapi/httpx not installed")
+class AuthHttpTests(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ, {"WORKER_AUTH_TOKEN": "s3cret"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.d = deps()
+        self.client = TestClient(worker.create_app(self.d))
+        self.good = {"Authorization": "Bearer s3cret"}
+        self.headers = {"Idempotency-Key": "chunk-0007:1", **self.good}
+
+    def test_health_requires_the_token(self):
+        self.assertEqual(self.client.get("/v1/health").status_code, 401)
+        self.assertEqual(
+            self.client.get(
+                "/v1/health", headers={"Authorization": "Bearer wrong"}
+            ).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.get("/v1/health", headers=self.good).status_code, 200
+        )
+
+    def test_scan_requires_the_token_before_validation(self):
+        unauthorized = self.client.post(
+            "/v1/scan",
+            json=valid_payload(),
+            headers={"Idempotency-Key": "chunk-0007:1"},
+        )
+        self.assertEqual(unauthorized.status_code, 401)
+
+        authorized = self.client.post(
+            "/v1/scan", json=valid_payload(), headers=self.headers
+        )
+        self.assertNotEqual(authorized.status_code, 401)
 
 
 if __name__ == "__main__":
