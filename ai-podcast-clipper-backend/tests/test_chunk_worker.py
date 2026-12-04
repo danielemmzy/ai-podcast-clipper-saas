@@ -1159,6 +1159,36 @@ class AuthHttpTests(unittest.TestCase):
         )
         self.assertNotEqual(authorized.status_code, 401)
 
+    def test_the_legacy_auth_token_is_accepted_when_the_worker_name_is_absent(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("WORKER_AUTH_TOKEN", None)
+            os.environ["AUTH_TOKEN"] = "legacy-token"
+            client = TestClient(worker.create_app(deps()))
+
+            self.assertEqual(
+                client.get(
+                    "/v1/health",
+                    headers={"Authorization": "Bearer legacy-token"},
+                ).status_code,
+                200,
+            )
+
+    def test_a_worker_without_a_token_fails_closed(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("WORKER_AUTH_TOKEN", None)
+            os.environ.pop("AUTH_TOKEN", None)
+            client = TestClient(worker.create_app(deps()))
+
+            self.assertEqual(client.get("/v1/health").status_code, 503)
+            # The old ``Bearer None`` mistake must not become a bypass.
+            self.assertEqual(
+                client.get(
+                    "/v1/health",
+                    headers={"Authorization": "Bearer None"},
+                ).status_code,
+                503,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -48,8 +48,11 @@ Also required:
 
 - `MODAL_MONTHLY_CAP_USD` unchanged (must resolve to `24`; the code refuses
   anything above it and never clamps).
-- A bearer token in `WORKER_AUTH_TOKEN` on the worker, and the same token in
-  the orchestrator's gateway config.
+- A bearer token in `WORKER_AUTH_TOKEN` on the worker (the existing
+  `ai-podcast-clipper-secret` may expose it as the legacy `AUTH_TOKEN`; the
+  worker accepts either name), and the same token in the orchestrator's gateway
+  config. A worker with neither configured refuses every request with `503`.
+  It never serves unauthenticated.
 - `WORKER_GPU=L40S` (or `T4`), matching the rate the ledger will price.
 - `WORKER_BUILD_ID` set, so the readiness check can prove the image identity.
 - **The full pipeline image is deployed**, not the lifecycle skeleton: the app

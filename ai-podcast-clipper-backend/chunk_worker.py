@@ -1561,11 +1561,23 @@ def create_app(deps: WorkerDeps | None = None) -> Any:
 
     resolved = deps or default_deps()
     submitter = ScanSubmitter(resolved)
-    expected_token = os.environ.get("WORKER_AUTH_TOKEN")
+    # The legacy approved secret carries ``AUTH_TOKEN``; the new worker names it
+    # ``WORKER_AUTH_TOKEN``. Accept the legacy name as a fallback so the existing
+    # secret keeps working, but never serve without a token.
+    expected_token = (
+        os.environ.get("WORKER_AUTH_TOKEN")
+        or os.environ.get("AUTH_TOKEN")
+        or ""
+    ).strip()
 
     def check_auth(authorization: str | None) -> None:
-        if not expected_token:
-            return
+        if expected_token == "":
+            # A worker without a configured token must not be reachable. Failing
+            # closed is the only safe default; this is a deployment error.
+            raise HTTPException(
+                status_code=503,
+                detail="worker authentication is not configured",
+            )
         if authorization != f"Bearer {expected_token}":
             # Never echo the token or the header value.
             raise HTTPException(status_code=401, detail="unauthorized")
