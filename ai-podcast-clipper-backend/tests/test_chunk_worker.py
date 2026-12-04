@@ -974,9 +974,13 @@ except Exception:  # pragma: no cover
 @unittest.skipUnless(FASTAPI_AVAILABLE, "fastapi/httpx not installed")
 class HttpTests(unittest.TestCase):
     def setUp(self):
+        patcher = mock.patch.dict(os.environ, {"WORKER_AUTH_TOKEN": "unit-test-token"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.auth = {"Authorization": "Bearer unit-test-token"}
         self.d = deps()
         self.app = worker.create_app(self.d)
-        self.client = TestClient(self.app)
+        self.client = TestClient(self.app, headers=self.auth)
         self.headers = {"Idempotency-Key": "chunk-0007:1"}
 
     def _submit(self, payload=None, headers=None, client=None):
@@ -1032,7 +1036,7 @@ class HttpTests(unittest.TestCase):
 
     def test_a_replay_never_spawns_a_second_executor(self):
         d = deps(spawn=ImmediateSpawner())
-        client = TestClient(worker.create_app(d))
+        client = TestClient(worker.create_app(d), headers=self.auth)
 
         first = self._submit(client=client)
         second = self._submit(client=client)
@@ -1096,7 +1100,7 @@ class HttpTests(unittest.TestCase):
 
     def test_cancelling_a_done_run_is_a_noop(self):
         d = deps(spawn=ImmediateSpawner())
-        client = TestClient(worker.create_app(d))
+        client = TestClient(worker.create_app(d), headers=self.auth)
         run_id = self._submit(client=client).json()["runId"]
         self.assertEqual(client.get(f"/v1/runs/{run_id}").json()["state"], "done")
 
@@ -1105,7 +1109,11 @@ class HttpTests(unittest.TestCase):
 
     def test_a_spawn_crash_is_adoptable_by_chunk(self):
         d = deps(spawn=ExplodingSpawner())
-        client = TestClient(worker.create_app(d), raise_server_exceptions=False)
+        client = TestClient(
+            worker.create_app(d),
+            headers=self.auth,
+            raise_server_exceptions=False,
+        )
 
         crashed = self._submit(client=client)
         self.assertEqual(crashed.status_code, 500)
