@@ -124,9 +124,30 @@ class FakeTranscriber:
 class FakeObservations:
     available = True
 
-    def extract(self, media_path, *, start_sec):
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def extract(
+        self,
+        media_path,
+        *,
+        start_sec,
+        end_sec,
+        chunk_id,
+        video_path=None,
+    ):
+        self.calls.append(
+            {
+                "media_path": media_path,
+                "start_sec": start_sec,
+                "end_sec": end_sec,
+                "chunk_id": chunk_id,
+                "video_path": video_path,
+            }
+        )
         return {
-            "scenes": [start_sec + 1.0, start_sec + 5.0],
+            "chunkId": chunk_id,
+            "sceneCuts": [start_sec + 1.0, start_sec + 5.0],
             "loudness": [{"atSec": start_sec + 1.0, "rmsDbfs": -18.5}],
         }
 
@@ -137,12 +158,29 @@ class FakeUploader:
     def __init__(self) -> None:
         self.files: dict[str, bytes] = {}
         self.json: dict[str, dict] = {}
+        self.deleted: list[str] = []
+        #: Optional hooks let a test fail a write or cancel during upload.
+        self.fail_on: str | None = None
+        self.before_upload = None
 
     def upload_file(self, local_path, key):
+        if self.before_upload is not None:
+            self.before_upload(key)
+        if self.fail_on == key:
+            raise worker.DependencyUnavailable(f"upload failed for {key}")
         self.files[key] = Path(local_path).read_bytes()
 
     def upload_json(self, payload, key):
+        if self.before_upload is not None:
+            self.before_upload(key)
+        if self.fail_on == key:
+            raise worker.DependencyUnavailable(f"upload failed for {key}")
         self.json[key] = payload
+
+    def delete(self, key):
+        self.deleted.append(key)
+        self.files.pop(key, None)
+        self.json.pop(key, None)
 
 
 class FakeDict:
@@ -516,7 +554,13 @@ class ExecutionTests(unittest.TestCase):
         )
         self.assertEqual(result["artifacts"]["observationsKey"], "observations/source-abc123/chunk-0007.json")
         self.assertEqual(result["artifacts"]["sceneCount"], 2)
+        self.assertEqual(result["artifacts"]["rmsPeak"], 0.692)
+        self.assertGreater(result["artifacts"]["audioBytes"], 0)
         self.assertIn("transcripts/source-abc123/chunk-0007.json", d.uploader.json)
+        self.assertEqual(
+            d.uploader.json["observations/source-abc123/chunk-0007.json"]["chunkId"],
+            "chunk-0007",
+        )
 
     def test_unverified_transcript_is_carried_through(self):
         class Unverified(FakeTranscriber):
@@ -626,6 +670,224 @@ class ExecutionTests(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
+# Dispatch transport                                                            #
+# --------------------------------------------------------------------------- #
+
+
+class TransportTests(unittest.TestCase):
+    def test_payload_round_trips_the_dispatch_identity(self):
+        parsed = request()
+        payload = parsed.to_payload()
+        self.assertEqual(payload["idempotencyKey"], "chunk-0007:1")
+        self.assertEqual(worker.ScanRequest.from_payload(payload), parsed)
+
+    def test_a_payload_without_a_key_is_refused(self):
+        payload = request().to_payload()
+        payload.pop("idempotencyKey")
+        with self.assertRaises(worker.RequestError):
+            worker.ScanRequest.from_payload(payload)
+
+
+class DispatchTests(unittest.TestCase):
+    def test_dispatch_replaces_the_local_spawner(self):
+        calls = []
+
+        def dispatch(run_id, parsed):
+            calls.append((run_id, parsed))
+
+        d = deps(dispatch=dispatch, spawn=RecordingSpawner())
+        submitted = worker.ScanSubmitter(d).submit(request())
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], submitted.handle["runId"])
+        self.assertEqual(calls[0][1], request())
+        self.assertEqual(d.spawn.jobs, [])
+
+
+class RestartTests(unittest.TestCase):
+    def test_a_restart_adopts_a_running_run_and_never_respawns_it(self):
+        backing = FakeDict()
+        first = worker.ScanSubmitter(
+            deps(runs=worker.ModalDictRunStore(backing))
+        ).submit(request())
+        run_id = first.handle["runId"]
+
+        store = worker.ModalDictRunStore(backing)
+        record = store.get(run_id)
+        store.put(worker.replace(record, state="running", stage="transcribing"))
+
+        second_deps = deps(
+            runs=worker.ModalDictRunStore(backing),
+            spawn=RecordingSpawner(),
+        )
+        replay = worker.ScanSubmitter(second_deps).submit(request())
+
+        self.assertFalse(replay.created)
+        self.assertEqual(replay.handle["runId"], run_id)
+        self.assertEqual(replay.handle["state"], "running")
+        self.assertEqual(second_deps.spawn.jobs, [])
+
+
+# --------------------------------------------------------------------------- #
+# Observation contract and failure cleanup                                      #
+# --------------------------------------------------------------------------- #
+
+
+class ObservationTests(unittest.TestCase):
+    def _observations(self, **overrides):
+        payload = {
+            "chunkId": "chunk-0007",
+            "sceneCuts": [601.0, 605.0],
+            "loudness": [{"atSec": 601.0, "rmsDbfs": -18.5}],
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_a_valid_object_is_deduplicated_and_rounded(self):
+        cleaned = worker.validate_observations(
+            self._observations(sceneCuts=[601.0, 601.0004, 605.0]),
+            chunk_id="chunk-0007",
+            start_sec=600,
+            end_sec=1230,
+        )
+        self.assertEqual(cleaned["sceneCuts"], [601.0, 605.0])
+        self.assertEqual(cleaned["chunkId"], "chunk-0007")
+
+    def test_a_chunk_mismatch_is_refused(self):
+        with self.assertRaises(worker.DependencyUnavailable):
+            worker.validate_observations(
+                self._observations(chunkId="other"),
+                chunk_id="chunk-0007",
+                start_sec=600,
+                end_sec=1230,
+            )
+
+    def test_a_timestamp_outside_the_chunk_plus_tolerance_is_refused(self):
+        with self.assertRaises(worker.DependencyUnavailable):
+            worker.validate_observations(
+                self._observations(sceneCuts=[597.0]),
+                chunk_id="chunk-0007",
+                start_sec=600,
+                end_sec=1230,
+            )
+        # Exactly two seconds outside is the documented tolerance.
+        worker.validate_observations(
+            self._observations(sceneCuts=[598.0]),
+            chunk_id="chunk-0007",
+            start_sec=600,
+            end_sec=1230,
+        )
+
+    def test_positive_dbfs_is_a_contract_violation(self):
+        with self.assertRaises(worker.DependencyUnavailable):
+            worker.validate_observations(
+                self._observations(
+                    loudness=[{"atSec": 601.0, "rmsDbfs": 3.0}]
+                ),
+                chunk_id="chunk-0007",
+                start_sec=600,
+                end_sec=1230,
+            )
+
+    def test_chat_counts_must_be_integers(self):
+        with self.assertRaises(worker.DependencyUnavailable):
+            worker.validate_observations(
+                self._observations(chat=[{"atSec": 601.0, "count": 1.5}]),
+                chunk_id="chunk-0007",
+                start_sec=600,
+                end_sec=1230,
+            )
+
+    def test_invalid_observations_fail_before_any_upload(self):
+        class BadObservations(FakeObservations):
+            def extract(self, *args, **kwargs):
+                return {
+                    "chunkId": kwargs["chunk_id"],
+                    "sceneCuts": [-1.0],
+                    "loudness": [],
+                }
+
+        d = deps(observations=BadObservations())
+        run_id = worker.ScanSubmitter(d).submit(request()).handle["runId"]
+        worker.execute_run(run_id, request(), d)
+
+        record = d.runs.get(run_id)
+        self.assertEqual(record.state, "failed")
+        self.assertIn("ChunkObservationsSchema", record.error)
+        self.assertEqual(d.uploader.files, {})
+        self.assertEqual(d.uploader.json, {})
+
+
+class CleanupTests(unittest.TestCase):
+    def _run(self, d):
+        run_id = worker.ScanSubmitter(d).submit(request()).handle["runId"]
+        worker.execute_run(run_id, request(), d)
+        return run_id
+
+    def test_a_failed_second_upload_removes_the_first_and_the_partial(self):
+        d = deps(observations=FakeObservations())
+        d.uploader.fail_on = "transcripts/source-abc123/chunk-0007.json"
+        run_id = self._run(d)
+
+        record = d.runs.get(run_id)
+        self.assertEqual(record.state, "failed")
+        self.assertIn(
+            "sources/source-abc123/chunks/chunk-0007/audio.wav",
+            d.uploader.deleted,
+        )
+        self.assertIn(
+            "transcripts/source-abc123/chunk-0007.json",
+            d.uploader.deleted,
+        )
+        self.assertEqual(d.uploader.files, {})
+        self.assertEqual(d.uploader.json, {})
+
+    def test_cancel_during_upload_cleans_up_every_attempted_object(self):
+        d = deps(observations=FakeObservations())
+        run_id = worker.ScanSubmitter(d).submit(request()).handle["runId"]
+
+        def cancel_after_audio(key):
+            if key.endswith("audio.wav"):
+                d.runs.request_cancel(run_id)
+
+        d.uploader.before_upload = cancel_after_audio
+        worker.execute_run(run_id, request(), d)
+
+        self.assertEqual(d.runs.get(run_id).state, "cancelled")
+        self.assertIn(
+            "sources/source-abc123/chunks/chunk-0007/audio.wav",
+            d.uploader.deleted,
+        )
+        self.assertIn(
+            "transcripts/source-abc123/chunk-0007.json",
+            d.uploader.deleted,
+        )
+        self.assertEqual(d.uploader.files, {})
+        self.assertEqual(d.uploader.json, {})
+
+    def test_a_media_bundle_passes_the_video_to_observations(self):
+        class BundleMedia:
+            available = True
+
+            def read_range(self, media, dest_dir):
+                audio = Path(dest_dir) / "audio.wav"
+                audio.write_bytes(b"RIFF")
+                video = Path(dest_dir) / "video.mp4"
+                video.write_bytes(b"VIDEO")
+                return worker.MediaBundle(audio_path=audio, video_path=video)
+
+        observations = FakeObservations()
+        d = deps(media=BundleMedia(), observations=observations)
+        self._run(d)
+
+        call = observations.calls[0]
+        self.assertEqual(call["chunk_id"], "chunk-0007")
+        self.assertEqual(call["end_sec"], 1230)
+        self.assertIsNotNone(call["video_path"])
+        self.assertTrue(str(call["video_path"]).endswith("video.mp4"))
+
+
+# --------------------------------------------------------------------------- #
 # Health                                                                        #
 # --------------------------------------------------------------------------- #
 
@@ -647,6 +909,47 @@ class HealthTests(unittest.TestCase):
     def test_missing_build_id_is_omitted_not_invented(self):
         health = worker.build_health(deps(build_id=None))
         self.assertNotIn("buildId", health)
+
+    def test_missing_observations_keeps_the_worker_not_ready(self):
+        health = worker.build_health(deps(observations=None))
+        self.assertFalse(health["ready"])
+        self.assertFalse(health["pipeline"]["observations"])
+        self.assertEqual(health["pipelineSource"], "measured")
+
+    def test_all_measured_stages_make_the_worker_ready(self):
+        health = worker.build_health(deps(observations=FakeObservations()))
+        self.assertTrue(health["ready"])
+        self.assertEqual(
+            health["pipeline"],
+            {"media": True, "asr": True, "observations": True, "upload": True},
+        )
+
+    def test_a_declared_pipeline_can_attest_the_web_container(self):
+        declared = {stage: True for stage in worker.PIPELINE_STAGES}
+        health = worker.build_health(
+            deps(
+                transcriber=worker.UnavailableTranscriber(),
+                observations=None,
+                pipeline=declared,
+            )
+        )
+        self.assertTrue(health["ready"])
+        self.assertTrue(health["asrRemote"])
+        self.assertEqual(health["pipelineSource"], "declared")
+
+    def test_a_declared_false_stage_blocks_readiness(self):
+        declared = {stage: True for stage in worker.PIPELINE_STAGES}
+        declared["observations"] = False
+        health = worker.build_health(
+            deps(observations=None, pipeline=declared)
+        )
+        self.assertFalse(health["ready"])
+
+    def test_required_stages_can_be_narrowed_for_a_transcript_only_worker(self):
+        health = worker.build_health(
+            deps(observations=None, required_stages=("media", "asr", "upload"))
+        )
+        self.assertTrue(health["ready"])
 
 
 # --------------------------------------------------------------------------- #

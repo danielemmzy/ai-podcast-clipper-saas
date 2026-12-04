@@ -32,6 +32,14 @@ function healthy(overrides: Partial<Health> = {}): Health {
     buildId: "build-7",
     modelId: "whisper-small-int8",
     volumeWarm: true,
+    ready: true,
+    pipeline: {
+      media: true,
+      asr: true,
+      observations: true,
+      upload: true,
+    },
+    pipelineSource: "measured",
     ...overrides,
   };
 }
@@ -155,6 +163,65 @@ test("a cold volume is only a problem when explicitly required", () => {
     requireVolumeWarm: true,
   });
   assert.equal(unknown.ok, false);
+});
+
+test("a worker that reports itself unready is refused", () => {
+  const verdict = assessReadiness(
+    healthy({
+      ready: false,
+      asrRemote: false,
+      pipeline: {
+        media: true,
+        asr: false,
+        observations: false,
+        upload: false,
+      },
+    }),
+  );
+
+  assert.equal(verdict.ok, false);
+  assert.match(verdict.reasons.join("; "), /not report the chunk pipeline/);
+  assert.match(
+    verdict.reasons.join("; "),
+    /pipeline stages are not ready: asr, observations, upload/,
+  );
+});
+
+test("a missing ready flag is treated as not ready", () => {
+  const verdict = assessReadiness(healthy({ ready: undefined }));
+  assert.equal(verdict.ok, false);
+  assert.match(verdict.reasons.join("; "), /not report the chunk pipeline/);
+});
+
+test("a missing pipeline map is a refusal, not an assumption", () => {
+  const verdict = assessReadiness(healthy({ pipeline: undefined }));
+  assert.equal(verdict.ok, false);
+  assert.match(verdict.reasons.join("; "), /pipeline readiness is missing/);
+});
+
+test("a contradictory ready flag cannot hide an unready stage", () => {
+  const verdict = assessReadiness(
+    healthy({
+      ready: true,
+      pipeline: {
+        media: true,
+        asr: true,
+        observations: false,
+        upload: true,
+      },
+    }),
+  );
+  assert.equal(verdict.ok, false);
+  assert.match(verdict.reasons.join("; "), /observations/);
+});
+
+test("the pipeline gate can be waived only explicitly", () => {
+  const legacy = healthy({ ready: undefined, pipeline: undefined });
+  assert.equal(assessReadiness(legacy).ok, false);
+  assert.deepEqual(assessReadiness(legacy, { requirePipeline: false }), {
+    ok: true,
+    reasons: [],
+  });
 });
 
 /* ------------------------------------------------------------ withReadiness */

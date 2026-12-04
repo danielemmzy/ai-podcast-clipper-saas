@@ -57,8 +57,9 @@ The remaining worker work (T-015/T-019/T-020/T-021) is sequenced separately in
 [`docs/WORKER-MILESTONE-PLAN.md`](docs/WORKER-MILESTONE-PLAN.md). Phase 0 is
 offline and needs no approval; the first GPU run needs O-01 and O-06. **Phase 0
 is now implemented and tested offline** (contracts, workflow order, ambiguous
-dispatch adoption, producer, `chunk_worker.py` skeleton); GPU transcription is
-still interfaces only.
+dispatch adoption, producer, `chunk_worker.py` lifecycle, `worker_pipeline.py`
+media/ASR/observation/upload stages, separate `modal_chunk_worker.py` app); the
+GPU app is packaged but not deployed, so no chunk has run.
 
 ## 3. Batching rules
 

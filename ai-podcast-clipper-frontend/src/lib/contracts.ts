@@ -376,6 +376,28 @@ export type RenderRequest = z.infer<typeof RenderRequestSchema>;
 
 /* ------------------------------------------------------------------ health */
 
+/**
+ * The stages a chunk needs. The worker reports each one separately so a
+ * reachable service cannot be mistaken for a working pipeline: a skeleton
+ * container can answer `/v1/health` while every paid stage is a placeholder.
+ */
+export const PIPELINE_STAGES = [
+  "media",
+  "asr",
+  "observations",
+  "upload",
+] as const;
+export const PipelineStageSchema = z.enum(PIPELINE_STAGES);
+export type PipelineStage = z.infer<typeof PipelineStageSchema>;
+
+export const HealthPipelineSchema = z.object({
+  media: z.boolean(),
+  asr: z.boolean(),
+  observations: z.boolean(),
+  upload: z.boolean(),
+});
+export type HealthPipeline = z.infer<typeof HealthPipelineSchema>;
+
 export const HealthSchema = z.object({
   ffmpeg: z.boolean(),
   ffprobe: z.boolean(),
@@ -394,6 +416,19 @@ export const HealthSchema = z.object({
   modelId: z.string().min(1).optional(),
   /** Whether the model cache volume is warm. A cold start is paid time. */
   volumeWarm: z.boolean().optional(),
+  /**
+   * The worker's own answer to "could a chunk complete right now?". Optional for
+   * backward compatibility with older containers, but the readiness gate treats
+   * a missing value as not ready.
+   */
+  ready: z.boolean().optional(),
+  /**
+   * Per-stage readiness. `measured` on the GPU container (it has the real
+   * implementations), `declared` on the web container (an operator attestation
+   * after the GPU image is deployed and verified).
+   */
+  pipeline: HealthPipelineSchema.optional(),
+  pipelineSource: z.enum(["measured", "declared"]).optional(),
 });
 export type Health = z.infer<typeof HealthSchema>;
 

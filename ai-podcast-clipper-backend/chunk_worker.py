@@ -17,18 +17,17 @@ What is implemented (and tested without a GPU):
   * measured usage: GPU seconds and compute seconds come from a clock, and a run
     with no positive measurement fails instead of reporting zero.
 
-What is deliberately **not** implemented:
+This module is still the lifecycle half. The real stages live in
+``worker_pipeline.py`` and are injected through the interfaces below
+(:class:`MediaReader`, :class:`Transcriber`, :class:`ObservationExtractor`,
+:class:`ArtifactUploader`). The ``Unavailable*`` placeholders remain the default,
+so importing or deploying this module cannot spend money or invent a
+``ScanResult``.
 
-  * real media access, transcription, scene/loudness extraction and upload. They
-    are interfaces (:class:`MediaReader`, :class:`Transcriber`,
-    :class:`ObservationExtractor`, :class:`ArtifactUploader`) with
-    ``Unavailable*`` placeholders that raise :class:`DependencyUnavailable`.
-  * ``/v1/health`` therefore reports ``asrRemote: false`` until a real
-    transcriber is injected, and the Node readiness gate refuses to dispatch.
-
-Nothing in the placeholder path can invent a ``ScanResult``: without a
-transcriber the run fails with a readable error and no usage figures. Deploying
-the skeleton is safe because it cannot spend money.
+``/v1/health`` separates service availability from pipeline readiness. It
+reports ``ready: false`` unless every stage in ``PIPELINE_STAGES`` is measured
+(GPU container) or explicitly attested (web container after deployment). The
+Node preflight refuses a worker that is not ready.
 
 Keep the module importable with only the standard library: FastAPI is imported
 inside :func:`create_app`, so hash and lifecycle tests run on a bare Python.
@@ -74,6 +73,17 @@ DEFAULT_GPU = "L40S"
 GPU_TYPES = ("L40S", "T4")
 MAX_ERROR_CHARS = 300
 RUN_ID_PREFIX = "run_"
+
+#: The stages a real chunk needs. Health is only ``ready`` when every one of
+#: these is either measured (GPU container) or explicitly attested (web
+#: container after the GPU image has been verified).
+PIPELINE_STAGES = ("media", "asr", "observations", "upload")
+
+#: Mirrors ``ChunkObservationsSchema`` in ``contracts.ts``.
+OBSERVATION_RANGE_TOLERANCE_SEC = 2.0
+MAX_SCENE_CUTS = 5_000
+MAX_LOUDNESS_SAMPLES = 50_000
+MAX_CHAT_BUCKETS = 50_000
 
 
 class RequestError(ValueError):
@@ -153,6 +163,35 @@ class ScanRequest:
     asr: str
     approval_id: str | None
     idempotency_key: str
+
+    def to_payload(self) -> dict[str, Any]:
+        """The ``ScanChunkRequest`` body plus the internal dispatch identity.
+
+        The HTTP body carries the key in a header. Modal's GPU method receives a
+        dict instead, so the key travels with it. ``validate_scan_request``
+        ignores the extra field on the way back in.
+        """
+
+        payload: dict[str, Any] = {
+            "sourceId": self.source_id,
+            "chunkId": self.chunk_id,
+            "source": dict(self.source),
+            "startSec": self.start_sec,
+            "endSec": self.end_sec,
+            "asr": self.asr,
+            "idempotencyKey": self.idempotency_key,
+        }
+        if self.section_id is not None:
+            payload["sectionId"] = self.section_id
+        if self.approval_id is not None:
+            payload["approvalId"] = self.approval_id
+        return payload
+
+    @classmethod
+    def from_payload(cls, payload: Any) -> "ScanRequest":
+        if not isinstance(payload, dict):
+            raise RequestError(400, "payload must be a JSON object")
+        return validate_scan_request(payload, payload.get("idempotencyKey"))
 
 
 def _require_str(payload: dict[str, Any], key: str) -> str:
@@ -518,16 +557,30 @@ class MediaRange:
         return self.end_sec - self.start_sec
 
 
+@dataclass(frozen=True)
+class MediaBundle:
+    """What a ranged read produced.
+
+    Audio is always present. Video is optional: an audio-only source (or a
+    source whose video extraction failed) still yields a valid transcript and a
+    loudness-only observations object.
+    """
+
+    audio_path: Path
+    video_path: Path | None = None
+
+
 class MediaReader(Protocol):
     """Fetch just the requested range and produce a mono WAV.
 
     Real implementations must never download the whole object: use a ranged
-    ``GetObject`` or ``ffmpeg -ss/-t`` against a presigned URL.
+    ``GetObject`` or ``ffmpeg -ss/-t`` against a presigned URL. Returning a bare
+    ``Path`` is still accepted for older fakes.
     """
 
     available: bool
 
-    def read_range(self, media: MediaRange, dest_dir: Path) -> Path:
+    def read_range(self, media: MediaRange, dest_dir: Path) -> Path | MediaBundle:
         ...
 
 
@@ -559,12 +612,22 @@ class Transcriber(Protocol):
 
 
 class ObservationExtractor(Protocol):
-    """Scene cuts and loudness samples, in global seconds."""
+    """Scene cuts and loudness samples, in global seconds.
+
+    ``video_path`` is ``None`` for an audio-only source. The extractor must
+    still return a valid ``ChunkObservations`` object (empty ``sceneCuts``).
+    """
 
     available: bool
 
     def extract(
-        self, media_path: Path, *, start_sec: float
+        self,
+        media_path: Path,
+        *,
+        start_sec: float,
+        end_sec: float,
+        chunk_id: str,
+        video_path: Path | None = None,
     ) -> dict[str, Any]:
         ...
 
@@ -576,6 +639,10 @@ class ArtifactUploader(Protocol):
         ...
 
     def upload_json(self, payload: dict[str, Any], key: str) -> None:
+        ...
+
+    def delete(self, key: str) -> None:
+        """Best-effort removal of a partially uploaded run."""
         ...
 
 
@@ -623,6 +690,11 @@ class UnavailableUploader:
             "artifact upload is not implemented: inject an ArtifactUploader"
         )
 
+    def delete(self, key: str) -> None:
+        raise DependencyUnavailable(
+            "artifact cleanup is not implemented: inject an ArtifactUploader"
+        )
+
 
 # --------------------------------------------------------------------------- #
 # Dependencies and measured usage                                               #
@@ -643,9 +715,22 @@ class WorkerDeps:
     spawn: Callable[[Callable[[], None]], None] = field(
         default_factory=lambda: ThreadSpawner()
     )
+    #: Modal wiring: when set, it replaces ``spawn`` and is called with the run
+    #: id and the validated request. The GPU function reads the run back from
+    #: the durable store; it is never passed live objects.
+    dispatch: Callable[[str, ScanRequest], None] | None = None
     gpu: str = DEFAULT_GPU
     build_id: str | None = None
+    #: Declared model identity for a web container that cannot load WhisperX.
+    #: The GPU container reports the loaded transcriber's value instead.
+    model_id: str | None = None
     volume_warm: bool = False
+    #: Operator attestation for a CPU container that cannot measure the GPU
+    #: stages. When present it is authoritative for the stages it names; the
+    #: GPU container leaves it ``None`` and reports measured availability.
+    pipeline: dict[str, bool] | None = None
+    #: Health is ``ready`` only when every one of these stages is true.
+    required_stages: tuple[str, ...] = PIPELINE_STAGES
 
 
 class ThreadSpawner:
@@ -867,13 +952,204 @@ class ScanSubmitter:
                 handle=(existing or record).handle(), created=False
             )
 
-        self.deps.spawn(lambda: execute_run(run_id, request, self.deps))
+        if self.deps.dispatch is not None:
+            # Modal: the web container must not run the GPU work itself.
+            self.deps.dispatch(run_id, request)
+        else:
+            self.deps.spawn(lambda: execute_run(run_id, request, self.deps))
         return SubmitResult(handle=record.handle(), created=True)
+
+
+# --------------------------------------------------------------------------- #
+# Observation contract (mirrors ChunkObservationsSchema)                        #
+# --------------------------------------------------------------------------- #
+
+
+def normalise_dbfs(dbfs: float) -> float:
+    """Map dBFS to 0..1 with the same floor ``signals.ts`` uses."""
+
+    if not math.isfinite(dbfs) or dbfs <= -60.0:
+        return 0.0
+    if dbfs >= 0.0:
+        return 1.0
+    return min(1.0, max(0.0, (dbfs + 60.0) / 60.0))
+
+
+def rms_peak_normalised(loudness: list[dict[str, Any]] | None) -> float:
+    """The 0..1 persisted peak; Node remains authoritative for ranking."""
+
+    values: list[float] = []
+    for sample in loudness or []:
+        if not isinstance(sample, dict):
+            continue
+        if _is_number(sample.get("rmsDbfs")):
+            values.append(float(sample["rmsDbfs"]))
+    if not values:
+        return 0.0
+    return round3(normalise_dbfs(max(values)))
+
+
+def observations_problems(
+    observations: Any,
+    *,
+    chunk_id: str,
+    start_sec: float,
+    end_sec: float,
+) -> list[str]:
+    """Return every way ``observations`` would fail ``ChunkObservationsSchema``.
+
+    The ±2 s window is the same one ``summariseChunkObservations`` enforces. A
+    timestamp outside the chunk is a bug, not something to filter silently.
+    """
+
+    if not isinstance(observations, dict):
+        return ["observations must be an object"]
+
+    problems: list[str] = []
+    if observations.get("chunkId") != chunk_id:
+        problems.append(
+            f"chunkId must be {chunk_id!r}, got {observations.get('chunkId')!r}"
+        )
+
+    lower = start_sec - OBSERVATION_RANGE_TOLERANCE_SEC
+    upper = end_sec + OBSERVATION_RANGE_TOLERANCE_SEC
+
+    cuts = observations.get("sceneCuts")
+    if not isinstance(cuts, list):
+        problems.append("sceneCuts must be an array")
+    elif len(cuts) > MAX_SCENE_CUTS:
+        problems.append(f"sceneCuts exceeds {MAX_SCENE_CUTS} entries")
+    else:
+        for index, cut in enumerate(cuts):
+            if not _is_number(cut) or float(cut) < 0:
+                problems.append(f"sceneCuts[{index}] must be finite and >= 0")
+            elif not lower <= float(cut) <= upper:
+                problems.append(
+                    f"sceneCuts[{index}] at {cut} is outside "
+                    f"[{start_sec}, {end_sec}]"
+                )
+
+    loudness = observations.get("loudness")
+    if not isinstance(loudness, list):
+        problems.append("loudness must be an array")
+    elif len(loudness) > MAX_LOUDNESS_SAMPLES:
+        problems.append(f"loudness exceeds {MAX_LOUDNESS_SAMPLES} entries")
+    else:
+        for index, sample in enumerate(loudness):
+            if not isinstance(sample, dict):
+                problems.append(f"loudness[{index}] must be an object")
+                continue
+            at_sec = sample.get("atSec")
+            if not _is_number(at_sec) or float(at_sec) < 0:
+                problems.append(f"loudness[{index}].atSec must be finite and >= 0")
+            elif not lower <= float(at_sec) <= upper:
+                problems.append(
+                    f"loudness[{index}].atSec at {at_sec} is outside "
+                    f"[{start_sec}, {end_sec}]"
+                )
+            rms = sample.get("rmsDbfs")
+            if not _is_number(rms) or float(rms) > 0:
+                problems.append(f"loudness[{index}].rmsDbfs must be finite and <= 0")
+
+    chat = observations.get("chat")
+    if chat is not None:
+        if not isinstance(chat, list):
+            problems.append("chat must be an array when present")
+        elif len(chat) > MAX_CHAT_BUCKETS:
+            problems.append(f"chat exceeds {MAX_CHAT_BUCKETS} entries")
+        else:
+            for index, bucket in enumerate(chat):
+                if not isinstance(bucket, dict):
+                    problems.append(f"chat[{index}] must be an object")
+                    continue
+                at_sec = bucket.get("atSec")
+                if not _is_number(at_sec) or float(at_sec) < 0:
+                    problems.append(
+                        f"chat[{index}].atSec must be finite and >= 0"
+                    )
+                elif not lower <= float(at_sec) <= upper:
+                    problems.append(
+                        f"chat[{index}].atSec at {at_sec} is outside "
+                        f"[{start_sec}, {end_sec}]"
+                    )
+                count = bucket.get("count")
+                if not _is_int(count) or count < 0:
+                    problems.append(
+                        f"chat[{index}].count must be a non-negative integer"
+                    )
+
+    return problems
+
+
+def validate_observations(
+    observations: Any,
+    *,
+    chunk_id: str,
+    start_sec: float,
+    end_sec: float,
+) -> dict[str, Any]:
+    """Validate and canonicalise observations before they can be uploaded."""
+
+    problems = observations_problems(
+        observations,
+        chunk_id=chunk_id,
+        start_sec=start_sec,
+        end_sec=end_sec,
+    )
+    if problems:
+        raise DependencyUnavailable(
+            "observations violate ChunkObservationsSchema: " + "; ".join(problems)
+        )
+
+    assert isinstance(observations, dict)
+    cleaned: dict[str, Any] = {
+        "chunkId": chunk_id,
+        "sceneCuts": sorted(
+            {
+                round3(float(cut))
+                for cut in observations.get("sceneCuts", [])
+            }
+        ),
+        "loudness": [
+            {
+                "atSec": round3(float(sample["atSec"])),
+                "rmsDbfs": round3(float(sample["rmsDbfs"])),
+            }
+            for sample in observations.get("loudness", [])
+        ],
+    }
+    chat = observations.get("chat")
+    if chat is not None:
+        cleaned["chat"] = [
+            {
+                "atSec": round3(float(bucket["atSec"])),
+                "count": int(bucket["count"]),
+            }
+            for bucket in chat
+        ]
+    return cleaned
 
 
 # --------------------------------------------------------------------------- #
 # Execution                                                                     #
 # --------------------------------------------------------------------------- #
+
+
+def _cleanup_uploads(deps: WorkerDeps, keys: list[str]) -> None:
+    """Remove artifacts from a run that will not reach ``done``.
+
+    Best effort: a cleanup failure must not replace the original error, and an
+    object that was never created is a no-op for S3.
+    """
+
+    deleter = getattr(deps.uploader, "delete", None)
+    if deleter is None:
+        return
+    for key in keys:
+        try:
+            deleter(key)
+        except Exception:
+            pass
 
 
 def _publish(
@@ -961,6 +1237,10 @@ def execute_run(run_id: str, request: ScanRequest, deps: WorkerDeps) -> None:
     Every stage boundary publishes progress and checks the cancel flag. A
     cancellation stops *further* work; it cannot refund GPU time already spent,
     which the review UI must say explicitly.
+
+    Artifact writes are treated as a transaction: a partial upload, a cancel
+    after upload, or a final contract failure removes what was written, so a
+    retry never adopts half a run.
     """
 
     record = deps.runs.get(run_id)
@@ -969,6 +1249,7 @@ def execute_run(run_id: str, request: ScanRequest, deps: WorkerDeps) -> None:
 
     started = deps.monotonic()
     stage_seconds: list[float] = []
+    uploaded: list[str] = []
     _publish(deps, run_id, state="running", progress=0.02, stage="fetching")
     if _cancel_requested(deps, run_id):
         return
@@ -983,7 +1264,18 @@ def execute_run(run_id: str, request: ScanRequest, deps: WorkerDeps) -> None:
             )
 
             stage_start = deps.monotonic()
-            audio_path = deps.media.read_range(media, dest)
+            read = deps.media.read_range(media, dest)
+            if isinstance(read, MediaBundle):
+                audio_path = read.audio_path
+                video_path = read.video_path
+            else:
+                # Backward compatible with fakes that returned a bare Path.
+                audio_path = Path(read)
+                video_path = None
+            if not audio_path.exists() or audio_path.stat().st_size <= 0:
+                raise DependencyUnavailable(
+                    "media reader produced no audio for the requested range"
+                )
             stage_seconds.append(deps.monotonic() - stage_start)
             _publish(deps, run_id, progress=0.2, stage="transcribing")
             if _cancel_requested(deps, run_id):
@@ -1005,8 +1297,18 @@ def execute_run(run_id: str, request: ScanRequest, deps: WorkerDeps) -> None:
             stage_start = deps.monotonic()
             observations: dict[str, Any] | None = None
             if deps.observations is not None and deps.observations.available:
-                observations = deps.observations.extract(
-                    audio_path, start_sec=request.start_sec
+                raw_observations = deps.observations.extract(
+                    audio_path,
+                    start_sec=request.start_sec,
+                    end_sec=request.end_sec,
+                    chunk_id=request.chunk_id,
+                    video_path=video_path,
+                )
+                observations = validate_observations(
+                    raw_observations,
+                    chunk_id=request.chunk_id,
+                    start_sec=request.start_sec,
+                    end_sec=request.end_sec,
                 )
             stage_seconds.append(deps.monotonic() - stage_start)
 
@@ -1023,7 +1325,8 @@ def execute_run(run_id: str, request: ScanRequest, deps: WorkerDeps) -> None:
                 "sourceId": request.source_id,
                 "startSec": request.start_sec,
                 "endSec": request.end_sec,
-                "model": transcript.get("model") or deps.transcriber.model_id,
+                "model": transcript.get("model")
+                or getattr(deps.transcriber, "model_id", ""),
                 "words": clean_words(transcript.get("words")),
             }
 
@@ -1039,17 +1342,21 @@ def execute_run(run_id: str, request: ScanRequest, deps: WorkerDeps) -> None:
 
             audio_duration = float(transcript["audioDurationSec"])
             verified = bool(transcript.get("verified"))
+            audio_bytes = int(audio_path.stat().st_size)
 
-            gpu_seconds = deps.monotonic() - started
-            usage = measured_usage(
+            # A provisional measurement lets us refuse an invalid result before
+            # spending an upload. It is replaced by the final measurement that
+            # includes upload time.
+            provisional_usage = measured_usage(
                 audio_duration_sec=audio_duration,
                 stage_seconds=stage_seconds,
-                gpu_seconds=gpu_seconds,
+                gpu_seconds=deps.monotonic() - started,
             )
 
             artifacts: dict[str, Any] = {
                 "audioKey": audio_key,
-                "audioDurationSec": usage["audioDurationSec"],
+                "audioDurationSec": provisional_usage["audioDurationSec"],
+                "audioBytes": audio_bytes,
                 "transcriptKey": transcript_key,
                 "transcriptHash": digest,
                 "wordCount": len(words),
@@ -1057,10 +1364,52 @@ def execute_run(run_id: str, request: ScanRequest, deps: WorkerDeps) -> None:
             }
             if observations is not None:
                 artifacts["observationsKey"] = observations_key
-                scenes = observations.get("scenes")
-                if isinstance(scenes, list):
-                    artifacts["sceneCount"] = len(scenes)
+                artifacts["sceneCount"] = len(observations["sceneCuts"])
+                artifacts["rmsPeak"] = rms_peak_normalised(
+                    observations.get("loudness")
+                )
 
+            # Never upload a result the orchestrator's parser would reject. A
+            # bad GPU label or zero word count is a worker bug; failing here
+            # leaves no objects behind.
+            validate_scan_result(
+                {
+                    "chunkId": request.chunk_id,
+                    "candidateCount": 0,
+                    "modelId": model_id,
+                    "gpu": deps.gpu,
+                    **provisional_usage,
+                    "artifacts": artifacts,
+                }
+            )
+
+            if _cancel_requested(deps, run_id):
+                return
+
+            # Register the key before the write so a partial object is cleaned
+            # up when the write raises.
+            uploaded.append(audio_key)
+            deps.uploader.upload_file(audio_path, audio_key)
+            uploaded.append(transcript_key)
+            deps.uploader.upload_json(
+                {**canonical, "hash": digest, "words": words},
+                transcript_key,
+            )
+            if observations is not None:
+                uploaded.append(observations_key)
+                deps.uploader.upload_json(observations, observations_key)
+
+            # A cancel that arrived while the uploads ran must not be
+            # overwritten by a "done" write, and its objects are cleaned up.
+            if _cancel_requested(deps, run_id):
+                _cleanup_uploads(deps, uploaded)
+                return
+
+            usage = measured_usage(
+                audio_duration_sec=audio_duration,
+                stage_seconds=stage_seconds,
+                gpu_seconds=deps.monotonic() - started,
+            )
             result = {
                 "chunkId": request.chunk_id,
                 "candidateCount": 0,
@@ -1069,27 +1418,11 @@ def execute_run(run_id: str, request: ScanRequest, deps: WorkerDeps) -> None:
                 **usage,
                 "artifacts": artifacts,
             }
-
-            # Never upload or publish a result the orchestrator's parser would
-            # reject. A bad GPU label or a zero word count is a worker bug, and
-            # failing the run is safer than leaving unusable artifacts behind.
             validate_scan_result(result)
-
-            deps.uploader.upload_file(audio_path, audio_key)
-            deps.uploader.upload_json(
-                {**canonical, "hash": digest, "words": words},
-                transcript_key,
-            )
-            if observations is not None:
-                deps.uploader.upload_json(observations, observations_key)
-
-            # Final cancel check: a cancel that arrived while the last stage ran
-            # must not be overwritten by a "done" write.
-            if _cancel_requested(deps, run_id):
-                return
 
             _publish(deps, run_id, state="done", progress=1.0, stage="done", result=result)
     except DependencyUnavailable as error:
+        _cleanup_uploads(deps, uploaded)
         _publish(
             deps,
             run_id,
@@ -1098,6 +1431,7 @@ def execute_run(run_id: str, request: ScanRequest, deps: WorkerDeps) -> None:
             error=redact(str(error)),
         )
     except Exception as error:  # pragma: no cover - defensive
+        _cleanup_uploads(deps, uploaded)
         _publish(
             deps,
             run_id,
@@ -1123,12 +1457,36 @@ def _disk_free_mb() -> int:
 def build_health(deps: WorkerDeps) -> dict[str, Any]:
     """``/v1/health`` without loading a model or touching the network.
 
-    ``asrRemote`` reflects whether a real transcriber is injected, not whether a
-    GPU exists somewhere. The Node readiness gate refuses when it is false, which
-    is what stops a skeleton deployment from burning attempts.
+    Availability and readiness are separate. ``ffmpeg``/``ffprobe``/``asrRemote``
+    answer "is the service alive"; ``ready`` and ``pipeline`` answer "could a
+    chunk actually complete". A skeleton deployment is available but not ready.
+
+    The web container cannot load WhisperX, so it may carry an operator
+    attestation in ``deps.pipeline`` (set only after the GPU image is deployed
+    and verified). Without that attestation the placeholders keep every stage
+    false and the Node preflight refuses to dispatch.
     """
 
-    transcriber_ready = bool(getattr(deps.transcriber, "available", False))
+    measured = {
+        "media": bool(getattr(deps.media, "available", False)),
+        "asr": bool(getattr(deps.transcriber, "available", False)),
+        "observations": deps.observations is not None
+        and bool(getattr(deps.observations, "available", False)),
+        "upload": bool(getattr(deps.uploader, "available", False)),
+    }
+    if deps.pipeline is None:
+        pipeline = measured
+        source = "measured"
+    else:
+        pipeline = {
+            stage: bool(deps.pipeline.get(stage, measured[stage]))
+            for stage in PIPELINE_STAGES
+        }
+        source = "declared"
+
+    required = deps.required_stages or ()
+    ready = all(pipeline.get(stage, False) for stage in required)
+
     health: dict[str, Any] = {
         "ffmpeg": shutil.which("ffmpeg") is not None,
         "ffprobe": shutil.which("ffprobe") is not None,
@@ -1137,9 +1495,13 @@ def build_health(deps: WorkerDeps) -> dict[str, Any]:
         "fonts": False,
         "diskFreeMb": _disk_free_mb(),
         "asrLocal": False,
-        "asrRemote": transcriber_ready,
-        "modelId": getattr(deps.transcriber, "model_id", "unconfigured"),
+        "asrRemote": pipeline["asr"],
+        "modelId": deps.model_id
+        or getattr(deps.transcriber, "model_id", "unconfigured"),
         "volumeWarm": bool(deps.volume_warm),
+        "pipeline": pipeline,
+        "pipelineSource": source,
+        "ready": ready,
     }
     if deps.build_id:
         health["buildId"] = deps.build_id
@@ -1208,7 +1570,7 @@ def create_app(deps: WorkerDeps | None = None) -> Any:
             # Never echo the token or the header value.
             raise HTTPException(status_code=401, detail="unauthorized")
 
-    app = FastAPI(title="chunk-worker", version="0.1.0-skeleton")
+    app = FastAPI(title="chunk-worker", version="0.2.0-pipeline")
 
     @app.get("/v1/health")
     def health(

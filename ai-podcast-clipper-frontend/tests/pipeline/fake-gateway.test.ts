@@ -170,4 +170,12 @@ test("health reports the measured disk situation honestly", async () => {
   assert.equal(health.diskFreeMb, 1_034);
   assert.equal(health.ffmpeg, true);
   assert.equal(health.ytdlp, false);
+  // The fake answers, but it is honest that no stage can run.
+  assert.equal(health.ready, false);
+  assert.deepEqual(health.pipeline, {
+    media: false,
+    asr: false,
+    observations: false,
+    upload: false,
+  });
 });

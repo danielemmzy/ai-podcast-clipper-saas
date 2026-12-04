@@ -106,6 +106,14 @@ const HEALTH: Health = {
   buildId: "build-7",
   modelId: "whisper-small-int8",
   volumeWarm: true,
+  ready: true,
+  pipeline: {
+    media: true,
+    asr: true,
+    observations: true,
+    upload: true,
+  },
+  pipelineSource: "measured",
 };
 
 /* ------------------------------------------------------------------- tests */

@@ -11,7 +11,8 @@
  * wasted.
  */
 
-import type { Health } from "../lib/contracts.ts";
+import type { Health, PipelineStage } from "../lib/contracts.ts";
+import { PIPELINE_STAGES } from "../lib/contracts.ts";
 import { MiB } from "../lib/pipeline/disk.ts";
 import { preflightDisk } from "../lib/pipeline/disk.ts";
 import { GatewayUnavailableError } from "./gateway.ts";
@@ -24,6 +25,12 @@ export interface ReadinessOptions {
   requireDisk?: boolean;
   /** Require buildId and modelId so a stale image cannot serve silently. Default true. */
   requireIdentity?: boolean;
+  /**
+   * Require every chunk stage to be ready. Default true. A service that answers
+   * health but cannot fetch, transcribe, observe or upload is not ready — it
+   * would claim a chunk and fail after spending time.
+   */
+  requirePipeline?: boolean;
 }
 
 export interface ReadinessVerdict {
@@ -48,11 +55,30 @@ export function assessReadiness(
   const requireDisk = options.requireDisk ?? true;
   const requireIdentity = options.requireIdentity ?? true;
   const requireVolumeWarm = options.requireVolumeWarm ?? false;
+  const requirePipeline = options.requirePipeline ?? true;
   const reasons: string[] = [];
 
   if (!health.ffmpeg) reasons.push("ffmpeg is missing");
   if (!health.ffprobe) reasons.push("ffprobe is missing");
   if (!health.asrRemote) reasons.push("remote ASR is not available");
+
+  if (requirePipeline) {
+    if (health.ready !== true) {
+      reasons.push("the worker does not report the chunk pipeline as ready");
+    }
+
+    const pipeline = health.pipeline;
+    if (pipeline === undefined) {
+      reasons.push("pipeline readiness is missing from /v1/health");
+    } else {
+      const unready = PIPELINE_STAGES.filter(
+        (stage: PipelineStage) => pipeline[stage] !== true,
+      );
+      if (unready.length > 0) {
+        reasons.push(`pipeline stages are not ready: ${unready.join(", ")}`);
+      }
+    }
+  }
 
   if (requireIdentity) {
     if (health.buildId === undefined) reasons.push("buildId is missing from /v1/health");

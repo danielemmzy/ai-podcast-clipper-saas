@@ -1,8 +1,8 @@
 # First controlled run — one 60-second chunk
 
-Status: **procedure only.** Nothing here has been executed. It is the checklist
-for the first time the worker is allowed to spend money, and every step that
-spends is gated.
+Status: **procedure only.** Nothing here has been executed. The pipeline app is
+implemented in `modal_chunk_worker.py` + `worker_pipeline.py` but is **not**
+deployed; §1.1 is the deployment attestation. Every step that spends is gated.
 
 Read with:
 
@@ -17,12 +17,15 @@ Read with:
 Proves, on a real GPU:
 
 1. the worker fetches **only** the requested range, not the whole object;
-2. audio extraction, transcription and artifact upload succeed end to end;
+2. audio extraction, transcription, scene/loudness observation and artifact
+   upload succeed end to end;
 3. the returned `ScanResult` validates against `ScanResultSchema` — including
-   `verified`, `gpuSeconds`, `computeSeconds`, `realtimeFactor`, `modelId`
-   and `gpu`;
-4. measured spend is recorded **before** the chunk completes;
-5. a replay of the same key returns the same run and does not charge again.
+   `verified`, `audioBytes`, `sceneCount`, `rmsPeak`, `gpuSeconds`,
+   `computeSeconds`, `realtimeFactor`, `modelId` and `gpu`;
+4. the uploaded `ChunkObservations` object validates against
+   `ChunkObservationsSchema` and its timestamps are global;
+5. measured spend is recorded **before** the chunk completes;
+6. a replay of the same key returns the same run and does not charge again.
 
 Does **not** prove:
 
@@ -30,7 +33,7 @@ Does **not** prove:
   10-minute chunk);
 - section batching or warm-container reuse (Phase 3);
 - URL ingestion (stays disabled);
-- scene/loudness extraction (separate approval, Phase 2).
+- live Twitch chat (separate gate, `docs/TWITCH-CHAT-VERIFICATION.md`).
 
 ---
 
@@ -49,11 +52,51 @@ Also required:
   the orchestrator's gateway config.
 - `WORKER_GPU=L40S` (or `T4`), matching the rate the ledger will price.
 - `WORKER_BUILD_ID` set, so the readiness check can prove the image identity.
+- **The full pipeline image is deployed**, not the lifecycle skeleton: the app
+  in `modal_chunk_worker.py` with `worker_pipeline.py`, and the GPU class has
+  passed the checklist in §1.1.
+- **`WORKER_PIPELINE_READY=1` is set on the web container** only after §1.1 is
+  complete. This is an operator attestation, not a measurement. Without it the
+  web container reports `ready: false` and the preflight refuses — correct.
 - The chunk's audio is already in object storage at
   `sources/<sourceId>/original`. Nothing is downloaded from a URL.
 
 Do **not** proceed if any of these is missing. Do not invent a period, raise the
 cap, or reuse an approval.
+
+### 1.1 Deployment checklist (operator, before O-06)
+
+This list is **not** executed by this milestone. It is the evidence required to
+set `WORKER_PIPELINE_READY=1`. Nothing here invokes a chunk or a GPU method.
+
+The attestation is read at container start, so it is a two-deploy sequence:
+
+```
+# 1) deploy with identity but no attestation
+WORKER_BUILD_ID=<build-id> modal deploy modal_chunk_worker.py
+
+# 2) after the evidence row below, redeploy with the attestation
+WORKER_BUILD_ID=<build-id> WORKER_PIPELINE_READY=1 modal deploy modal_chunk_worker.py
+```
+
+1. The first deploy succeeds and the image build finishes with `ffmpeg`,
+   `ffprobe`, `libcudnn8`, `whisperx` and `boto3` installed.
+2. The deploy log shows the expected `WORKER_GPU` and `ASR_MODEL`; the image
+   contains `chunk_worker.py` and `worker_pipeline.py` (not `main.py`).
+3. `GET /v1/health` on the deployed web endpoint returns:
+   - `ffmpeg` and `ffprobe` true;
+   - `buildId` and `modelId` non-empty;
+   - `pipelineSource: "declared"` and all four stages true **only after** the
+     second deploy with `WORKER_PIPELINE_READY=1`.
+4. On the **first** deploy, the same endpoint reports `ready: false` and at
+   least one stage false. That refusal is the pre-attestation proof. Do not
+   proceed if it reports ready.
+5. The GPU class starts once with a health-only method **only if** a later,
+   separately approved smoke test allows it. This milestone does not.
+6. Record the deploy id, image digest, `WORKER_BUILD_ID`, GPU and model in the
+   run log. Do not set O-06 until this row exists.
+
+If any item fails, leave `WORKER_PIPELINE_READY` unset and stop.
 
 ---
 
@@ -83,9 +126,15 @@ refuses a mismatch. Attempt `1` is the first and only dispatch.
 1. **Worker health.** `GET /v1/health` with the bearer token. Require:
    - `ffmpeg` and `ffprobe` true;
    - `asrRemote` true (a skeleton reports false and must not be dispatched);
+   - `ready` exactly `true`;
+   - `pipeline.media`, `pipeline.asr`, `pipeline.observations` and
+     `pipeline.upload` all true;
+   - `pipelineSource` present (`declared` on the web container);
    - `diskFreeMb` above the project reserve (the 1 GiB reserve is preserved);
    - `buildId` and `modelId` non-empty.
 2. **Readiness.** The orchestrator's `preflightWorker` must pass before the claim.
+   It requires the full pipeline by default; a missing `ready`/`pipeline` is a
+   refusal, not an assumed pass.
 3. **Estimate.** Compute the conservative estimate with the existing helper:
 
    ```
@@ -147,16 +196,25 @@ On `done`, `result.artifacts` must contain:
 |---|---|
 | `audioKey` | `sources/source-first60/chunks/chunk-first60/audio.wav` |
 | `audioDurationSec` | 60 ± the segment tolerance |
+| `audioBytes` | `> 0`, equal to the stored object's `ContentLength` |
 | `transcriptKey` | `transcripts/source-first60/chunk-first60.json` |
 | `transcriptHash` | `sha256:…`, equal to the hash of the uploaded transcript |
 | `wordCount` | > 0 |
 | `verified` | `true` — this is the ffprobe segment proof |
-| `observationsKey` | absent in Phase 1 (scene extraction not yet approved) |
+| `observationsKey` | `observations/source-first60/chunk-first60.json` |
+| `sceneCount` | `>= 0`; zero is valid for a single-shot or audio-only source |
+| `rmsPeak` | `0..1`; `0` only for a genuinely silent chunk |
 
 The uploaded transcript JSON must contain `chunkId`, `sourceId`, `startSec`,
 `endSec`, `model`, `words` and a `hash` equal to
 `result.artifacts.transcriptHash`. The Node/Python golden fixture is the
 contract; a mismatch is a failure, not a warning.
+
+The uploaded observations JSON must validate against
+`ChunkObservationsSchema`: `chunkId` matches, every `sceneCuts`/`loudness.atSec`
+timestamp is **global** and within the chunk ±2 s, and every `rmsDbfs` is `<= 0`.
+An invalid object fails the run before completion and its uploaded keys are
+deleted.
 
 ---
 
@@ -218,7 +276,9 @@ Cancellation is **cooperative** and not a refund.
 | `401` from worker | Token mismatch | Fix config; no run was created. |
 | `400` on dispatch | Validation bug | Fix the request; do not weaken the schema. |
 | Dispatch timeout / 5xx | Ambiguous | `GET /v1/runs/by-chunk/<chunkId>`; adopt if found. |
-| Run `failed` with "not implemented" | Placeholder stage hit | The GPU body is missing; stop, do not retry. |
+| Run `failed` with "not ready" / "not implemented" | Placeholder stage or unready pipeline | Stop. Do not retry; deploy the real stage and re-attest. |
+| Run `failed` with "ChunkObservationsSchema" | Observation contract violation | Code bug. No artifacts remain; fix the extractor, do not weaken the schema. |
+| Run `failed` with "upload verification" | Stored length ≠ local bytes | Treat as a storage bug; the partial upload is deleted. |
 | Run `failed` with "wire contract" | Worker emitted an invalid result | Treat as a code bug; artifacts are not uploaded in that case. |
 | `done` with `verified: false` | Segment proof failed | Chunk must not complete; investigate the range extraction. |
 | `done` with zero `gpuSeconds` | Measurement bug | Workflow refuses to commit; investigate the clock. |
@@ -232,8 +292,12 @@ Stop and report — do not start the second run — if any of these is true:
 
 - O-01 is unset or the period cannot be verified.
 - O-06 approval or dashboard confirmation is missing.
-- The health check reports `asrRemote: false`.
-- `verified` is false, `wordCount` is zero, or any metric is missing/zero.
+- The health check reports `asrRemote: false`, `ready: false`, any `pipeline`
+  stage false, or a missing `pipelineSource`.
+- The deployment checklist in §1.1 is incomplete or `WORKER_PIPELINE_READY` is
+  set without it.
+- `verified` is false, `wordCount` is zero, `observationsKey` is missing, or any
+  metric is missing/zero.
 - The measured USD does not match the ledger delta.
 - The month-to-date would exceed `$24` at any point.
 
@@ -244,8 +308,9 @@ idempotency, and only after that is the result reviewed.
 
 ## 11. What is still not implemented after this run
 
-- Scene/loudness extraction (`observationsKey`) — Phase 2, separate approval.
 - Section-scale / warm-container evidence — Phase 3.
 - The 10-minute RTF measurement and the T-020 decision — Phase 2.
-- Real Modal app packaging and deployment; the current `chunk_worker.py` is an
-  HTTP/lifecycle skeleton with explicit `Unavailable*` stage implementations.
+- URL ingestion (`WORKER_ALLOW_URL_SOURCES` stays unset).
+- Live Twitch chat — `docs/TWITCH-CHAT-VERIFICATION.md`.
+- Production deployment of `modal_chunk_worker.py` and the §1.1 attestation.
+  They are documented, not executed, by this milestone.

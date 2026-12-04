@@ -200,6 +200,8 @@ export class FakeGateway implements WorkerGateway {
   }
 
   async health(): Promise<Health> {
+    // The fake is a skeleton: it can answer, but it cannot run a chunk. Reporting
+    // `ready: false` keeps readiness tests honest instead of implying a pipeline.
     return {
       ffmpeg: true,
       ffprobe: true,
@@ -208,6 +210,14 @@ export class FakeGateway implements WorkerGateway {
       diskFreeMb: this.options.diskFreeMb ?? 1_034,
       asrLocal: false,
       asrRemote: false,
+      ready: false,
+      pipeline: {
+        media: false,
+        asr: false,
+        observations: false,
+        upload: false,
+      },
+      pipelineSource: "declared",
     };
   }
 }

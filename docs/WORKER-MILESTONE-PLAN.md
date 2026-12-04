@@ -1,9 +1,12 @@
 # Worker milestone plan (T-015, T-019, T-020, T-021)
 
-Status: **Phase 0 implemented offline; not deployed, not dispatched, nothing spent.**
+Status: **Phase 0 implemented offline; real pipeline implemented offline; not
+deployed, not dispatched, nothing spent.**
 This document began as a plan. The offline half is now built and tested — wire
-contracts, workflow order, ambiguous-dispatch recovery, the Inngest producer and
-a standalone Python worker skeleton — but the GPU path is still interfaces only.
+contracts, workflow order, ambiguous-dispatch recovery, the Inngest producer, a
+standalone Python worker, and the real media/ASR/observation/upload stages in
+`worker_pipeline.py` + `modal_chunk_worker.py`. The GPU app is packaged but has
+never been deployed or invoked.
 It consolidates the audit of the Node orchestration and the legacy Modal app into
 one implementation order for the remaining worker milestone.
 
@@ -30,7 +33,7 @@ connected.
 | Scene/loudness interpretation | Done; remote extraction missing | `src/lib/pipeline/signals.ts` |
 | Section/chunk layout | Done; no database producer | `src/lib/pipeline/layout.ts` |
 | Inngest functions | Registered, but nothing emits `scan/chunk.requested` | `src/inngest/scan-chunk.ts` |
-| Python worker | Legacy whole-video app only; no `/v1/*` routes | `ai-podcast-clipper-backend/main.py` |
+| Python worker | Lifecycle + real media/ASR/observation/upload stages, offline-tested; separate Modal app packaged | `chunk_worker.py`, `worker_pipeline.py`, `modal_chunk_worker.py` |
 
 The legacy app is a single `@modal.fastapi_endpoint` holding the request open
 for the whole video (`timeout=900`, `retries=0`). It must stay untouched until
@@ -52,7 +55,8 @@ cutover. The new worker is a separate entry point.
 5. **Nothing produces chunks.** There is no code that calls `buildLayout`, writes
    `Section`/`Chunk` rows, or emits `scan/chunk.requested`.
 
-Everything below closes those five, in that order.
+All five are closed offline. The remaining blocker is **deployment and operator
+attestation**, not missing code: O-01 and O-06 still gate the first GPU run.
 
 ---
 
@@ -573,8 +577,10 @@ blocker for the money path, not for the code.
 3. Workflow reorder: preflight → claim → authorize → dispatch → record measured.
 4. Cost-gate wiring in `scan-chunk.ts`; estimate helper in `cost.ts`.
 5. Producer function (`scan/source.requested`) and next-chunk emission.
-6. Worker skeleton (`chunk_worker.py`) with routes, `modal.Dict` idempotency and
-   a stubbed GPU body — deployable but not deployed, no dispatch.
+6. Worker lifecycle (`chunk_worker.py`), real stages (`worker_pipeline.py`) and
+   the separate Modal app (`modal_chunk_worker.py`) — packaged but not deployed,
+   no dispatch. Health reports `ready: false` until all stages are measured or
+   explicitly attested.
 7. Focused tests + full suite + typecheck.
 
 This phase is entirely offline and reversible. It closes gaps 1, 2 (partly), 4
@@ -668,19 +674,39 @@ step mistakes one for the other.
   first 60-second chunk: preconditions, fixture, pre-dispatch checks, artifacts,
   measured metrics, cost verification, cancel/rollback and stop conditions.
 
-**Placeholders (raise `DependencyUnavailable`, no GPU work):**
+**Implemented offline (tested through injected fakes):**
 
-- Ranged media read, transcription, scene/loudness extraction and artifact
-  upload in `chunk_worker.py`.
-- Any live Modal app, endpoint or model load. `main.py` is untouched.
+- **Media.** `SourceMediaReader` presigns a `GetObject` URL and uses ffmpeg
+  input seeking (`-ss` before `-i`), returning audio plus optional video. It
+  never calls `download_file`; the URL path exists but is disabled unless
+  `WORKER_ALLOW_URL_SOURCES=1`. A probe/verification failure stops before ASR.
+- **ASR.** `WhisperXTranscriber` loads once per container, extracts aligned
+  word timings with a segment fallback, and reports its own ffprobe duration
+  proof. Model, device and compute type are explicit.
+- **Observations.** Scene cuts use a pinned detector threshold; loudness uses
+  0.5 s RMS windows in global seconds. The object is validated against
+  `ChunkObservationsSchema` before upload; scene failure degrades to empty cuts.
+- **Upload.** `S3ArtifactUploader` verifies every write by stored
+  `ContentLength`; failed, cancelled or invalid runs delete their partial keys.
+- **Packaging.** `modal_chunk_worker.py` is a separate Modal app with a CPU web
+  ASGI app and a GPU class; health reports `ready`, `pipeline` and
+  `pipelineSource`. `main.py` is untouched.
+- **Readiness.** Node requires `ready: true` and all four stages by default, so a
+  reachable-but-placeholder worker is refused before a claim.
 
-**Verification at this checkpoint:** Node — 758 tests pass (0 skipped);
-`tsc --noEmit` clean; `next build` succeeds. Python — 55 tests pass in the
-project-local `.venv`, HTTP routes included (validation, idempotent replay,
-duplicate-dispatch prevention, by-chunk adoption after a spawn crash, unknown
-runs, cancellation, auth, malformed bodies). `requirements-dev.txt` pins the
-test-only `httpx`; the pinned ML stack is untouched.
+**Operator/deployment work only:**
+
+- Deploy `modal_chunk_worker.py` and complete `docs/FIRST-60S-RUN.md` §1.1.
+- Set `WORKER_PIPELINE_READY=1` only after that checklist passes.
+- Run the first 60 s chunk under O-01 + O-06.
+
+**Verification at this checkpoint:** Node — 763 tests pass (0 skipped);
+`tsc --noEmit` clean; `next build` succeeds. Python — 105 tests pass in the
+project-local `.venv`, including HTTP routes and an import-only Modal app check
+(with injected S3/ffmpeg/probe/ASR fakes; no torch, no GPU, no network).
+`requirements-dev.txt` pins the test-only `httpx`; the pinned ML stack is
+untouched.
 
 **Still blocked (unchanged):** O-01 verified Modal period start (dispatch gate
-pauses), O-06 per-dispatch GPU approval, O-02 eight eval URLs. No dispatch, no
-credit spend, no cap change, no migration, no URL ingestion.
+pauses), O-06 per-dispatch GPU approval, O-02 eight eval URLs. No deployment, no
+dispatch, no credit spend, no cap change, no migration, no URL ingestion.
