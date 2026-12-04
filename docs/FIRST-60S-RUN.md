@@ -1,8 +1,9 @@
 # First controlled run — one 60-second chunk
 
-Status: **procedure only.** Nothing here has been executed. The pipeline app is
-implemented in `modal_chunk_worker.py` + `worker_pipeline.py` but is **not**
-deployed; §1.1 is the deployment attestation. Every step that spends is gated.
+Status: **procedure only; first deployment complete, not ready.** The pipeline
+app is deployed (2026-12-04, §1.2) with `WORKER_PIPELINE_READY` unset, so
+`/v1/health` reports `ready: false`. No chunk has been dispatched. §1.1 remains
+the attestation the second deploy needs. Every step that spends is gated.
 
 Read with:
 
@@ -100,6 +101,63 @@ WORKER_BUILD_ID=<build-id> WORKER_PIPELINE_READY=1 modal deploy modal_chunk_work
    run log. Do not set O-06 until this row exists.
 
 If any item fails, leave `WORKER_PIPELINE_READY` unset and stop.
+
+### 1.2 First deployment record (2026-12-04)
+
+Phase 1 only: identity deployed, readiness deliberately disabled.
+
+| Item | Value |
+|---|---|
+| App / app ID | `ai-podcast-clipper-chunk-worker` / `ap-FxviDv87pkte8qtJ1LZITB` (`deployed`; one CPU web container, no GPU tasks) |
+| Image | `im-DBWSHUXoi7jSUugim1BOFq` |
+| `WORKER_BUILD_ID` | `33bddefdd80299598a2edaf71c3b83cc5f47b548` |
+| GPU / model | `L40S` / `large-v2` |
+| Web endpoint | `https://danielemmzy--ai-podcast-clipper-chunk-worker-web.us-east.modal.run` |
+| Secret / volume | existing `ai-podcast-clipper-secret` / `ai-podcast-clipper-model-cache` |
+| Run store | `ai-podcast-clipper-runs`, created empty |
+
+`GET /v1/health` with the approved bearer token returned `200` and:
+
+- `ready: false`, `asrRemote: false`, all four `pipeline` stages `false`,
+  `pipelineSource: "measured"` — the expected pre-attestation refusal;
+- `ffmpeg: true` and `ffprobe: true` in the same image the GPU class uses;
+- `buildId` equal to the build above, `modelId: "large-v2"`;
+- `diskFreeMb: 524283`; `volumeWarm: false` (the web container mounts no
+  volume; the GPU class does).
+
+An unauthenticated request and a wrong token both returned `401`. No `/v1/scan`
+call was made, no GPU container or task was created, and only the CPU web
+container ran.
+
+**Configuration checks (not a processing test).** The image pins
+`whisperx==3.3.5`, `faster-whisper==1.1.1`, `torch==2.5.1`,
+`torchaudio==2.5.1`, `pyannote-audio==3.4.0`, `ctranslate2==4.4.0` and `boto3`,
+and installs `ffmpeg`/`ffprobe`. `large-v2` resolves to
+`Systran/faster-whisper-large-v2`; `HF_HOME` points into the mounted volume and
+the snapshot is present. The English alignment bundle
+(`WAV2VEC2_ASR_BASE_960H`) maps to the cached
+`hub/checkpoints/wav2vec2_fairseq_base_ls960_asr_ls960.pth`. Media access is a
+900 s presigned `GetObject` consumed by ffmpeg input seeking; uploads verify
+stored `ContentLength`; cancellation is checked between stages and deletes
+partial uploads.
+
+**Still unverified, so attestation withheld:**
+
+1. WhisperX load and ASR on the L40S — requires starting the GPU class, which
+   this milestone does not authorize (§1.1 item 5).
+2. Live B2/S3 read with Range, and upload to the real bucket — requires external
+   storage calls, which this milestone does not authorize.
+3. End-to-end media → ASR → observations → upload on a real 60 s chunk.
+4. Offline model load is not enforced: `HF_HUB_OFFLINE` is unset, so a real load
+   may contact Hugging Face for metadata even with a warm cache.
+
+Do not set `WORKER_PIPELINE_READY=1` until 1–3 have their own approved evidence.
+
+**Orchestrator state (read-only).** The frontend `.env.local` currently sets
+none of `WORKER_GATEWAY`, `WORKER_URL`, `WORKER_TOKEN`,
+`MODAL_CREDIT_PERIOD_START` or `MODAL_MONTHLY_CAP_USD`. The gateway therefore
+resolves to `disabled` (refuse), the cap defaults to `24`, and the ledger has no
+anchor. Wiring `WORKER_URL` is URL activation and stays out of this milestone.
 
 ---
 

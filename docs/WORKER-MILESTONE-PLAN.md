@@ -1,12 +1,14 @@
 # Worker milestone plan (T-015, T-019, T-020, T-021)
 
-Status: **Phase 0 implemented offline; real pipeline implemented offline; not
-deployed, not dispatched, nothing spent.**
-This document began as a plan. The offline half is now built and tested — wire
+Status: **Phase 1 deployed with readiness disabled; not dispatched, no GPU
+container started, no measured chunk spend.** Image build and the CPU health
+request are the only cloud work.
+This document began as a plan. The offline half is built and tested — wire
 contracts, workflow order, ambiguous-dispatch recovery, the Inngest producer, a
 standalone Python worker, and the real media/ASR/observation/upload stages in
-`worker_pipeline.py` + `modal_chunk_worker.py`. The GPU app is packaged but has
-never been deployed or invoked.
+`worker_pipeline.py` + `modal_chunk_worker.py`. The GPU app was deployed on
+2026-12-04 with `WORKER_PIPELINE_READY` unset; health reports `ready: false`.
+Readiness attestation and the first dispatch remain blocked (§15).
 It consolidates the audit of the Node orchestration and the legacy Modal app into
 one implementation order for the remaining worker milestone.
 
@@ -29,10 +31,10 @@ connected.
 | Gateway client | Done: short dispatch, poll, cancel, typed failures, readiness wrapper | `src/server/http-gateway.ts`, `src/server/readiness.ts` |
 | Chunk lifecycle | Done: CAS claim, stage, commit, fail, requeue, reconcile | `src/lib/pipeline/chunk-state.ts`, `src/server/chunk-store.ts` |
 | Dispatch workflow | Done: claim → dispatch → poll → commit | `src/lib/pipeline/scan-run.ts` |
-| Cost ledger | Done and tested, but **not called by the workflow** | `src/lib/pipeline/modal-ledger.ts`, `src/server/modal-gate.ts` |
+| Cost ledger | Done, tested, and wired before dispatch | `src/lib/pipeline/modal-ledger.ts`, `src/server/modal-gate.ts`, `src/lib/pipeline/scan-run.ts` |
 | Scene/loudness interpretation | Done; remote extraction missing | `src/lib/pipeline/signals.ts` |
 | Section/chunk layout | Done; no database producer | `src/lib/pipeline/layout.ts` |
-| Inngest functions | Registered, but nothing emits `scan/chunk.requested` | `src/inngest/scan-chunk.ts` |
+| Inngest functions | Registered; `scanSource` produces the first chunk, `advanceSource` the next | `src/inngest/scan-chunk.ts` |
 | Python worker | Lifecycle + real media/ASR/observation/upload stages, offline-tested; separate Modal app packaged | `chunk_worker.py`, `worker_pipeline.py`, `modal_chunk_worker.py` |
 
 The legacy app is a single `@modal.fastapi_endpoint` holding the request open
@@ -696,8 +698,10 @@ step mistakes one for the other.
 
 **Operator/deployment work only:**
 
-- Deploy `modal_chunk_worker.py` and complete `docs/FIRST-60S-RUN.md` §1.1.
-- Set `WORKER_PIPELINE_READY=1` only after that checklist passes.
+- ~~Deploy `modal_chunk_worker.py`~~ — done 2026-12-04 with readiness disabled
+  (§15).
+- Complete `docs/FIRST-60S-RUN.md` §1.1, including the separately approved
+  GPU/S3 smoke test, then set `WORKER_PIPELINE_READY=1` and redeploy.
 - Run the first 60 s chunk under O-01 + O-06.
 
 **Verification at this checkpoint:** Node — 763 tests pass (0 skipped);
@@ -707,6 +711,63 @@ project-local `.venv`, including HTTP routes and an import-only Modal app check
 `requirements-dev.txt` pins the test-only `httpx`; the pinned ML stack is
 untouched.
 
-**Still blocked (unchanged):** O-01 verified Modal period start (dispatch gate
-pauses), O-06 per-dispatch GPU approval, O-02 eight eval URLs. No deployment, no
-dispatch, no credit spend, no cap change, no migration, no URL ingestion.
+**Still blocked:** O-01 verified Modal period start (the dispatch gate pauses),
+O-06 per-dispatch GPU approval, O-02 eight eval URLs, and the separately
+approved GPU/S3 smoke test that §1.1 requires. No dispatch, no GPU task, no
+measured chunk spend, no cap or period change, no migration, no URL ingestion. The
+phase-1 deployment in §15 did not satisfy the readiness attestation by itself.
+
+---
+
+## 15. First deployment record (2026-12-04)
+
+Phase 1 only: identity deployed, readiness deliberately disabled. No `/v1/scan`
+call, no GPU container, no dispatch, no model download, no GPU spend.
+
+| Item | Value |
+|---|---|
+| App | `ai-podcast-clipper-chunk-worker` |
+| App ID | `ap-FxviDv87pkte8qtJ1LZITB` (`deployed`; one CPU web container, no GPU tasks) |
+| Image | `im-DBWSHUXoi7jSUugim1BOFq` (built in 239.32 s) |
+| Build ID | `33bddefdd80299598a2edaf71c3b83cc5f47b548` |
+| GPU / model | `L40S` / `large-v2` |
+| Function config | `timeout=2700`, `startup_timeout=900`, `scaledown_window=600`, `retries=0`, no `min_containers` |
+| Secret / volume | existing `ai-podcast-clipper-secret` / `ai-podcast-clipper-model-cache` |
+| Run store | `ai-podcast-clipper-runs`, created empty |
+| Web endpoint | `https://danielemmzy--ai-podcast-clipper-chunk-worker-web.us-east.modal.run` |
+
+`GET /v1/health` with the approved token returned `200` and exactly the
+pre-attestation surface: `ready: false`, `asrRemote: false`, all four
+`pipeline` stages `false`, `pipelineSource: "measured"`, `ffmpeg: true`,
+`ffprobe: true`, `buildId` equal to the build above, `modelId: "large-v2"`,
+`diskFreeMb: 524283`. `volumeWarm` is `false` on the web container (it mounts no
+volume; the GPU class does). An unauthenticated request and a wrong token both
+returned `401`; neither the token nor a header value was logged.
+
+**Configuration evidence collected (not a processing test):**
+
+- The image pins `whisperx==3.3.5`, `faster-whisper==1.1.1`, `torch==2.5.1`,
+  `torchaudio==2.5.1`, `pyannote-audio==3.4.0`, `ctranslate2==4.4.0`, `boto3`,
+  and installs `ffmpeg`/`ffprobe`.
+- `large-v2` resolves to `Systran/faster-whisper-large-v2`. `HF_HOME` points
+  inside the mounted volume and the snapshot is present.
+- The English alignment bundle (`WAV2VEC2_ASR_BASE_960H`) maps to the cached
+  `hub/checkpoints/wav2vec2_fairseq_base_ls960_asr_ls960.pth`.
+- Media access is a 900 s presigned `GetObject` consumed by ffmpeg input
+  seeking; uploads verify stored `ContentLength`; cancellation is checked
+  between stages and deletes partial uploads; usage uses monotonic timing and
+  refuses zero GPU or compute seconds.
+- `main.py` is unchanged.
+
+**Unverified, therefore no attestation deploy:**
+
+1. WhisperX load and ASR on the L40S — requires starting the GPU class, which
+   this milestone does not authorize (§1.1 item 5).
+2. Live B2/S3 read with Range, and upload to the real bucket — requires external
+   storage calls, which this milestone does not authorize.
+3. A real 60 s media → ASR → observations → upload run.
+4. Offline model load is not enforced (`HF_HUB_OFFLINE` is unset), so a real
+   load may still contact Hugging Face for metadata despite the warm cache.
+
+Setting `WORKER_PIPELINE_READY=1` without these would turn an operator claim
+into a false GPU-tested claim. It stays unset.
