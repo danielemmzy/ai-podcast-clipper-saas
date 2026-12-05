@@ -1,0 +1,276 @@
+/**
+ * The only entry point for a first-run GPU evidence attempt.
+ *
+ * Usage (from `ai-podcast-clipper-frontend/`):
+ *
+ *   node --env-file-if-exists=.env.local scripts/evidence-run.ts \
+ *     --manifest ../docs/evidence/first60.json --dry-run
+ *
+ *   node --env-file-if-exists=.env.local scripts/evidence-run.ts \
+ *     --manifest ../docs/evidence/first60.json --execute
+ *
+ * `--dry-run` is the default: it reads the fixture, calls `/v1/health` (free),
+ * reads the approval and prints the plan. It never claims a chunk, never
+ * consumes an approval and never calls `/v1/scan`.
+ *
+ * `--execute` adds the one write path: the shared workflow claims, gates,
+ * dispatches, polls and records measured spend. It requires all of:
+ *
+ *   WORKER_GATEWAY=http       (explicit; no fake fallback)
+ *   WORKER_URL=<modal endpoint>
+ *   WORKER_TOKEN=<worker bearer token>
+ *   MODAL_CREDIT_PERIOD_START=<O-01 anchor>
+ *   an unconsumed Approval with operation `modal-evidence-run`, pinned by id
+ *
+ * This script never prints a secret. It never marks the pipeline ready.
+ */
+
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+
+import { PrismaClient } from "@prisma/client";
+
+import { EVIDENCE_MAX_DURATION_SEC } from "../src/lib/pipeline/evidence-run.ts";
+import { parseEvidenceManifest } from "../src/lib/pipeline/evidence-run.ts";
+import { preflightEvidence, runEvidenceOnce } from "../src/server/evidence-run.ts";
+import type { EvidenceRunResult } from "../src/server/evidence-run.ts";
+import { createHttpGateway } from "../src/server/http-gateway.ts";
+
+const DEFAULT_MANIFEST = "../docs/evidence/first60.json";
+
+interface Options {
+  manifestPath: string;
+  execute: boolean;
+}
+
+function usage(): string {
+  return [
+    "Evidence run (one GPU attempt, narrowly scoped).",
+    "",
+    "  --manifest <path>   manifest JSON (default: docs/evidence/first60.json)",
+    "  --dry-run           read-only preflight; the default",
+    "  --execute           actually claim, authorize and dispatch one chunk",
+    "  --help              this text",
+    "",
+    "Requirements for --execute: WORKER_GATEWAY=http, WORKER_URL, WORKER_TOKEN,",
+    "MODAL_CREDIT_PERIOD_START, and an unconsumed modal-evidence-run approval.",
+  ].join("\n");
+}
+
+function parseArgs(argv: string[]): Options {
+  let manifestPath = DEFAULT_MANIFEST;
+  let execute = false;
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    switch (arg) {
+      case "--manifest": {
+        const value = argv[index + 1];
+        if (value === undefined || value.startsWith("--")) {
+          throw new Error("--manifest requires a path");
+        }
+        manifestPath = value;
+        index += 1;
+        break;
+      }
+      case "--execute":
+        execute = true;
+        break;
+      case "--dry-run":
+        execute = false;
+        break;
+      case "--help":
+      case "-h":
+        console.log(usage());
+        process.exit(0);
+        break;
+      default:
+        throw new Error(`unknown argument ${JSON.stringify(arg)}`);
+    }
+  }
+
+  return { manifestPath, execute };
+}
+
+function requireString(name: string): string {
+  const value = process.env[name];
+  if (value === undefined || value.trim() === "") {
+    throw new Error(
+      `${name} is required. Set it in the environment or .env.local; refusing ` +
+        "rather than guessing a worker or a credit period.",
+    );
+  }
+  return value.trim();
+}
+
+function optionalCap(): number | undefined {
+  const raw = process.env.MODAL_MONTHLY_CAP_USD;
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error("MODAL_MONTHLY_CAP_USD must be a positive number");
+  }
+  return value;
+}
+
+function printHealth(result: EvidenceRunResult): void {
+  const health = result.health;
+  if (health === undefined) return;
+  console.log("health (read-only):");
+  console.log(`  buildId:       ${health.buildId ?? "(missing)"}`);
+  console.log(`  modelId:       ${health.modelId ?? "(missing)"}`);
+  console.log(`  ffmpeg:        ${health.ffmpeg}`);
+  console.log(`  ffprobe:       ${health.ffprobe}`);
+  console.log(`  diskFreeMb:    ${health.diskFreeMb}`);
+  console.log(`  ready:         ${String(health.ready)} (not required for evidence)`);
+  console.log(`  asrRemote:     ${String(health.asrRemote)} (not required for evidence)`);
+  console.log(
+    `  pipeline:      ${health.pipeline === undefined ? "(missing)" : JSON.stringify(health.pipeline)} (not required for evidence)`,
+  );
+}
+
+function printReport(result: EvidenceRunResult): void {
+  console.log("");
+  console.log(`result: ${result.code}`);
+  console.log(`message: ${result.message}`);
+  console.log(
+    `estimate: $${result.estimateUsd} / ${result.estimateGpuSeconds} GPU-seconds`,
+  );
+  console.log(`approval: ${result.approvalId ?? "(none)"}`);
+  printHealth(result);
+
+  if (result.reasons !== undefined && result.reasons.length > 0) {
+    console.log("reasons:");
+    for (const reason of result.reasons) console.log(`  - ${reason}`);
+  }
+
+  if (result.report !== undefined) {
+    console.log("workflow:");
+    console.log(`  outcome:    ${result.report.outcome}`);
+    console.log(`  runId:      ${result.report.runId ?? "(none)"}`);
+    console.log(`  polls:      ${result.report.polls}`);
+    console.log(`  adopted:    ${String(result.report.adopted ?? false)}`);
+    console.log(`  measured$:  ${String(result.report.measuredUsd ?? "(none)")}`);
+    console.log(`  slowSteps:  ${result.report.slowSteps.join(", ") || "(none)"}`);
+    if (result.report.error !== undefined) {
+      console.log(`  error:      ${result.report.error}`);
+    }
+  }
+
+  if (result.auditWritten !== undefined) {
+    console.log(`audit recorded: ${String(result.auditWritten)}`);
+  }
+  console.log("production ready: false (this is evidence only)");
+}
+
+async function main(): Promise<number> {
+  let options: Options;
+  try {
+    options = parseArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    console.error(usage());
+    return 2;
+  }
+
+  const manifestPath = resolve(process.cwd(), options.manifestPath);
+  let manifest;
+  try {
+    const text = await readFile(manifestPath, "utf8");
+    manifest = parseEvidenceManifest(JSON.parse(text));
+  } catch (error) {
+    console.error(`manifest: ${error instanceof Error ? error.message : String(error)}`);
+    return 2;
+  }
+
+  console.log(`manifest: ${manifestPath}`);
+  console.log(`operation: ${manifest.operation}`);
+  console.log(
+    `scope: ${manifest.sourceId}/${manifest.sectionId}/${manifest.chunkId} ` +
+      `${manifest.startSec}-${manifest.endSec}s attempt ${manifest.attempt} (max ${EVIDENCE_MAX_DURATION_SEC}s)`,
+  );
+
+  let workerUrl: string;
+  let workerToken: string;
+  let capUsd: number | undefined;
+  try {
+    const mode = requireString("WORKER_GATEWAY");
+    if (mode !== "http") {
+      throw new Error(
+        `WORKER_GATEWAY is ${JSON.stringify(mode)}; the evidence path requires ` +
+          "the real worker (http). There is deliberately no fake fallback.",
+      );
+    }
+    workerUrl = requireString("WORKER_URL");
+    workerToken = requireString("WORKER_TOKEN");
+    capUsd = optionalCap();
+  } catch (error) {
+    console.error(`config: ${error instanceof Error ? error.message : String(error)}`);
+    return 2;
+  }
+
+  const anchor = process.env.MODAL_CREDIT_PERIOD_START?.trim() || null;
+  if (anchor === null) {
+    console.log(
+      "warning: MODAL_CREDIT_PERIOD_START is unset; --execute will be refused by the ledger (O-01).",
+    );
+  } else {
+    console.log(`credit period anchor: ${anchor}`);
+  }
+
+  const db = new PrismaClient();
+  // Raw client: no readiness wrapper, so the evidence policy is the only gate.
+  const gateway = createHttpGateway({ baseUrl: workerUrl, token: workerToken });
+
+  try {
+    if (!options.execute) {
+      console.log("");
+      console.log("mode: DRY RUN — no claim, no approval consumption, no /v1/scan");
+      const preflight = await preflightEvidence({ db, gateway, manifest });
+      if (!preflight.ok) {
+        printReport(preflight.result);
+        return 1;
+      }
+
+      console.log("");
+      console.log("preflight: OK");
+      console.log(
+        `fixture: source=${preflight.source.status} duration=${String(preflight.source.durationSec)}s ` +
+          `section=${preflight.section.index} chunk=${preflight.chunk.status} attempts=${preflight.chunk.attempts}`,
+      );
+      console.log(
+        `approval: ${preflight.approval.id} covers $${preflight.approval.estimatedCostUsd} / ` +
+          `${preflight.approval.estimatedRuntimeSec}s`,
+      );
+      console.log(
+        `estimate: $${preflight.estimate.usd} / ${preflight.estimate.gpuSeconds} GPU-seconds`,
+      );
+      console.log("NO DISPATCH OCCURRED.");
+      return 0;
+    }
+
+    console.log("");
+    console.log("mode: EXECUTE — one evidence attempt");
+    const result = await runEvidenceOnce({
+      db,
+      gateway,
+      manifest,
+      anchor,
+      ...(capUsd === undefined ? {} : { capUsd }),
+      log: (line) => console.log(line),
+    });
+    printReport(result);
+    return result.ok ? 0 : 1;
+  } finally {
+    await db.$disconnect();
+  }
+}
+
+main()
+  .then((code) => {
+    process.exitCode = code;
+  })
+  .catch((error: unknown) => {
+    console.error(`unexpected: ${error instanceof Error ? error.message : String(error)}`);
+    process.exitCode = 1;
+  });

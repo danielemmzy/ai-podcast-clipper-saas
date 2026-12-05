@@ -1,0 +1,82 @@
+# Prisma migrations
+
+This project had **no `prisma/migrations` history** until Phase 0. Production
+(`br-tiny-breeze-bbu61plm`) has only the seven original tables and none of the
+pipeline tables, so `prisma migrate deploy` currently has nothing to apply.
+
+## Rules
+
+1. **Never run `prisma db push` against production.** It is not a migration:
+   it has no history, no review artifact and no safe rollback story. It is kept
+   as a script only because an existing local workflow uses it.
+2. **Never point `prisma migrate dev` at production.** It can reset the database
+   when it detects drift. Use a branch or a local database.
+3. Every schema change lands as a reviewed SQL file under
+   `prisma/migrations/<timestamp>_<name>/migration.sql`, committed with the
+   schema change.
+4. Production applies migrations with `prisma migrate deploy` only, after a
+   snapshot and a branch rehearsal.
+5. The $24 Modal cap and the O-01 credit-period anchor are **not** schema
+   migrations. Do not bundle them into one.
+
+## Phase 0 baseline (not applied yet)
+
+The prepared DDL is `../phase0-migration.sql` at the repository root. It adds:
+
+- 10 tables: `Source`, `Section`, `Chunk`, `Candidate`, `Feedback`, `RenderJob`,
+  `Approval`, `QuotaLedger`, `Artifact`, `AuditEvent`;
+- 8 enums: `SourceKind`, `StorageMode`, `SourceStatus`, `SectionStatus`,
+  `ChunkStatus`, `CandidateStatus`, `RenderStatus`, `ApprovalKind`;
+- a nullable `Clip.candidateId`;
+- 13 foreign keys and 11 indexes.
+
+It matches the current `schema.prisma` for those objects. Known gaps are listed
+in `../../docs/PHASE0-MIGRATION-REVIEW.md`; read that before applying it.
+
+### Safe sequence
+
+1. Take a Neon snapshot of `production` (or create a branch from it).
+2. Rehearse on the branch **inside one transaction**:
+
+   ```sql
+   BEGIN;
+   \i phase0-migration.sql
+   COMMIT;
+   ```
+
+3. Verify on the branch: 17 tables total, 8 enum types, 13 new FKs, 11 new
+   indexes, `Clip.candidateId` nullable.
+4. If the rehearsal fails, `ROLLBACK` and fix the SQL. Do not edit production.
+5. Snapshot production again immediately before the real apply.
+6. Apply the same SQL to production inside one transaction.
+7. Create the baseline migration directory and mark it applied:
+
+   ```bash
+   mkdir -p prisma/migrations/0001_phase0_pipeline
+   cp ../phase0-migration.sql prisma/migrations/0001_phase0_pipeline/migration.sql
+   npx prisma migrate resolve --applied 0001_phase0_pipeline
+   ```
+
+   `resolve --applied` records the history row without re-running the SQL.
+   Confirm with `npx prisma migrate status`.
+
+## Future changes
+
+```bash
+# 1. Edit prisma/schema.prisma
+# 2. Generate a reviewable migration against a dev branch
+npm run db:migrate:dev -- --name add_chunk_observations_key
+# 3. Commit schema.prisma + prisma/migrations/<timestamp>_.../migration.sql
+# 4. Rehearse on a branch, then apply
+npm run db:migrate:status
+npm run db:migrate:deploy
+```
+
+`npm run db:generate` is **`prisma generate`**, not a migration. The old script
+ran `prisma migrate dev`, which was a footgun.
+
+## Baseline caveat
+
+`prisma migrate dev` against a database that already has the Phase 0 tables but
+no `_prisma_migrations` row will see drift. That is why step 7 uses
+`migrate resolve --applied` to create the baseline rather than `migrate dev`.

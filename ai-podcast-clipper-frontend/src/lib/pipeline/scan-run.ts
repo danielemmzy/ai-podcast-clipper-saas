@@ -425,6 +425,10 @@ export interface DispatchGate {
     sectionId?: string | null;
     estimateUsd: number;
     gpuSeconds: number;
+    /** Evidence path only: exact operation match. */
+    operation?: string;
+    /** Evidence path only: pin one approval row. */
+    approvalId?: string;
   }): Promise<
     | { ok: true; approvalId: string; periodStart: number; remainingUsd: number }
     | { ok: false; reason: string; message: string }
@@ -452,6 +456,14 @@ export interface ScanWorkflowInput {
   now?: () => number;
   asr?: AsrEngine;
   approvalId?: string;
+  /**
+   * Evidence path only. When set, the cost gate matches this exact approval
+   * operation instead of the normal "anything except evidence" lookup. Normal
+   * dispatch leaves this unset, so it can never spend an evidence approval.
+   */
+  authorizationOperation?: string;
+  /** Evidence path only: pin the exact approval row to consume. */
+  authorizationApprovalId?: string;
   /**
    * Free readiness check, run before the claim. It must throw to refuse. The
    * production wiring passes `preflightWorker(gateway)`; tests can omit it.
@@ -601,6 +613,12 @@ export async function runScanWorkflow(
         sectionId: claimed.slice.sectionId,
         estimateUsd: estimate!.usd,
         gpuSeconds: estimate!.gpuSeconds,
+        ...(input.authorizationOperation === undefined
+          ? {}
+          : { operation: input.authorizationOperation }),
+        ...(input.authorizationApprovalId === undefined
+          ? {}
+          : { approvalId: input.authorizationApprovalId }),
       }),
     );
 

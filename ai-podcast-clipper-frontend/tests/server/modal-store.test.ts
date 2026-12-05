@@ -8,6 +8,8 @@ import {
   createPrismaConfirmationStore,
   createPrismaModalLedgerStore,
 } from "../../src/server/modal-store.ts";
+import { StoreUnavailableError } from "../../src/server/modal-gate.ts";
+import { EVIDENCE_OPERATION } from "../../src/lib/pipeline/modal-ledger.ts";
 
 interface LedgerCall {
   where: { provider_periodStart: { provider: string; periodStart: Date } };
@@ -19,14 +21,17 @@ class FakeQuotaLedger {
   row: { usdSpent: unknown } | null = null;
   findCalls: unknown[] = [];
   upserts: LedgerCall[] = [];
+  failWith: unknown = null;
 
   async findUnique(call: unknown): Promise<{ usdSpent: unknown } | null> {
     this.findCalls.push(call);
+    if (this.failWith !== null) throw this.failWith;
     return this.row;
   }
 
   async upsert(call: LedgerCall): Promise<unknown> {
     this.upserts.push(call);
+    if (this.failWith !== null) throw this.failWith;
     return call;
   }
 }
@@ -42,14 +47,17 @@ class FakeApproval {
   findCalls: ApprovalCall[] = [];
   updates: ApprovalCall[] = [];
   updateCount = 1;
+  failWith: unknown = null;
 
   async findFirst(call: ApprovalCall): Promise<typeof this.row> {
     this.findCalls.push(call);
+    if (this.failWith !== null) throw this.failWith;
     return this.row;
   }
 
   async updateMany(call: ApprovalCall): Promise<{ count: number }> {
     this.updates.push(call);
+    if (this.failWith !== null) throw this.failWith;
     return { count: this.updateCount };
   }
 }
@@ -98,9 +106,19 @@ test("a Decimal, a string and a number all read back as a number", async () => {
 
   table.row = { usdSpent: 0.75 };
   assert.equal(await store.monthToDateUsd(PERIOD), 0.75);
+});
+
+test("a corrupt stored value reads back as NaN, never as zero", async () => {
+  const { table, store } = ledgerSetup();
 
   table.row = { usdSpent: null };
-  assert.equal(await store.monthToDateUsd(PERIOD), 0);
+  assert.ok(Number.isNaN(await store.monthToDateUsd(PERIOD)));
+
+  table.row = { usdSpent: "not-a-number" };
+  assert.ok(Number.isNaN(await store.monthToDateUsd(PERIOD)));
+
+  table.row = { usdSpent: "" };
+  assert.ok(Number.isNaN(await store.monthToDateUsd(PERIOD)));
 });
 
 test("record creates the period row and otherwise increments it", async () => {
@@ -208,4 +226,106 @@ test("consume is a compare-and-set that cannot spend twice", async () => {
 
   table.updateCount = 0;
   assert.equal(await store.consume("approval-1", NOW), false);
+});
+
+/* --------------------------------------------------- missing schema / scope */
+
+function schemaError(code: string): Error {
+  const error = new Error(`Prisma error ${code}`);
+  (error as { code?: string }).code = code;
+  return error;
+}
+
+test("a missing QuotaLedger table becomes StoreUnavailableError", async () => {
+  const { table, store } = ledgerSetup();
+  table.failWith = schemaError("P2021");
+
+  await assert.rejects(
+    () => store.monthToDateUsd(PERIOD),
+    (error: unknown) =>
+      error instanceof StoreUnavailableError &&
+      /Phase 0 migration/.test(error.message),
+  );
+});
+
+test("a missing QuotaLedger column becomes StoreUnavailableError", async () => {
+  const { table, store } = ledgerSetup();
+  table.failWith = schemaError("P2022");
+
+  await assert.rejects(
+    () => store.monthToDateUsd(PERIOD),
+    StoreUnavailableError,
+  );
+});
+
+test("a missing Approval table becomes StoreUnavailableError", async () => {
+  const { table, store } = approvalSetup();
+  table.failWith = schemaError("P2021");
+
+  await assert.rejects(
+    () => store.findUnconsumed({ sourceId: "source-1", sectionId: null }),
+    StoreUnavailableError,
+  );
+});
+
+test("normal lookup excludes the evidence operation", async () => {
+  const { table, store } = approvalSetup();
+
+  await store.findUnconsumed({
+    sourceId: "source-1",
+    sectionId: null,
+    excludeOperation: EVIDENCE_OPERATION,
+  });
+
+  assert.deepEqual(
+    (table.findCalls[0]!.where as { operation: unknown }).operation,
+    { not: EVIDENCE_OPERATION },
+  );
+});
+
+test("the evidence lookup matches its operation exactly", async () => {
+  const { table, store } = approvalSetup();
+
+  await store.findUnconsumed({
+    sourceId: "source-1",
+    sectionId: null,
+    operation: EVIDENCE_OPERATION,
+  });
+
+  assert.equal(
+    (table.findCalls[0]!.where as { operation: unknown }).operation,
+    EVIDENCE_OPERATION,
+  );
+});
+
+test("a lookup cannot both match and exclude an operation", async () => {
+  const { store } = approvalSetup();
+
+  await assert.rejects(
+    () =>
+      store.findUnconsumed({
+        sourceId: "source-1",
+        sectionId: null,
+        operation: EVIDENCE_OPERATION,
+        excludeOperation: EVIDENCE_OPERATION,
+      }),
+    /cannot both match and exclude/,
+  );
+});
+
+test("a corrupt approval estimate reads back as NaN", async () => {
+  const { table, store } = approvalSetup();
+  table.row = {
+    id: "approval-1",
+    estimatedCostUsd: null,
+    estimatedRuntimeSec: 60,
+  };
+
+  const found = await store.findUnconsumed({
+    sourceId: "source-1",
+    sectionId: null,
+  });
+
+  assert.ok(found !== null);
+  assert.ok(Number.isNaN(found.estimatedCostUsd));
 });

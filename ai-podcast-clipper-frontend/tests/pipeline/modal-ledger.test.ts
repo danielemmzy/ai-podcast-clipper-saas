@@ -186,6 +186,19 @@ test("an approval that covers less than the estimate is refused", () => {
   assert.equal(evaluate({ approvalEstimateUsd: 5 }).ok, true);
 });
 
+test("a non-finite approval estimate is refused, never treated as covering", () => {
+  for (const value of [
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    -1,
+  ]) {
+    const verdict = evaluate({ approvalEstimateUsd: value });
+    assert.equal(verdict.ok, false, `approval estimate ${String(value)} must refuse`);
+    assert.equal(verdict.reason, "approval-does-not-cover-estimate");
+  }
+});
+
 test("a period failure outranks every other check", () => {
   const verdict = evaluate({
     period: { ok: false, reason: "anchor-unset", message: "not set" },

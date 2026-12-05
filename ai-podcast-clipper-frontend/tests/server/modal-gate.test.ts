@@ -5,10 +5,12 @@ import {
   createModalDispatchGate,
 } from "../../src/server/modal-gate.ts";
 import type {
+  ConfirmationLookup,
   ConfirmationStore,
   DashboardConfirmation,
   ModalLedgerStore,
 } from "../../src/server/modal-gate.ts";
+import { EVIDENCE_OPERATION } from "../../src/lib/pipeline/modal-ledger.ts";
 
 const NOW = Date.UTC(2026, 1, 15, 12, 0, 0); // 2026-02-15T12:00:00Z
 const ANCHOR = "2026-01-10T00:00:00.000Z";
@@ -41,6 +43,7 @@ interface Row {
   id: string;
   sourceId: string;
   sectionId: string | null;
+  operation: string;
   estimatedCostUsd: number;
   estimatedRuntimeSec: number;
   consumedAt: number | null;
@@ -50,12 +53,11 @@ class FakeConfirmations implements ConfirmationStore {
   rows: Row[] = [];
   /** When set, every read returns the same row even after it was consumed. */
   frozen: DashboardConfirmation | null = null;
-  lookups: { sourceId: string; sectionId: string | null }[] = [];
+  lookups: ConfirmationLookup[] = [];
 
-  async findUnconsumed(input: {
-    sourceId: string;
-    sectionId: string | null;
-  }): Promise<DashboardConfirmation | null> {
+  async findUnconsumed(
+    input: ConfirmationLookup,
+  ): Promise<DashboardConfirmation | null> {
     this.lookups.push(input);
     if (this.frozen !== null) return this.frozen;
 
@@ -63,7 +65,11 @@ class FakeConfirmations implements ConfirmationStore {
       (candidate) =>
         candidate.sourceId === input.sourceId &&
         candidate.sectionId === input.sectionId &&
-        candidate.consumedAt === null,
+        candidate.consumedAt === null &&
+        (input.operation === undefined ||
+          candidate.operation === input.operation) &&
+        (input.excludeOperation === undefined ||
+          candidate.operation !== input.excludeOperation),
     );
     if (row === undefined) return null;
     return {
@@ -85,6 +91,7 @@ class FakeConfirmations implements ConfirmationStore {
       id: `approval-${this.rows.length + 1}`,
       sourceId: "source-1",
       sectionId: null,
+      operation: "modal-section-scan",
       estimatedCostUsd: 1,
       estimatedRuntimeSec: 3_600,
       consumedAt: null,
@@ -281,6 +288,127 @@ test("the section is part of the confirmation lookup", async () => {
 
   assert.equal(result.ok, false);
   assert.deepEqual(confirmations.lookups, [
-    { sourceId: "source-1", sectionId: "section-9" },
+    {
+      sourceId: "source-1",
+      sectionId: "section-9",
+      excludeOperation: EVIDENCE_OPERATION,
+    },
   ]);
+});
+
+test("normal dispatch never spends a one-time evidence approval", async () => {
+  const { confirmations, gate } = setup();
+  confirmations.add({ operation: EVIDENCE_OPERATION });
+
+  const result = await gate.authorize(AUTHORIZE);
+
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, "no-dashboard-confirmation");
+  assert.equal(confirmations.rows[0]!.consumedAt, null);
+});
+
+test("the evidence path matches its operation exactly and spends that row", async () => {
+  const { confirmations, gate } = setup();
+  const row = confirmations.add({ operation: EVIDENCE_OPERATION });
+
+  const result = await gate.authorize({
+    ...AUTHORIZE,
+    operation: EVIDENCE_OPERATION,
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(row.consumedAt, NOW);
+  assert.deepEqual(confirmations.lookups, [
+    {
+      sourceId: "source-1",
+      sectionId: null,
+      operation: EVIDENCE_OPERATION,
+    },
+  ]);
+});
+
+test("the evidence path cannot spend a normal approval", async () => {
+  const { confirmations, gate } = setup();
+  confirmations.add({ operation: "modal-section-scan" });
+
+  const result = await gate.authorize({
+    ...AUTHORIZE,
+    operation: EVIDENCE_OPERATION,
+  });
+
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, "no-dashboard-confirmation");
+  assert.equal(confirmations.rows[0]!.consumedAt, null);
+});
+
+test("a missing ledger table is a refusal, not an exception", async () => {
+  const ledger = new FakeLedger();
+  ledger.monthToDateUsd = async () => {
+    const error = new Error("The table `public.QuotaLedger` does not exist");
+    (error as { code?: string }).code = "P2021";
+    throw error;
+  };
+  const confirmations = new FakeConfirmations();
+  confirmations.add();
+  const gate = createModalDispatchGate({
+    ledger,
+    confirmations,
+    anchor: ANCHOR,
+    now: () => NOW,
+  });
+
+  const result = await gate.authorize(AUTHORIZE);
+
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.reason, "store-unavailable");
+    assert.match(result.message, /QuotaLedger/);
+  }
+  assert.equal(confirmations.rows[0]!.consumedAt, null);
+});
+
+test("a missing approval table is a refusal and does not dispatch", async () => {
+  const ledger = new FakeLedger();
+  const confirmations = new FakeConfirmations();
+  confirmations.findUnconsumed = async () => {
+    const error = new Error("The table `public.Approval` does not exist");
+    (error as { code?: string }).code = "P2021";
+    throw error;
+  };
+  const gate = createModalDispatchGate({
+    ledger,
+    confirmations,
+    anchor: ANCHOR,
+    now: () => NOW,
+  });
+
+  const result = await gate.authorize(AUTHORIZE);
+
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, "store-unavailable");
+});
+
+test("a corrupt ledger value is refused, not treated as zero", async () => {
+  const { ledger, confirmations, gate } = setup();
+  ledger.monthToDate = Number.NaN;
+  confirmations.add();
+
+  const result = await gate.authorize(AUTHORIZE);
+
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, "ledger-invalid");
+  assert.equal(confirmations.rows[0]!.consumedAt, null);
+});
+
+test("a corrupt approval estimate is refused, not treated as covering", async () => {
+  const { confirmations, gate } = setup();
+  const row = confirmations.add({ estimatedCostUsd: Number.NaN });
+
+  const result = await gate.authorize(AUTHORIZE);
+
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.reason, "approval-does-not-cover-estimate");
+  }
+  assert.equal(row.consumedAt, null);
 });

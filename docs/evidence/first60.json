@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "operation": "modal-evidence-run",
+  "approvalId": "REPLACE_WITH_O06_APPROVAL_ID",
+  "sourceId": "source-first60",
+  "ownerUserId": "cmwkqe5h60000vng8c6le82un",
+  "sectionId": "section-first60",
+  "chunkId": "chunk-first60",
+  "startSec": 0,
+  "endSec": 60,
+  "attempt": 1,
+  "asr": "modal",
+  "durationSec": 60,
+  "expected": {
+    "minWordCount": 1,
+    "maxGpuSeconds": 120
+  }
+}

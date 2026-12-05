@@ -29,6 +29,16 @@ import type { GpuType } from "./cost.ts";
 /** The application ceiling. Editing an env var cannot raise it. */
 export const MODAL_HARD_CAP_USD = 24;
 
+/**
+ * The operation string that marks a one-time first-run evidence approval.
+ *
+ * Normal dispatch must never consume one of these: an evidence approval is a
+ * narrower promise (one source, one chunk, one attempt) than a production
+ * section approval. `modal-store.ts` therefore excludes this operation from the
+ * normal lookup and matches it exactly on the evidence path.
+ */
+export const EVIDENCE_OPERATION = "modal-evidence-run";
+
 // The rate table and the measured-seconds path live in `cost.ts` so there is
 // exactly one price list in the codebase; they are re-exported here because the
 // ledger's callers think in ledger terms.
@@ -159,7 +169,13 @@ export type DispatchRefusal =
   | "estimate-invalid"
   | "no-dashboard-confirmation"
   | "approval-does-not-cover-estimate"
-  | "cap-exceeded";
+  | "cap-exceeded"
+  /**
+   * The ledger or approval table could not be read (most often: the Phase 0
+   * migration has not been applied). Refusing is the only safe answer — an
+   * unreadable ledger must never be interpreted as "spent nothing".
+   */
+  | "store-unavailable";
 
 export interface DispatchEvaluation {
   ok: boolean;
@@ -225,18 +241,31 @@ export function evaluateModalDispatch(
       ...base,
     };
   }
-  if (
-    input.approvalEstimateUsd !== undefined &&
-    input.approvalEstimateUsd + 1e-9 < input.estimateUsd
-  ) {
-    return {
-      ok: false,
-      reason: "approval-does-not-cover-estimate",
-      message:
-        `The approval covers $${roundUsd4(input.approvalEstimateUsd)} but this dispatch ` +
-        `estimates $${input.estimateUsd}. Record a new approval.`,
-      ...base,
-    };
+  if (input.approvalEstimateUsd !== undefined) {
+    if (
+      !Number.isFinite(input.approvalEstimateUsd) ||
+      input.approvalEstimateUsd < 0
+    ) {
+      return {
+        ok: false,
+        reason: "approval-does-not-cover-estimate",
+        message:
+          "The approval's recorded estimate is not a usable number " +
+          `(${String(input.approvalEstimateUsd)}). Refusing rather than treating ` +
+          "a corrupt approval as covering the dispatch.",
+        ...base,
+      };
+    }
+    if (input.approvalEstimateUsd + 1e-9 < input.estimateUsd) {
+      return {
+        ok: false,
+        reason: "approval-does-not-cover-estimate",
+        message:
+          `The approval covers $${roundUsd4(input.approvalEstimateUsd)} but this dispatch ` +
+          `estimates $${input.estimateUsd}. Record a new approval.`,
+        ...base,
+      };
+    }
   }
   if (input.estimateUsd > remainingUsd + 1e-9) {
     return {
