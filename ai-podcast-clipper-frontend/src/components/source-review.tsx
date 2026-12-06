@@ -74,6 +74,23 @@ import {
 import { EmptyState } from "./ui/empty-state";
 import { Input } from "./ui/input";
 
+type CandidateAction = "approve" | "nudge" | "reject";
+
+/** The card-local handler: the candidate id is already bound by the caller. */
+type CardActionHandler = (
+  action: CandidateAction,
+  bounds?: { startSec: number; endSec: number },
+  reason?: string,
+) => void;
+
+/** The source-level handler, threaded down through sections and chunks. */
+type CandidateActionHandler = (
+  candidateId: string,
+  action: CandidateAction,
+  bounds?: { startSec: number; endSec: number },
+  reason?: string,
+) => void;
+
 function formatClock(seconds: number | null): string {
   if (seconds === null || !Number.isFinite(seconds)) return "—";
   const total = Math.max(0, Math.round(seconds));
@@ -407,13 +424,12 @@ function CandidateCard({
 }: {
   candidate: ReviewCandidateView;
   pending: boolean;
-  onAction: (
-    action: "approve" | "nudge" | "reject",
-    bounds?: { startSec: number; endSec: number },
-  ) => void;
+  onAction: CardActionHandler;
   onRender: (candidateId: string) => void;
 }) {
   const [nudging, setNudging] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState("");
   const [startSec, setStartSec] = useState(String(candidate.effectiveStartSec));
   const [endSec, setEndSec] = useState(String(candidate.effectiveEndSec));
 
@@ -502,7 +518,7 @@ function CandidateCard({
             variant="outline"
             className="text-destructive hover:bg-destructive/10 hover:text-destructive"
             disabled={pending || !canReject}
-            onClick={() => onAction("reject")}
+            onClick={() => setRejecting((open) => !open)}
           >
             <X aria-hidden="true" />
             Reject
@@ -560,6 +576,50 @@ function CandidateCard({
         </div>
       )}
 
+      {rejecting && (
+        <div className="animate-scale-in border-destructive/25 mt-3 rounded-lg border bg-[oklch(0_0_0/0.18)] p-3">
+          <label className="text-muted-foreground text-[11px] font-medium">
+            Why reject? (optional — kept for future ranking)
+            <Input
+              className="mt-1 h-8"
+              type="text"
+              maxLength={280}
+              placeholder="e.g. mid-sentence start, no payoff"
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+            />
+          </label>
+          <div className="mt-2 flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+              disabled={pending}
+              onClick={() => {
+                const trimmed = reason.trim();
+                onAction("reject", undefined, trimmed === "" ? undefined : trimmed);
+                setRejecting(false);
+                setReason("");
+              }}
+            >
+              <X aria-hidden="true" />
+              Confirm reject
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={pending}
+              onClick={() => {
+                setRejecting(false);
+                setReason("");
+              }}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
+
       {spent && render === null && (
         <p className="text-muted-foreground mt-2 text-[11px]">
           This approval has been consumed. A second render request is refused.
@@ -583,11 +643,7 @@ function ChunkRow({
 }: {
   chunk: ReviewChunkView;
   pending: boolean;
-  onAction: (
-    candidateId: string,
-    action: "approve" | "nudge" | "reject",
-    bounds?: { startSec: number; endSec: number },
-  ) => void;
+  onAction: CandidateActionHandler;
   onRender: (candidateId: string) => void;
 }) {
   return (
@@ -630,8 +686,8 @@ function ChunkRow({
               key={candidate.id}
               candidate={candidate}
               pending={pending}
-              onAction={(action, bounds) =>
-                onAction(candidate.id, action, bounds)
+              onAction={(action, bounds, reason) =>
+                onAction(candidate.id, action, bounds, reason)
               }
               onRender={onRender}
             />
@@ -650,11 +706,7 @@ function SectionCard({
 }: {
   section: ReviewSectionView;
   pending: boolean;
-  onAction: (
-    candidateId: string,
-    action: "approve" | "nudge" | "reject",
-    bounds?: { startSec: number; endSec: number },
-  ) => void;
+  onAction: CandidateActionHandler;
   onRender: (candidateId: string) => void;
 }) {
   const pct =
@@ -1242,16 +1294,18 @@ export function SourceReview({
     (candidate) => candidate.render?.status === "DONE",
   ).length;
 
-  const onAction = (
-    candidateId: string,
-    action: "approve" | "nudge" | "reject",
-    bounds?: { startSec: number; endSec: number },
+  const onAction: CandidateActionHandler = (
+    candidateId,
+    action,
+    bounds,
+    reason,
   ) => {
     startTransition(async () => {
       const result = await reviewCandidate({
         candidateId,
         action,
         ...(bounds ?? {}),
+        ...(reason === undefined ? {} : { reason }),
       });
       if (!result.ok) {
         setMessage({ kind: "error", text: result.message });
