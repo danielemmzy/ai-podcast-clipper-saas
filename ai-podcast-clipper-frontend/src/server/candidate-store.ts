@@ -46,7 +46,11 @@ export type ReviewSectionState =
 export interface ReviewRenderJobView {
   id: string;
   status: string;
-  outputKey: string | null;
+  /**
+   * True when this job finished with a verified object. The private object key
+   * is deliberately NOT sent to the client; playback resolves it server-side.
+   */
+  hasClip: boolean;
   error: string | null;
   attempts: number;
   completedAt: string | null;
@@ -298,7 +302,9 @@ function toCandidateView(row: CandidateRow): ReviewCandidateView {
         : {
             id: job.id,
             status: job.status,
-            outputKey: job.outputKey,
+            // A DONE job always carries a key (the completion proof requires it),
+            // so the client only needs to know a clip exists, never its key.
+            hasClip: job.outputKey !== null && job.outputKey.trim() !== "",
             error: job.error,
             attempts: job.attempts,
             completedAt:

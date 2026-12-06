@@ -466,7 +466,7 @@ test("a quota pause explains itself without inventing progress", async () => {
   assert.equal(view.sections[0]?.chunksCompleted, 1);
 });
 
-test("the newest render job is exposed with its verified output", async () => {
+test("the newest render job is exposed, and only whether a clip exists", async () => {
   const store = createPrismaCandidateStore(
     listDb("RENDERING", [
       {
@@ -489,9 +489,11 @@ test("the newest render job is exposed with its verified output", async () => {
   if (view === null) return;
   const candidate = view.sections[0]?.chunks[0]?.candidates[0];
   assert.equal(candidate?.render?.status, "DONE");
+  // The client learns that a verified clip exists, not its private key.
+  assert.equal(candidate?.render?.hasClip, true);
   assert.equal(
-    candidate?.render?.outputKey,
-    "clips/source-1/candidate-1/job-1.mp4",
+    (candidate?.render as { outputKey?: unknown } | null)?.outputKey,
+    undefined,
   );
   assert.equal(candidate?.render?.completedAt, "2026-11-28T12:00:00.000Z");
 });

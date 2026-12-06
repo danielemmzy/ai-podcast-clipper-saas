@@ -366,11 +366,6 @@ function RenderJobStatus({
           <Check className="size-3" aria-hidden="true" />
           Rendered and uploaded
         </p>
-        {render.outputKey !== null && (
-          <p className="text-muted-foreground mt-1 font-mono break-all">
-            {render.outputKey}
-          </p>
-        )}
         {render.completedAt !== null && (
           <p className="text-muted-foreground mt-1">
             Finished {render.completedAt.slice(0, 16).replace("T", " ")} UTC
