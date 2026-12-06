@@ -27,6 +27,8 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { revalidatePath } from "next/cache";
 
 import { inngest } from "~/inngest/client";
+import { DEFAULT_MAX_ATTEMPTS } from "~/lib/pipeline/chunk-state";
+import { planChunkRetry } from "~/lib/pipeline/chunk-retry";
 import { decideScanStart } from "~/lib/pipeline/scan-start";
 import { resolveTool } from "~/lib/pipeline/tools";
 import { auth } from "~/server/auth";
@@ -236,5 +238,101 @@ export async function startSourceScan(
     message:
       "Scan queued. Sections appear as the first chunk is laid out, and each chunk is processed one at a time.",
     durationSec,
+  };
+}
+
+export type RetryChunksResult =
+  | { ok: true; retried: number; exhausted: number; message: string }
+  | { ok: false; code: string; message: string };
+
+/**
+ * Reset failed chunks to a fresh attempt budget and re-dispatch each one.
+ *
+ * A chunk that exhausted its attempts is left `FAILED` by the reconciler with
+ * `EXHAUSTED_LAST_ERROR`, and reconciliation will never retry it again. This is
+ * the operator's recovery: reset attempts, then emit one `scan/chunk.requested`
+ * per chunk. Emitting per chunk (rather than one source event) is gap-tolerant:
+ * each event carries its own chunk id and the claim compare-and-set makes a
+ * duplicate dispatch harmless. No GPU work is repeated for a chunk that already
+ * completed — only `FAILED` chunks are touched.
+ */
+export async function retryFailedChunks(
+  sourceId: string,
+): Promise<RetryChunksResult> {
+  const session = await auth();
+  const userId = session?.user?.id;
+  if (!userId) {
+    return {
+      ok: false,
+      code: "UNAUTHORIZED",
+      message: "Sign in to retry a scan.",
+    };
+  }
+
+  const source = await db.source.findFirst({
+    where: { id: sourceId, userId },
+    select: { id: true },
+  });
+  if (source === null) {
+    return {
+      ok: false,
+      code: "SOURCE_NOT_FOUND",
+      message: "That source does not exist for this account.",
+    };
+  }
+
+  const chunks = await db.chunk.findMany({
+    where: { sourceId },
+    orderBy: { index: "asc" },
+    select: { id: true, index: true, status: true, attempts: true },
+  });
+
+  const plan = planChunkRetry(
+    chunks.map((chunk) => ({
+      id: chunk.id,
+      index: chunk.index,
+      status: chunk.status,
+      attempts: chunk.attempts,
+      maxAttempts: DEFAULT_MAX_ATTEMPTS,
+    })),
+  );
+  if (!plan.ok) {
+    return { ok: false, code: plan.code, message: plan.message };
+  }
+
+  // Compare-and-set on FAILED: a chunk that changed state since the read is
+  // left alone rather than having a live attempt reset underneath it.
+  const reset = await db.chunk.updateMany({
+    where: {
+      sourceId,
+      id: { in: plan.chunkIds },
+      status: "FAILED",
+    },
+    data: {
+      status: "PENDING",
+      attempts: 0,
+      startedAt: null,
+      runId: null,
+      lastError: null,
+    },
+  });
+
+  for (const chunkId of plan.chunkIds) {
+    await inngest.send({
+      name: "scan/chunk.requested",
+      data: { chunkId, attempts: 0 },
+    });
+  }
+
+  revalidatePath(`/dashboard/sources/${sourceId}`);
+  revalidatePath("/dashboard");
+
+  return {
+    ok: true,
+    retried: plan.chunkIds.length,
+    exhausted: plan.exhausted,
+    message: `Reset and re-queued ${reset.count} failed chunk${
+      reset.count === 1 ? "" : "s"
+    }${plan.exhausted > 0 ? ` (${plan.exhausted} had exhausted attempts)` : ""}.`,
   };
 }

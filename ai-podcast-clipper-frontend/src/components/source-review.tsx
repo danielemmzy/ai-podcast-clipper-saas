@@ -50,7 +50,7 @@ import {
 } from "~/actions/retention";
 import { enqueueRender, runRenderQueue } from "~/actions/render";
 import { reviewCandidate } from "~/actions/review";
-import { startSourceScan } from "~/actions/scan";
+import { retryFailedChunks, startSourceScan } from "~/actions/scan";
 import { rerankFromStoredEvidence } from "~/actions/second-pass";
 import { formatBytes } from "~/lib/pipeline/disk";
 import { cn } from "~/lib/utils";
@@ -1319,6 +1319,10 @@ export function SourceReview({
     (chunk) => chunk.draftError !== null,
   ).length;
 
+  const failedChunks = view.sections
+    .flatMap((section) => section.chunks)
+    .filter((chunk) => chunk.status === "FAILED");
+
   const onAction: CandidateActionHandler = (
     candidateId,
     action,
@@ -1394,6 +1398,18 @@ export function SourceReview({
   const onRetryDraft = () => {
     startTransition(async () => {
       const result = await retrySourceDrafting(view.source.id);
+      if (!result.ok) {
+        setMessage({ kind: "error", text: result.message });
+        return;
+      }
+      setMessage({ kind: "ok", text: result.message });
+      router.refresh();
+    });
+  };
+
+  const onRetryChunks = () => {
+    startTransition(async () => {
+      const result = await retryFailedChunks(view.source.id);
       if (!result.ok) {
         setMessage({ kind: "error", text: result.message });
         return;
@@ -1536,6 +1552,42 @@ export function SourceReview({
               <RefreshCw aria-hidden="true" />
             )}
             Retry drafting
+          </Button>
+        </div>
+      )}
+
+      {failedChunks.length > 0 && (
+        <div className="animate-fade-up border-destructive/30 bg-destructive/8 flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4">
+          <div className="flex min-w-0 items-start gap-3">
+            <AlertTriangle
+              className="text-destructive mt-0.5 size-4 shrink-0"
+              aria-hidden="true"
+            />
+            <div>
+              <p className="text-foreground text-sm font-medium">
+                {failedChunks.length} chunk
+                {failedChunks.length === 1 ? "" : "s"} failed to scan
+              </p>
+              <p className="text-muted-foreground mt-1 max-w-2xl text-sm leading-relaxed">
+                A failed chunk stops the source from advancing and cannot
+                finalize. Retrying resets only the attempt budget of the failed
+                chunks and re-queues them; completed chunks and their costs are
+                kept.
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={pending}
+            onClick={onRetryChunks}
+          >
+            {pending ? (
+              <Loader2 className="animate-spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw aria-hidden="true" />
+            )}
+            Retry failed chunks
           </Button>
         </div>
       )}
