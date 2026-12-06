@@ -48,6 +48,7 @@ import {
 } from "~/actions/retention";
 import { enqueueRender, runRenderQueue } from "~/actions/render";
 import { reviewCandidate } from "~/actions/review";
+import { startSourceScan } from "~/actions/scan";
 import { rerankFromStoredEvidence } from "~/actions/second-pass";
 import { formatBytes } from "~/lib/pipeline/disk";
 import { cn } from "~/lib/utils";
@@ -1238,6 +1239,18 @@ export function SourceReview({
     });
   };
 
+  const onStartScan = () => {
+    startTransition(async () => {
+      const result = await startSourceScan(view.source.id);
+      if (!result.ok) {
+        setMessage({ kind: "error", text: result.message });
+        return;
+      }
+      setMessage({ kind: "ok", text: result.message });
+      router.refresh();
+    });
+  };
+
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       <header className="animate-fade-up">
@@ -1281,6 +1294,24 @@ export function SourceReview({
               </p>
             )}
           </div>
+          {(view.source.status === "READY" ||
+            view.source.status === "FAILED") && (
+            <Button
+              size="sm"
+              variant="default"
+              disabled={pending}
+              onClick={onStartScan}
+            >
+              {pending ? (
+                <Loader2 className="animate-spin" aria-hidden="true" />
+              ) : (
+                <Sparkles aria-hidden="true" />
+              )}
+              {view.source.status === "FAILED"
+                ? "Restart analysis"
+                : "Start analysis"}
+            </Button>
+          )}
         </div>
       </header>
 
