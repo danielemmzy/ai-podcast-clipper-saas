@@ -53,6 +53,7 @@ const CHUNK_SELECT = {
   transcriptKey: true,
   transcriptHash: true,
   wordCount: true,
+  observationsKey: true,
   sceneCount: true,
   rmsPeak: true,
   startedAt: true,
@@ -76,6 +77,7 @@ interface ChunkRow {
   transcriptKey: string | null;
   transcriptHash: string | null;
   wordCount: number | null;
+  observationsKey: string | null;
   sceneCount: number | null;
   rmsPeak: number | null;
   startedAt: Date | null;
@@ -98,10 +100,7 @@ function toRecord(row: ChunkRow): ChunkRecord {
     transcriptKey: row.transcriptKey,
     transcriptHash: row.transcriptHash,
     wordCount: row.wordCount,
-    // `Chunk` has no observationsKey column yet, so the key is carried through
-    // the workflow and the wire contract but not persisted. Adding the column
-    // is a migration, which is out of scope for this checkpoint.
-    observationsKey: null,
+    observationsKey: row.observationsKey,
     audioDurationSec: row.audioDurationSec,
     expectedDurationSec: Math.max(0, row.endSec - row.startSec),
     verifiedAt: epoch(row.verifiedAt),
@@ -260,6 +259,7 @@ export function createPrismaChunkStore(db: PrismaClient): PrismaChunkStore {
           transcriptKey: completed.transcriptKey,
           transcriptHash: completed.transcriptHash,
           wordCount: completed.wordCount,
+          observationsKey: completed.observationsKey ?? null,
           sceneCount: completed.sceneCount ?? null,
           rmsPeak: completed.rmsPeak ?? null,
           verifiedAt:

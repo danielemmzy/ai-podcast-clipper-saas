@@ -102,6 +102,7 @@ CREATE TABLE "Chunk" (
     "transcriptKey" TEXT,
     "transcriptHash" TEXT,
     "wordCount" INTEGER,
+    "observationsKey" TEXT,
     "sceneCount" INTEGER,
     "rmsPeak" DOUBLE PRECISION,
     "startedAt" TIMESTAMP(3),

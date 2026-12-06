@@ -75,14 +75,19 @@ The generated script is a sequence of statements with no `BEGIN`/`COMMIT`. The
 operator must wrap it. Do not paste it statement-by-statement into a console
 that autocommits.
 
-### 4.3 `Chunk.observationsKey` is missing from both schema and DDL
+### 4.3 `Chunk.observationsKey` — closed on 2026-12-06
 
-`src/server/chunk-store.ts` currently carries `observationsKey: null` and a
-comment says the column is a future migration. The first evidence run will
-therefore validate and report the observations object from the worker's
-`ScanResult`, but it cannot persist the key on `Chunk`. This is a known gap, not
-a reason to change the Phase 0 DDL mid-run. Add it as a separate reviewed
-migration after the evidence run.
+`src/server/chunk-store.ts` used to carry `observationsKey: null` with a comment
+saying the column was a future migration, so a worker's validated
+`ChunkObservations` key could be reported but never persisted. The column is now
+in `schema.prisma`, in this DDL (`"observationsKey" TEXT`, nullable, after
+`wordCount`) and in the rehearsal's column assertions, and `commitCompleted`
+writes it. It stays nullable because a worker without scene detection still
+produces a valid transcript-only chunk.
+
+This changed the reviewed column list, not the statement count (still 43), so
+re-run `npm run db:rehearse:phase0` on a disposable branch before applying: the
+rehearsal asserts the `Chunk` column set (now 22 columns) and every nullability.
 
 ### 4.4 `Artifact.chunkId` has no foreign key
 

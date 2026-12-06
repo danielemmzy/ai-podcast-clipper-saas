@@ -320,6 +320,7 @@ export const PHASE0_COLUMNS: readonly Phase0ColumnExpectation[] = [
   { table: "Chunk", column: "transcriptKey", nullable: true },
   { table: "Chunk", column: "transcriptHash", nullable: true },
   { table: "Chunk", column: "wordCount", nullable: true },
+  { table: "Chunk", column: "observationsKey", nullable: true },
   { table: "Chunk", column: "sceneCount", nullable: true },
   { table: "Chunk", column: "rmsPeak", nullable: true },
   { table: "Chunk", column: "startedAt", nullable: true },
@@ -480,7 +481,9 @@ export function verifyPhase0Catalog(snapshot: CatalogSnapshot): string[] {
   }
 
   for (const expected of PHASE0_INDEXES) {
-    const actual = snapshot.indexes.find((entry) => entry.name === expected.name);
+    const actual = snapshot.indexes.find(
+      (entry) => entry.name === expected.name,
+    );
     if (actual === undefined) {
       problems.push(`missing index ${expected.name}`);
       continue;
@@ -560,7 +563,8 @@ export function assertPreMigration(snapshot: CatalogSnapshot): string[] {
     if (tables.has(table)) problems.push(`table ${table} already exists`);
   }
   for (const expected of PHASE0_ENUMS) {
-    if (enums.has(expected.name)) problems.push(`enum ${expected.name} already exists`);
+    if (enums.has(expected.name))
+      problems.push(`enum ${expected.name} already exists`);
   }
   if (
     snapshot.columns.some(
@@ -603,10 +607,7 @@ export function rehearsalSafetyProblem(input: {
     }
   }
 
-  for (const marker of [
-    "br-tiny-breeze-bbu61plm",
-    "lingering-bird-33477939",
-  ]) {
+  for (const marker of ["br-tiny-breeze-bbu61plm", "lingering-bird-33477939"]) {
     if (branchUrl.includes(marker)) {
       return (
         `the rehearsal URL contains the production identifier ${marker}. ` +

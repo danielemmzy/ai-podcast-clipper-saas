@@ -276,6 +276,9 @@ model Chunk {
     transcriptKey    String?
     transcriptHash   String?
     wordCount        Int?
+    /// Key of the uploaded `ChunkObservations` JSON. Nullable: a worker without
+    /// scene detection still produces a valid transcript-only chunk.
+    observationsKey  String?
     sceneCount       Int?
     rmsPeak          Float?
 
