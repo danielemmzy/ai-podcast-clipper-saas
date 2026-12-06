@@ -36,6 +36,7 @@ connected.
 | Section/chunk layout | Done; no database producer | `src/lib/pipeline/layout.ts` |
 | Inngest functions | Registered; `scanSource` produces the first chunk, `advanceSource` the next, `draftChunk` the first pass | `src/inngest/scan-chunk.ts` |
 | First-pass drafting | Done: verified chunk → grounded proposals → `PROPOSED` rows, zero ASR | `src/lib/pipeline/drafting.ts`, `src/server/draft-service.ts`, `src/inngest/draft-chunk.ts` |
+| Source trim | Done: fully drafted source → ranked 3-8, zero ASR, same planner as the manual re-rank | `src/lib/pipeline/finalize.ts`, `src/server/finalize-service.ts`, `src/inngest/finalize-source.ts` |
 | Python worker | Lifecycle + real media/ASR/observation/upload stages, offline-tested; separate Modal app packaged | `chunk_worker.py`, `worker_pipeline.py`, `modal_chunk_worker.py` |
 
 The legacy app is a single `@modal.fastapi_endpoint` holding the request open

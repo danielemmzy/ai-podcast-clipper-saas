@@ -149,6 +149,7 @@ function harness(options: {
     chunk: {
       findUnique: async () =>
         options.chunk === null ? null : (options.chunk ?? chunkRow()),
+      update: async () => ({}),
     },
     source: {
       findUnique: async () =>

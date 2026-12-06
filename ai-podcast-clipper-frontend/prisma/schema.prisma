@@ -285,6 +285,11 @@ model Chunk {
     startedAt   DateTime?
     verifiedAt  DateTime?
     completedAt DateTime?
+    /// When first-pass drafting finished for this chunk, including a chunk that
+    /// legitimately produced no proposal. Null means drafting still owes work.
+    draftedAt   DateTime?
+    /// Why the last drafting attempt refused, if it did. Cleared on success.
+    draftError  String?
 
     source     Source      @relation(fields: [sourceId], references: [id], onDelete: Cascade)
     section    Section     @relation(fields: [sectionId], references: [id], onDelete: Cascade)

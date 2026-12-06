@@ -256,6 +256,20 @@ export function createDraftService(deps: DraftServiceDeps) {
       });
 
       if (!planned.ok) {
+        // A chunk that produced nothing is finished, not pending: waiting on it
+        // would stall the source trim forever. Every other refusal leaves
+        // `draftedAt` null so the chunk is retried once the cause is fixed.
+        if (planned.code === "NO_CANDIDATES") {
+          await deps.db.chunk.update({
+            where: { id: chunkId },
+            data: { draftedAt: new Date(), draftError: planned.message },
+          });
+        } else {
+          await deps.db.chunk.update({
+            where: { id: chunkId },
+            data: { draftError: planned.message },
+          });
+        }
         return {
           ok: false,
           code: planned.code,
@@ -278,6 +292,13 @@ export function createDraftService(deps: DraftServiceDeps) {
           message: `The candidate write for chunk ${chunkId} was rejected (${saved.code}: ${saved.message}).`,
         };
       }
+
+      // Drafting is finished for this chunk, whatever it produced. The source
+      // trim reads this to know it is not about to outrank a pending chunk.
+      await deps.db.chunk.update({
+        where: { id: chunkId },
+        data: { draftedAt: new Date(), draftError: null },
+      });
 
       if (deps.audit !== undefined) {
         await deps.audit({

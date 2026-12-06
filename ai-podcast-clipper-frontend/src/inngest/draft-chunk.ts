@@ -24,6 +24,7 @@ import {
   createS3ObjectReader,
   DiscoveryUnconfiguredError,
 } from "~/server/draft-wiring";
+import { sourceFullyDrafted } from "~/server/finalize-service";
 import { s3Bucket, s3Client } from "~/server/s3";
 
 import { inngest } from "./client";
@@ -75,6 +76,16 @@ export const draftChunk = inngest.createFunction(
 
       const outcome = await service.draftChunk(chunkId);
       if (outcome.ok) {
+        // A draft that finished may have been the source's last one. Ask for the
+        // trim only when nothing is still owed, so the review shortlist is not
+        // computed twice.
+        const complete = await sourceFullyDrafted(db, outcome.value.sourceId);
+        if (complete) {
+          await inngest.send({
+            name: "candidates/finalize.requested",
+            data: { sourceId: outcome.value.sourceId },
+          });
+        }
         return { ok: true as const, ...outcome.value };
       }
 
@@ -88,7 +99,21 @@ export const draftChunk = inngest.createFunction(
         };
       }
       if (outcome.code === "NO_CANDIDATES") {
-        // An honest empty result: the chunk had no self-contained moment.
+        // An honest empty result: the chunk had no self-contained moment. It is
+        // still finished, so the source may now be complete enough to trim.
+        const draftOwner = await db.chunk.findUnique({
+          where: { id: chunkId },
+          select: { sourceId: true },
+        });
+        if (
+          draftOwner !== null &&
+          (await sourceFullyDrafted(db, draftOwner.sourceId))
+        ) {
+          await inngest.send({
+            name: "candidates/finalize.requested",
+            data: { sourceId: draftOwner.sourceId },
+          });
+        }
         return {
           chunkId,
           ok: false as const,

@@ -87,7 +87,13 @@ produces a valid transcript-only chunk.
 
 This changed the reviewed column list, not the statement count (still 43), so
 re-run `npm run db:rehearse:phase0` on a disposable branch before applying: the
-rehearsal asserts the `Chunk` column set (now 22 columns) and every nullability.
+rehearsal asserts the `Chunk` column set (now the 22 original columns plus
+`observationsKey`, `draftedAt` and `draftError`) and every nullability.
+
+`draftedAt` is the first pass's bookkeeping: null means drafting still owes this
+chunk work, and the source trim refuses to run while any verified chunk is null.
+`draftError` keeps the refusal text so the operator can see why a chunk produced
+nothing; both are cleared on a successful draft.
 
 ### 4.4 `Artifact.chunkId` has no foreign key
 

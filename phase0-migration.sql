@@ -108,6 +108,8 @@ CREATE TABLE "Chunk" (
     "startedAt" TIMESTAMP(3),
     "verifiedAt" TIMESTAMP(3),
     "completedAt" TIMESTAMP(3),
+    "draftedAt" TIMESTAMP(3),
+    "draftError" TEXT,
 
     CONSTRAINT "Chunk_pkey" PRIMARY KEY ("id")
 );

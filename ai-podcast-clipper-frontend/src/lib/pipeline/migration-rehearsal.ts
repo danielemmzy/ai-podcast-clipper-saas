@@ -326,6 +326,8 @@ export const PHASE0_COLUMNS: readonly Phase0ColumnExpectation[] = [
   { table: "Chunk", column: "startedAt", nullable: true },
   { table: "Chunk", column: "verifiedAt", nullable: true },
   { table: "Chunk", column: "completedAt", nullable: true },
+  { table: "Chunk", column: "draftedAt", nullable: true },
+  { table: "Chunk", column: "draftError", nullable: true },
 
   { table: "Candidate", column: "id", nullable: false },
   { table: "Candidate", column: "sourceId", nullable: false },
