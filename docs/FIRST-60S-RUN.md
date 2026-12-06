@@ -70,23 +70,53 @@ Phase 0 migration — it does not crash. See §2 for the migration sequence.
 
 ### Gate B — O-01 is verified (currently **incomplete**)
 
-O-01 is the Modal credit-period fact set. The following are still **unknown** and
-must not be invented:
+O-01 is the Modal credit-period fact set. The operator supplied these on
+2026-12-06:
 
 | O-01 field | State |
 |---|---|
-| Plan (e.g. Starter/Team/Enterprise) | **unknown** |
-| Included monthly credit | **unknown** |
-| Exact period start (UTC instant) | **unknown** |
-| Billing timezone | **unknown** |
-| Renewal date | **unknown** |
-| Dashboard month-to-date spend right now | **unknown** |
+| Plan (e.g. Starter/Team/Enterprise) | **unknown** (not required by the ledger) |
+| Included monthly credit | **$30** |
+| Displayed billing period | **December 1–31, 2026** |
+| Billing timezone | **unknown — do not assume UTC** |
+| Exact period start (UTC instant) | **unknown — the date alone does not give it** |
+| Renewal | **1st of each month** |
+| Dashboard remaining balance | **$28 (authoritative)** |
+| Stated current spend | **$0.20** (scope unknown) |
+| Internal project cap | **$24** |
+| Protected safety reserve | **$6** |
 
-`MODAL_CREDIT_PERIOD_START` must be set to the verified period start. If it is
-absent, `createModalDispatchGate` refuses with a ledger reason and **no dispatch
-happens** — that is correct, not a bug. Do not set a guessed date to "make it
-work", and do not change `MODAL_MONTHLY_CAP_USD` (it defaults to `24`; any value
-above `24` throws).
+`MODAL_CREDIT_PERIOD_START` must be set to the **exact UTC instant** of the
+period start. Two facts are still missing and must not be invented: the billing
+timezone and that UTC instant. Until both are established the anchor stays
+unset. If it is absent, `createModalDispatchGate` refuses with a ledger reason
+and **no dispatch happens** — that is correct, not a bug. Do not set a guessed
+date to "make it work", and do not change `MODAL_MONTHLY_CAP_USD` (it defaults
+to `24`; any value above `24` throws).
+
+#### B.1 The existing spend is not in the ledger
+
+`monthToDateUsd` sums only this project's `QuotaLedger` rows for the resolved
+period. No row exists for December 2026, so the gate reads month-to-date as
+`$0.00`; the `$0.20` — and any other workspace spend — is invisible to it. The
+ledger has no baseline or opening-balance field. Do not seed it with a guess,
+and do not assume the whole workspace spend belongs to this project; the cap
+bounds **new project spend**, not the workspace balance.
+
+The dashboard figures are also not one measure: `$30 − $0.20 = $29.80`, while
+the dashboard shows `$28`, implying about `$2.00` of workspace spend. Treat
+`$28` as authoritative and do not reconcile the gap by assumption.
+
+#### B.2 The $6 reserve is not enforced by the code
+
+`MODAL_HARD_CAP_USD` is `24` and there is **no reserve concept** in
+`modal-ledger.ts`, `modal-gate.ts` or `modal-store.ts`. With `$28` remaining and
+a `$6` reserve, the effective project ceiling is `$28 − $6 = $22`, not `$24`;
+spending the full `$24` cap would leave `$4`, below the reserve. Do not raise or
+lower the cap to paper over this. Until a reserve is represented (a separate,
+reviewed change), the operator must hold the `$22` headroom by hand: keep both
+the approval's `estimatedCostUsd` and the month-to-date check at or below `$22`,
+and stop with at least `$6` of dashboard balance left.
 
 ### Gate C — O-06 approval exists for exactly this run
 
@@ -533,7 +563,8 @@ Stop and report — do not start a second run — if any of these is true:
   with the manifest.
 - `--dry-run` does not print `preflight: OK` and `NO DISPATCH OCCURRED.`
 - The measured USD does not match the ledger delta.
-- The month-to-date would exceed `$24` at any point.
+- The month-to-date would exceed `$24` at any point, or the dashboard balance
+  would fall below the `$6` reserve (effective project headroom `$22`).
 - Anyone proposes setting `WORKER_PIPELINE_READY=1` **before** the evidence run
   has produced real GPU output. The attestation is an outcome, not a
   precondition.
