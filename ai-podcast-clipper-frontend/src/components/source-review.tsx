@@ -41,6 +41,7 @@ import {
   X,
 } from "lucide-react";
 
+import { retrySourceDrafting } from "~/actions/draft";
 import { getCandidatePlaybackUrl } from "~/actions/playback";
 import {
   previewRetention,
@@ -676,6 +677,21 @@ function ChunkRow({
           </p>
         )}
 
+        {chunk.draftError !== null ? (
+          <p className="border-warning/25 bg-warning/8 text-warning rounded-md border px-2.5 py-1.5 text-[11px]">
+            Drafting failed: {chunk.draftError}
+          </p>
+        ) : chunk.verifiedAt !== null && chunk.draftedAt === null ? (
+          <p className="border-info/25 bg-info/8 text-info rounded-md border px-2.5 py-1.5 text-[11px]">
+            Transcript ready — drafting pending. Use Retry drafting above if this
+            does not clear on its own.
+          </p>
+        ) : chunk.draftedAt !== null && chunk.candidates.length === 0 ? (
+          <p className="border-border text-muted-foreground rounded-md border px-2.5 py-1.5 text-[11px]">
+            Drafted honestly: no self-contained moment in this chunk.
+          </p>
+        ) : null}
+
         {chunk.candidates.length === 0 ? (
           <p className="text-muted-foreground px-1 py-2 text-[11px]">
             No candidates from this chunk.
@@ -1294,6 +1310,15 @@ export function SourceReview({
     (candidate) => candidate.render?.status === "DONE",
   ).length;
 
+  // Verified chunks that still owe a first-pass draft. A source cannot finalize
+  // while any exist, and a failed draft leaves one behind with a reason.
+  const pendingDraftChunks = view.sections
+    .flatMap((section) => section.chunks)
+    .filter((chunk) => chunk.verifiedAt !== null && chunk.draftedAt === null);
+  const failedDrafts = pendingDraftChunks.filter(
+    (chunk) => chunk.draftError !== null,
+  ).length;
+
   const onAction: CandidateActionHandler = (
     candidateId,
     action,
@@ -1357,6 +1382,18 @@ export function SourceReview({
   const onStartScan = () => {
     startTransition(async () => {
       const result = await startSourceScan(view.source.id);
+      if (!result.ok) {
+        setMessage({ kind: "error", text: result.message });
+        return;
+      }
+      setMessage({ kind: "ok", text: result.message });
+      router.refresh();
+    });
+  };
+
+  const onRetryDraft = () => {
+    startTransition(async () => {
+      const result = await retrySourceDrafting(view.source.id);
       if (!result.ok) {
         setMessage({ kind: "error", text: result.message });
         return;
@@ -1464,6 +1501,42 @@ export function SourceReview({
               {view.paused.detail}
             </p>
           </div>
+        </div>
+      )}
+
+      {pendingDraftChunks.length > 0 && (
+        <div className="animate-fade-up border-warning/30 bg-warning/8 flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4">
+          <div className="flex min-w-0 items-start gap-3">
+            <Scissors className="text-warning mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <div>
+              <p className="text-foreground text-sm font-medium">
+                {pendingDraftChunks.length} verified chunk
+                {pendingDraftChunks.length === 1 ? "" : "s"} still owe
+                drafting
+                {failedDrafts > 0
+                  ? ` (${failedDrafts} failed)`
+                  : ""}
+              </p>
+              <p className="text-muted-foreground mt-1 max-w-2xl text-sm leading-relaxed">
+                This source cannot be trimmed or finalized until every verified
+                chunk has finished drafting. Your scan is kept; re-request just
+                the drafting pass, which makes no GPU and no new ASR call.
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={pending}
+            onClick={onRetryDraft}
+          >
+            {pending ? (
+              <Loader2 className="animate-spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw aria-hidden="true" />
+            )}
+            Retry drafting
+          </Button>
         </div>
       )}
 

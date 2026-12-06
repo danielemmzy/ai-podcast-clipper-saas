@@ -385,6 +385,9 @@ function listDb(sourceStatus: string, renderJobs: unknown[] = []) {
                   status: "COMPLETED",
                   attempts: 1,
                   lastError: null,
+                  verifiedAt: new Date("2026-01-01T00:00:00.000Z"),
+                  draftedAt: new Date("2026-01-01T00:05:00.000Z"),
+                  draftError: null,
                   candidates: [
                     {
                       id: "candidate-1",
@@ -414,6 +417,9 @@ function listDb(sourceStatus: string, renderJobs: unknown[] = []) {
                   status: "FAILED",
                   attempts: 4,
                   lastError: "worker unavailable",
+                  verifiedAt: null,
+                  draftedAt: null,
+                  draftError: null,
                   candidates: [],
                 },
               ],

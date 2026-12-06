@@ -81,6 +81,12 @@ export interface ReviewChunkView {
   status: string;
   attempts: number;
   lastError: string | null;
+  /** When the scan verified evidence for this chunk, if it did. */
+  verifiedAt: string | null;
+  /** When first-pass drafting finished, including an honest empty result. */
+  draftedAt: string | null;
+  /** Why the last drafting attempt refused, if it did. */
+  draftError: string | null;
   candidates: ReviewCandidateView[];
 }
 
@@ -473,6 +479,9 @@ export function createPrismaCandidateStore(db: PrismaClient): CandidateStore {
                   status: true,
                   attempts: true,
                   lastError: true,
+                  verifiedAt: true,
+                  draftedAt: true,
+                  draftError: true,
                   candidates: {
                     orderBy: [{ rank: "asc" }, { score: "desc" }],
                     select: CANDIDATE_SELECT,
@@ -494,6 +503,11 @@ export function createPrismaCandidateStore(db: PrismaClient): CandidateStore {
           status: chunk.status,
           attempts: chunk.attempts,
           lastError: chunk.lastError,
+          verifiedAt:
+            chunk.verifiedAt === null ? null : chunk.verifiedAt.toISOString(),
+          draftedAt:
+            chunk.draftedAt === null ? null : chunk.draftedAt.toISOString(),
+          draftError: chunk.draftError,
           candidates: chunk.candidates.map((row) =>
             toCandidateView(row as CandidateRow),
           ),
