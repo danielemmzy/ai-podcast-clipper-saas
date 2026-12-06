@@ -41,6 +41,7 @@ import {
   X,
 } from "lucide-react";
 
+import { getCandidatePlaybackUrl } from "~/actions/playback";
 import {
   previewRetention,
   runRetention,
@@ -272,13 +273,72 @@ function Evidence({ candidate }: { candidate: ReviewCandidateView }) {
 }
 
 /**
+ * Play a rendered clip from a short-lived signed URL.
+ *
+ * Nothing is fetched until the operator asks: the URL is minted on demand and
+ * expires, so a clip object that has since been removed surfaces as a clear
+ * error instead of a silent broken player.
+ */
+function ClipPlayback({ candidateId }: { candidateId: string }) {
+  const [pending, startTransition] = useTransition();
+  const [url, setUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = () => {
+    startTransition(async () => {
+      const result = await getCandidatePlaybackUrl(candidateId);
+      if (!result.ok) {
+        setError(result.message);
+        return;
+      }
+      setError(null);
+      setUrl(result.url);
+    });
+  };
+
+  if (url !== null) {
+    return (
+      <video
+        src={url}
+        controls
+        playsInline
+        preload="metadata"
+        className="border-border mt-2 w-full max-w-xs rounded-lg border bg-black"
+      />
+    );
+  }
+
+  return (
+    <div className="mt-2">
+      <Button size="sm" variant="outline" disabled={pending} onClick={load}>
+        {pending ? (
+          <Loader2 className="animate-spin" aria-hidden="true" />
+        ) : (
+          <Play aria-hidden="true" />
+        )}
+        Play clip
+      </Button>
+      {error !== null && (
+        <p className="text-destructive mt-1 text-[11px]">{error}</p>
+      )}
+    </div>
+  );
+}
+
+/**
  * What the newest render job says, verbatim.
  *
  * The candidate status means "approval consumed"; only the job knows whether
  * the clip is queued, rendering, uploaded or failed. A queued clip is never
  * shown as rendered.
  */
-function RenderJobStatus({ render }: { render: ReviewRenderJobView | null }) {
+function RenderJobStatus({
+  render,
+  candidateId,
+}: {
+  render: ReviewRenderJobView | null;
+  candidateId: string;
+}) {
   if (render === null) return null;
 
   if (render.status === "DONE") {
@@ -298,6 +358,7 @@ function RenderJobStatus({ render }: { render: ReviewRenderJobView | null }) {
             Finished {render.completedAt.slice(0, 16).replace("T", " ")} UTC
           </p>
         )}
+        <ClipPlayback candidateId={candidateId} />
       </div>
     );
   }
@@ -461,7 +522,7 @@ function CandidateCard({
         </p>
       )}
       <Evidence candidate={candidate} />
-      <RenderJobStatus render={render} />
+      <RenderJobStatus render={render} candidateId={candidate.id} />
 
       {nudging && (
         <div className="animate-scale-in border-border mt-3 rounded-lg border bg-[oklch(0_0_0/0.18)] p-3">
