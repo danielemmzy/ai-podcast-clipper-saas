@@ -14,6 +14,7 @@
     "test:pipeline": "node --test \"tests/pipeline/*.test.ts\"",
     "test:evidence": "node --test \"tests/pipeline/evidence-run.test.ts\" \"tests/server/evidence-run.test.ts\"",
     "db:generate": "prisma generate",
+    "db:rehearse:phase0": "node --env-file-if-exists=.env.local scripts/rehearse-phase0.ts",
     "db:migrate": "prisma migrate deploy",
     "db:migrate:dev": "prisma migrate dev",
     "db:migrate:deploy": "prisma migrate deploy",

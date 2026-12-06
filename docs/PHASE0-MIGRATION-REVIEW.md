@@ -96,7 +96,8 @@ After the SQL is applied, the database will have the tables but no row in
 `_prisma_migrations`. `prisma migrate dev` would see drift and may offer to
 reset. Create the baseline directory and mark it applied with
 `prisma migrate resolve --applied 0001_phase0_pipeline` (see
-`ai-podcast-clipper-frontend/prisma/migrations/README.md`). Do not run
+`ai-podcast-clipper-frontend/prisma/migrations/README.md`). The rehearsal
+script's `--baseline` flag does both steps on the branch. Do not run
 `migrate dev` against production.
 
 ### 4.6 Production writes still require a human
@@ -106,6 +107,42 @@ requires a snapshot and an explicit approval before it is applied. This review
 does not authorize it.
 
 ## 5. Verification after the rehearsal
+
+### 5.1 Automated rehearsal (branch only)
+
+`scripts/rehearse-phase0.ts` performs the rehearsal reproducibly. It refuses to
+target `DATABASE_URL`, applies the 43 statements inside one transaction, checks
+the catalogue, and rolls back by default:
+
+```bash
+# from ai-podcast-clipper-frontend/, with a branch URL in REHEARSAL_DATABASE_URL
+npm run db:rehearse:phase0            # plan only; contacts nothing
+npm run db:rehearse:phase0 -- --apply # apply, assert, roll back
+```
+
+The assertions cover all 10 tables, all 8 enums (values and order), all 11
+indexes (table and uniqueness), all 13 foreign keys (endpoints and `ON DELETE`),
+and every Phase 0 column's nullability. It also checks that the existing
+`User`, `UploadedFile` and `Clip` row counts are unchanged.
+
+To keep the schema on a disposable branch and record the Prisma baseline:
+
+```bash
+npm run db:rehearse:phase0 -- --apply --keep --baseline
+```
+
+`--baseline` writes/verifies
+`prisma/migrations/0001_phase0_pipeline/migration.sql`, runs
+`prisma migrate resolve --applied 0001_phase0_pipeline`, checks
+`prisma migrate status`, and runs `prisma migrate diff` against
+`prisma/schema.prisma`. A non-zero diff is a failure. It never runs `db push` or
+`migrate dev`.
+
+The script never prints credentials, and it refuses a URL that is identical to
+`DATABASE_URL`, resolves to the same host/database, or contains
+`br-tiny-breeze-bbu61plm` or `lingering-bird-33477939`.
+
+### 5.2 Manual queries
 
 Run these read-only queries on the branch and compare with the expected counts:
 

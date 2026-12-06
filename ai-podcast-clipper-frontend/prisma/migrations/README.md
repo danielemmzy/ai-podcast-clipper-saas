@@ -36,7 +36,20 @@ in `../../docs/PHASE0-MIGRATION-REVIEW.md`; read that before applying it.
 ### Safe sequence
 
 1. Take a Neon snapshot of `production` (or create a branch from it).
-2. Rehearse on the branch **inside one transaction**:
+2. Rehearse on the branch with the script. It applies the 43 statements inside
+   one transaction, asserts tables/enums/indexes/FKs/nullables, and rolls back:
+
+   ```bash
+   cd ai-podcast-clipper-frontend
+   export REHEARSAL_DATABASE_URL='<branch connection string>'
+   npm run db:rehearse:phase0            # plan only; contacts nothing
+   npm run db:rehearse:phase0 -- --apply # apply, assert, roll back
+   ```
+
+   The script refuses a URL that equals `DATABASE_URL` or carries a production
+   identifier. It never prints credentials.
+
+   Manual fallback (if you cannot run Node against the branch):
 
    ```sql
    BEGIN;
@@ -44,12 +57,21 @@ in `../../docs/PHASE0-MIGRATION-REVIEW.md`; read that before applying it.
    COMMIT;
    ```
 
-3. Verify on the branch: 17 tables total, 8 enum types, 13 new FKs, 11 new
-   indexes, `Clip.candidateId` nullable.
-4. If the rehearsal fails, `ROLLBACK` and fix the SQL. Do not edit production.
+3. To keep the schema and record the Prisma baseline on the disposable branch:
+
+   ```bash
+   npm run db:rehearse:phase0 -- --apply --keep --baseline
+   ```
+
+   This writes/verifies `0001_phase0_pipeline/migration.sql`, runs
+   `prisma migrate resolve --applied`, checks `migrate status`, and fails on any
+   `migrate diff` against `prisma/schema.prisma`. It does not use `db push` or
+   `migrate dev`.
+4. If the rehearsal fails, roll back (or let the script roll back) and fix the
+   SQL. Do not edit production.
 5. Snapshot production again immediately before the real apply.
 6. Apply the same SQL to production inside one transaction.
-7. Create the baseline migration directory and mark it applied:
+7. On production, record the same baseline only after the apply:
 
    ```bash
    mkdir -p prisma/migrations/0001_phase0_pipeline
