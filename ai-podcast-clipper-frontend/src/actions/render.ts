@@ -22,6 +22,7 @@ import { revalidatePath } from "next/cache";
 import { measureFreeBytes } from "~/lib/pipeline/disk-space";
 import { tryResolveCaptionFont } from "~/lib/pipeline/fonts";
 import type { RenderEnvironment } from "~/lib/pipeline/render-preflight";
+import { sweepTempRoot } from "~/lib/pipeline/temp";
 import { resolveTool } from "~/lib/pipeline/tools";
 import { auth } from "~/server/auth";
 import {
@@ -45,6 +46,23 @@ import { createS3TranscriptWords } from "~/server/transcript-words";
 
 const PROJECT_ROOT = process.cwd();
 const SIGNED_SOURCE_EXPIRES_SEC = 900;
+
+/**
+ * Prune stale local render directories before starting new work.
+ *
+ * A crashed or failed render leaves a marked directory under `.tmp/render/`
+ * (kept on purpose so its failure note survives). Nothing swept those in
+ * production, so they accumulated. The sweep only removes project-owned
+ * directories older than the 24 h default and never blocks a render, so a
+ * failure here must not stop the queue.
+ */
+function sweepStaleTempQuietly(): void {
+  try {
+    sweepTempRoot({ projectRoot: PROJECT_ROOT });
+  } catch {
+    // A sweep failure is never a reason to refuse rendering.
+  }
+}
 
 function checkTool(name: "ffmpeg" | "ffprobe"): {
   ok: boolean;
@@ -237,6 +255,7 @@ export async function enqueueRender(
     return { ok: false, code: "STORAGE_FULL", message: storage.message };
   }
 
+  sweepStaleTempQuietly();
   const result = await renderService.enqueue({ candidateId, userId });
 
   if (result.ok) {
@@ -273,6 +292,7 @@ export async function runRenderQueue(
     return { ok: false, code: "STORAGE_FULL", message: storage.message };
   }
 
+  sweepStaleTempQuietly();
   const result = await renderService.drain(limit);
 
   if (result.ok) {
