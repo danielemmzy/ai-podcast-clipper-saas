@@ -38,6 +38,14 @@ import { StoreUnavailableError } from "./modal-gate.ts";
 /** The only provider this ledger tracks today. */
 export const MODAL_PROVIDER = "modal";
 
+/**
+ * Reservations live in the same `QuotaLedger` table under a distinct provider
+ * key. They are estimate holds, not spending, so `monthToDateUsd` never reads
+ * them; the gate adds them explicitly. This keeps measured spend and in-flight
+ * holds separate while using the already-reviewed schema.
+ */
+export const MODAL_RESERVATION_PROVIDER = "modal-reserved";
+
 /** Prisma codes for "the schema does not have this table/column yet". */
 const SCHEMA_ERROR_CODES = new Set(["P2021", "P2022"]);
 
@@ -92,6 +100,10 @@ interface QuotaLedgerTable {
     create: Record<string, unknown>;
     update: Record<string, unknown>;
   }): Promise<unknown>;
+  updateMany(call: {
+    where: Record<string, unknown>;
+    data: Record<string, unknown>;
+  }): Promise<{ count: number }>;
 }
 
 /**
@@ -135,6 +147,71 @@ export function createPrismaModalLedgerStore(
       return toNumber(row.usdSpent);
     },
 
+    async reservedUsd(periodStart: Date): Promise<number> {
+      const row = await storeCall("QuotaLedger", () =>
+        table.findUnique({
+          where: {
+            provider_periodStart: {
+              provider: MODAL_RESERVATION_PROVIDER,
+              periodStart,
+            },
+          },
+          select: { usdSpent: true },
+        }),
+      );
+      if (row === null) return 0;
+      return toNumber(row.usdSpent);
+    },
+
+    async reserve(input): Promise<void> {
+      if (!Number.isFinite(input.usd) || input.usd <= 0) {
+        throw new RangeError(
+          `reservation usd must be a finite number > 0, got ${input.usd}`,
+        );
+      }
+      const key = {
+        provider: MODAL_RESERVATION_PROVIDER,
+        periodStart: input.periodStart,
+      };
+      await storeCall("QuotaLedger", () =>
+        table.upsert({
+          where: { provider_periodStart: key },
+          create: {
+            ...key,
+            gpuSeconds: 0,
+            usdSpent: input.usd,
+            requests: 1,
+          },
+          update: {
+            usdSpent: { increment: input.usd },
+            requests: { increment: 1 },
+          },
+        }),
+      );
+    },
+
+    async release(input): Promise<void> {
+      if (!Number.isFinite(input.usd) || input.usd <= 0) {
+        throw new RangeError(
+          `reservation usd must be a finite number > 0, got ${input.usd}`,
+        );
+      }
+      // Conditional decrement: a double release is a no-op, never a negative
+      // hold that would silently create headroom.
+      await storeCall("QuotaLedger", () =>
+        table.updateMany({
+          where: {
+            provider: MODAL_RESERVATION_PROVIDER,
+            periodStart: input.periodStart,
+            usdSpent: { gte: input.usd },
+          },
+          data: {
+            usdSpent: { decrement: input.usd },
+          },
+        }),
+      );
+    },
+
     async record(input): Promise<void> {
       if (!Number.isFinite(input.gpuSeconds) || input.gpuSeconds < 0) {
         throw new RangeError(
@@ -172,6 +249,30 @@ export function createPrismaModalLedgerStore(
       );
     },
   };
+}
+
+/**
+ * A cross-process mutex for the budget gate.
+ *
+ * `pg_advisory_xact_lock` is held until the surrounding transaction commits.
+ * The gate's read/decide/reserve/consume sequence runs inside it, so two
+ * processes cannot both observe the same headroom and both reserve it. The
+ * lock is released on success, failure or timeout; a timeout is a refusal,
+ * not an unsafe dispatch.
+ */
+export function createPrismaBudgetLock(
+  db: PrismaClient,
+): <T>(fn: () => Promise<T>) => Promise<T> {
+  return async <T>(fn: () => Promise<T>): Promise<T> =>
+    db.$transaction(
+      async (tx) => {
+        await tx.$queryRawUnsafe(
+          "SELECT pg_advisory_xact_lock(hashtext('modal-budget-gate'))",
+        );
+        return fn();
+      },
+      { maxWait: 30_000, timeout: 120_000 },
+    );
 }
 
 interface ApprovalRow {

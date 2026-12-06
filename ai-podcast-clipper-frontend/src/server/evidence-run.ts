@@ -26,7 +26,14 @@ import {
   validateEvidenceApproval,
   validateEvidenceScope,
 } from "../lib/pipeline/evidence-run.ts";
-import { EVIDENCE_OPERATION } from "../lib/pipeline/modal-ledger.ts";
+import {
+  EVIDENCE_OPERATION,
+  evaluateModalDispatch,
+  resolveCapUsd,
+  resolveCreditPeriod,
+  resolveReserveUsd,
+  roundUsd4,
+} from "../lib/pipeline/modal-ledger.ts";
 import type {
   EvidenceApprovalSnapshot,
   EvidenceChunkSnapshot,
@@ -42,6 +49,7 @@ import type { WorkerGateway } from "./gateway.ts";
 import { StoreUnavailableError } from "./modal-gate.ts";
 import { createModalDispatchGate } from "./modal-gate.ts";
 import {
+  createPrismaBudgetLock,
   createPrismaConfirmationStore,
   createPrismaModalLedgerStore,
 } from "./modal-store.ts";
@@ -66,6 +74,7 @@ export interface EvidenceRunResult {
   estimateGpuSeconds: number;
   approvalId?: string;
   health?: Health;
+  budget?: EvidenceBudgetSnapshot;
   report?: ScanWorkflowReport;
   auditWritten?: boolean;
   reasons?: string[];
@@ -80,10 +89,30 @@ export interface EvidenceRunDeps {
   anchor?: string | null;
   /** Defaults to $24. Values above $24 throw. */
   capUsd?: number;
+  /** The dashboard remaining balance (O-01). Absent means the reserve cannot be enforced. */
+  dashboardRemainingUsd?: number;
+  /** Defaults to the protected $6; values below $6 throw. */
+  protectedReserveUsd?: number;
   now?: () => number;
   /** Inject a fake for tests; the default sleeps for real. */
   step?: StepRunner;
   log?: (line: string) => void;
+}
+
+export interface EvidenceBudgetSnapshot {
+  /** Measured project spend for the period. */
+  measuredUsd: number;
+  /** Outstanding estimate holds from in-flight dispatches. */
+  reservedUsd: number;
+  /** `measuredUsd + reservedUsd`; the value the gate evaluates. */
+  monthToDateUsd: number;
+  dashboardRemainingUsd: number;
+  protectedReserveUsd: number;
+  /** `min(cap, dashboardRemaining - reserve)` for the current period. */
+  effectiveCeilingUsd: number;
+  /** `min(cap - mtd, dashboardRemaining - reserve)`. */
+  remainingUsd: number;
+  estimateUsd: number;
 }
 
 export interface EvidencePreflightSuccess {
@@ -95,6 +124,7 @@ export interface EvidencePreflightSuccess {
   chunk: EvidenceChunkSnapshot;
   health: Health;
   approval: EvidenceApprovalSnapshot;
+  budget: EvidenceBudgetSnapshot;
 }
 
 export type EvidencePreflight =
@@ -175,10 +205,16 @@ export async function preflightEvidence(deps: {
   db: PrismaClient;
   gateway: WorkerGateway;
   manifest: EvidenceManifest;
+  anchor?: string | null;
+  capUsd?: number;
+  dashboardRemainingUsd?: number;
+  protectedReserveUsd?: number;
+  now?: () => number;
   log?: (line: string) => void;
 }): Promise<EvidencePreflight> {
   const { db, gateway, manifest } = deps;
   const log = deps.log;
+  const now = deps.now ?? Date.now;
   const estimate = evidenceEstimate(manifest.durationSec);
 
   log?.(
@@ -344,6 +380,82 @@ export async function preflightEvidence(deps: {
     };
   }
 
+  /* --------------------------------------------------------------- budget */
+
+  let budget: EvidenceBudgetSnapshot;
+  try {
+    const period = resolveCreditPeriod({ now: now(), anchor: deps.anchor ?? null });
+    if (!period.ok) {
+      return {
+        ok: false,
+        result: failure(manifest, "budget-refused", period.message, {
+          health,
+          reasons: [period.reason],
+        }),
+      };
+    }
+
+    const capUsd = resolveCapUsd(deps.capUsd);
+    const protectedReserveUsd = resolveReserveUsd(deps.protectedReserveUsd);
+    const ledger = createPrismaModalLedgerStore(db);
+    const measuredUsd = await ledger.monthToDateUsd(period.periodStart);
+    const reservedUsd =
+      ledger.reservedUsd === undefined
+        ? 0
+        : await ledger.reservedUsd(period.periodStart);
+    const monthToDateUsd = roundUsd4(measuredUsd + reservedUsd);
+
+    const evaluation = evaluateModalDispatch({
+      monthToDateUsd,
+      estimateUsd: estimate.usd,
+      capUsd,
+      dashboardRemainingUsd: deps.dashboardRemainingUsd ?? null,
+      protectedReserveUsd,
+      // The pinned, unconsumed approval is the human's dashboard check. The
+      // workflow's gate re-checks and consumes it atomically.
+      dashboardConfirmed: true,
+      period,
+      approvalEstimateUsd: approval!.estimatedCostUsd,
+    });
+
+    budget = {
+      measuredUsd,
+      reservedUsd,
+      monthToDateUsd,
+      dashboardRemainingUsd: deps.dashboardRemainingUsd ?? Number.NaN,
+      protectedReserveUsd: evaluation.protectedReserveUsd,
+      effectiveCeilingUsd: evaluation.effectiveCeilingUsd,
+      remainingUsd: evaluation.remainingUsd,
+      estimateUsd: estimate.usd,
+    };
+
+    if (!evaluation.ok) {
+      return {
+        ok: false,
+        result: failure(
+          manifest,
+          "budget-refused",
+          `${evaluation.reason ?? "budget-refused"}: ${evaluation.message}`,
+          { health, reasons: [evaluation.reason ?? "budget-refused"] },
+        ),
+      };
+    }
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      result: failure(
+        manifest,
+        error instanceof StoreUnavailableError
+          ? "database-unavailable"
+          : "budget-refused",
+        `budget could not be verified: ${message}`,
+        { health },
+      ),
+    };
+  }
+
   return {
     ok: true,
     manifest,
@@ -354,6 +466,7 @@ export async function preflightEvidence(deps: {
     health,
     // Safe: validateEvidenceApproval returns ok only when approval is non-null.
     approval: approval!,
+    budget,
   };
 }
 
@@ -368,17 +481,38 @@ export async function runEvidenceOnce(
   const now = deps.now ?? Date.now;
   const log = deps.log;
 
-  const preflight = await preflightEvidence({ db, gateway, manifest, log });
+  const preflight = await preflightEvidence({
+    db,
+    gateway,
+    manifest,
+    anchor: deps.anchor ?? null,
+    ...(deps.capUsd === undefined ? {} : { capUsd: deps.capUsd }),
+    ...(deps.dashboardRemainingUsd === undefined
+      ? {}
+      : { dashboardRemainingUsd: deps.dashboardRemainingUsd }),
+    ...(deps.protectedReserveUsd === undefined
+      ? {}
+      : { protectedReserveUsd: deps.protectedReserveUsd }),
+    now,
+    log,
+  });
   if (!preflight.ok) return preflight.result;
 
-  const { estimate, health } = preflight;
+  const { estimate, health, budget } = preflight;
 
   const confirmations = createPrismaConfirmationStore(db);
   const gate = createModalDispatchGate({
     ledger: createPrismaModalLedgerStore(db),
     confirmations,
     ...(deps.capUsd === undefined ? {} : { capUsd: deps.capUsd }),
+    ...(deps.dashboardRemainingUsd === undefined
+      ? {}
+      : { dashboardRemainingUsd: deps.dashboardRemainingUsd }),
+    ...(deps.protectedReserveUsd === undefined
+      ? {}
+      : { protectedReserveUsd: deps.protectedReserveUsd }),
     anchor: deps.anchor ?? null,
+    withLock: createPrismaBudgetLock(db),
     now,
   });
   const store = createPrismaChunkStore(db);
@@ -422,6 +556,7 @@ export async function runEvidenceOnce(
             usd: estimate.usd,
             gpuSeconds: estimate.gpuSeconds,
           },
+          budget,
           outcome: report.outcome,
           runId: report.runId,
           measuredUsd: report.measuredUsd ?? null,
@@ -461,6 +596,7 @@ export async function runEvidenceOnce(
     estimateGpuSeconds: estimate.gpuSeconds,
     approvalId: manifest.approvalId,
     health,
+    budget,
     report,
     auditWritten,
   };

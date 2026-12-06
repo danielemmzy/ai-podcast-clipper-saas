@@ -2,15 +2,16 @@
  * The dispatch gate around `evaluateModalDispatch` (T-019).
  *
  * The pure rules live in `lib/pipeline/modal-ledger.ts`. This module supplies
- * the two things they cannot: the database's month-to-date figure and the
- * one-shot "I checked the dashboard" confirmation.
+ * the things they cannot: the database's measured spend, the in-flight
+ * reservations, the one-shot "I checked the dashboard" confirmation, and the
+ * cross-process lock that makes "read, decide, reserve, consume" atomic.
  *
- * Known limit, stated rather than hidden: two dispatches that run at the same
- * instant both read month-to-date before either has measured anything, so the
- * cap check is not a reservation. What makes that safe is that each dispatch
- * needs its own approval row, consumed by compare-and-set — and a human records
- * that row after looking at the dashboard. The cap is a wall between periods,
- * not a mutex.
+ * Reservations close the old race where two dispatches both read month-to-date
+ * before either had measured anything. The estimate is written to the ledger as
+ * a hold before the approval is consumed; a later dispatch sees it. A completed
+ * run releases its hold and records the measured cost. A crash leaves the hold
+ * in place, which is deliberately conservative: it reduces headroom rather than
+ * allowing an overspend.
  *
  * Two failure modes are deliberately turned into refusals rather than thrown
  * exceptions:
@@ -28,6 +29,7 @@ import {
   measuredCostUsd,
   resolveCapUsd,
   resolveCreditPeriod,
+  resolveReserveUsd,
 } from "../lib/pipeline/modal-ledger.ts";
 import type {
   DispatchRefusal,
@@ -60,6 +62,15 @@ export class StoreUnavailableError extends Error {
 
 export interface ModalLedgerStore {
   monthToDateUsd(periodStart: Date): Promise<number>;
+  /**
+   * Outstanding estimate holds for the period. Optional so a minimal test
+   * ledger can omit reservations; the production store implements it.
+   */
+  reservedUsd?(periodStart: Date): Promise<number>;
+  /** Add an estimate hold before dispatch. */
+  reserve?(input: { periodStart: Date; usd: number }): Promise<void>;
+  /** Remove a hold when a dispatch is refused or its measured cost is recorded. */
+  release?(input: { periodStart: Date; usd: number }): Promise<void>;
   record(input: {
     periodStart: Date;
     gpuSeconds: number;
@@ -122,6 +133,11 @@ export type AuthorizeResult =
       /** Epoch ms. Pass this back to `recordMeasured` so the spend lands in the right period. */
       periodStart: number;
       remainingUsd: number;
+      /** `min(cap, dashboardRemaining - reserve)` for this period. */
+      effectiveCeilingUsd: number;
+      protectedReserveUsd: number;
+      /** The estimate held in the ledger until `recordMeasured` settles it. */
+      reservedUsd: number;
     }
   | { ok: false; reason: DispatchRefusal; message: string };
 
@@ -131,6 +147,8 @@ export interface ModalDispatchGate {
     periodStart: number;
     gpuSeconds: number;
     gpu?: GpuType;
+    /** The estimate `authorize` reserved; releasing it prevents double-counting. */
+    reservedUsd?: number;
   }): Promise<{ usdSpent: number }>;
 }
 
@@ -139,8 +157,23 @@ export interface ModalDispatchGateDeps {
   confirmations: ConfirmationStore;
   /** Defaults to 24; values above 24 throw. */
   capUsd?: number;
+  /**
+   * The dashboard's remaining credit balance (O-01). Required at dispatch:
+   * absent or invalid means the reserve cannot be enforced, so the gate
+   * refuses. There is deliberately no default.
+   */
+  dashboardRemainingUsd?: number;
+  /** Defaults to the protected `$6`; values below `$6` throw. */
+  protectedReserveUsd?: number;
   /** MODAL_CREDIT_PERIOD_START. Absent means pause at the boundary. */
   anchor?: string | Date | null;
+  /**
+   * Serializes the read/decide/reserve/consume sequence across processes.
+   * The production wiring uses a Postgres advisory lock; tests may inject a
+   * simple promise chain. Without it, two processes can still race before
+   * either reservation lands, so production must supply it.
+   */
+  withLock?: <T>(fn: () => Promise<T>) => Promise<T>;
   now?: () => number;
 }
 
@@ -174,93 +207,141 @@ export function createModalDispatchGate(
   deps: ModalDispatchGateDeps,
 ): ModalDispatchGate {
   const capUsd = resolveCapUsd(deps.capUsd);
+  const protectedReserveUsd = resolveReserveUsd(deps.protectedReserveUsd);
   const now = deps.now ?? Date.now;
+
+  const authorize = async (input: AuthorizeInput): Promise<AuthorizeResult> => {
+    const at = now();
+    const period = resolveCreditPeriod({ now: at, anchor: deps.anchor });
+
+    let measuredUsd = 0;
+    let reservedUsd = 0;
+    if (period.ok) {
+      try {
+        measuredUsd = await deps.ledger.monthToDateUsd(period.periodStart);
+        reservedUsd =
+          deps.ledger.reservedUsd === undefined
+            ? 0
+            : await deps.ledger.reservedUsd(period.periodStart);
+      } catch (error) {
+        return storeRefusal("The Modal spend ledger (QuotaLedger)", error);
+      }
+    }
+    const lookup: ConfirmationLookup = {
+      sourceId: input.sourceId,
+      sectionId: input.sectionId ?? null,
+      ...(input.operation === undefined
+        ? { excludeOperation: EVIDENCE_OPERATION }
+        : { operation: input.operation }),
+      ...(input.approvalId === undefined
+        ? {}
+        : { approvalId: input.approvalId }),
+    };
+
+    let confirmation: DashboardConfirmation | null;
+    try {
+      confirmation = await deps.confirmations.findUnconsumed(lookup);
+    } catch (error) {
+      return storeRefusal("The approval store (Approval)", error);
+    }
+
+    const evaluation = evaluateModalDispatch({
+      monthToDateUsd: measuredUsd,
+      reservedUsd,
+      estimateUsd: input.estimateUsd,
+      capUsd,
+      dashboardRemainingUsd: deps.dashboardRemainingUsd,
+      protectedReserveUsd,
+      dashboardConfirmed: confirmation !== null,
+      period,
+      ...(confirmation === null
+        ? {}
+        : { approvalEstimateUsd: confirmation.estimatedCostUsd }),
+    });
+
+    if (!evaluation.ok || confirmation === null || !period.ok) {
+      return {
+        ok: false,
+        reason: evaluation.reason ?? "no-dashboard-confirmation",
+        message: evaluation.message,
+      };
+    }
+
+    // Reserve before consuming the one-shot approval. If the reservation
+    // cannot be written, the approval is untouched and no dispatch happens.
+    if (deps.ledger.reserve !== undefined) {
+      try {
+        await deps.ledger.reserve({
+          periodStart: period.periodStart,
+          usd: input.estimateUsd,
+        });
+      } catch (error) {
+        return storeRefusal("The Modal reservation ledger (QuotaLedger)", error);
+      }
+    }
+
+    const releaseReservation = async (): Promise<void> => {
+      if (deps.ledger.release === undefined) return;
+      try {
+        await deps.ledger.release({
+          periodStart: period.periodStart,
+          usd: input.estimateUsd,
+        });
+      } catch {
+        // A stale hold only reduces future headroom; it cannot overspend.
+      }
+    };
+
+    let consumed: boolean;
+    try {
+      consumed = await deps.confirmations.consume(confirmation.id, at);
+    } catch (error) {
+      // The compare-and-set may have succeeded before the error surfaced.
+      // Either way the only safe move is not to dispatch.
+      await releaseReservation();
+      const refusal = storeRefusal("The approval store (Approval)", error);
+      return {
+        ok: false,
+        reason: "store-unavailable",
+        message:
+          `${refusal.message} ` +
+          "The approval may already have been consumed; check it before retrying.",
+      };
+    }
+    if (!consumed) {
+      await releaseReservation();
+      return {
+        ok: false,
+        reason: "no-dashboard-confirmation",
+        message:
+          "The dashboard confirmation for this dispatch was already used. " +
+          "Record a new one; an approval cannot be spent twice.",
+      };
+    }
+
+    return {
+      ok: true,
+      approvalId: confirmation.id,
+      periodStart: period.periodStart.getTime(),
+      remainingUsd: evaluation.remainingUsd,
+      effectiveCeilingUsd: evaluation.effectiveCeilingUsd,
+      protectedReserveUsd: evaluation.protectedReserveUsd,
+      reservedUsd: deps.ledger.reserve === undefined ? 0 : input.estimateUsd,
+    };
+  };
 
   return {
     async authorize(input) {
-      const at = now();
-      const period = resolveCreditPeriod({ now: at, anchor: deps.anchor });
-
-      let monthToDateUsd = 0;
-      if (period.ok) {
-        try {
-          monthToDateUsd = await deps.ledger.monthToDateUsd(period.periodStart);
-        } catch (error) {
-          return storeRefusal("The Modal spend ledger (QuotaLedger)", error);
-        }
-      }
-
-      const lookup: ConfirmationLookup = {
-        sourceId: input.sourceId,
-        sectionId: input.sectionId ?? null,
-        ...(input.operation === undefined
-          ? { excludeOperation: EVIDENCE_OPERATION }
-          : { operation: input.operation }),
-        ...(input.approvalId === undefined
-          ? {}
-          : { approvalId: input.approvalId }),
-      };
-
-      let confirmation: DashboardConfirmation | null;
       try {
-        confirmation = await deps.confirmations.findUnconsumed(lookup);
+        return deps.withLock === undefined
+          ? await authorize(input)
+          : await deps.withLock(() => authorize(input));
       } catch (error) {
-        return storeRefusal("The approval store (Approval)", error);
+        // A lock timeout or a database failure is a refusal, not an exception:
+        // no dispatch may happen without the serialized read/decide/reserve
+        // sequence. The caller releases its claim on any refusal.
+        return storeRefusal("The budget gate lock", error);
       }
-
-      const evaluation = evaluateModalDispatch({
-        monthToDateUsd,
-        estimateUsd: input.estimateUsd,
-        capUsd,
-        dashboardConfirmed: confirmation !== null,
-        period,
-        ...(confirmation === null
-          ? {}
-          : { approvalEstimateUsd: confirmation.estimatedCostUsd }),
-      });
-
-      if (!evaluation.ok || confirmation === null || !period.ok) {
-        return {
-          ok: false,
-          reason: evaluation.reason ?? "no-dashboard-confirmation",
-          message: evaluation.message,
-        };
-      }
-
-      let consumed: boolean;
-      try {
-        consumed = await deps.confirmations.consume(confirmation.id, at);
-      } catch (error) {
-        // The compare-and-set may have succeeded before the error surfaced.
-        // Either way the only safe move is not to dispatch.
-        const refusal = storeRefusal(
-          "The approval store (Approval)",
-          error,
-        );
-        return {
-          ok: false,
-          reason: "store-unavailable",
-          message:
-            `${refusal.message} ` +
-            "The approval may already have been consumed; check it before retrying.",
-        };
-      }
-      if (!consumed) {
-        return {
-          ok: false,
-          reason: "no-dashboard-confirmation",
-          message:
-            "The dashboard confirmation for this dispatch was already used. " +
-            "Record a new one; an approval cannot be spent twice.",
-        };
-      }
-
-      return {
-        ok: true,
-        approvalId: confirmation.id,
-        periodStart: period.periodStart.getTime(),
-        remainingUsd: evaluation.remainingUsd,
-      };
     },
 
     async recordMeasured(input) {
@@ -270,6 +351,18 @@ export function createModalDispatchGate(
         gpuSeconds: input.gpuSeconds,
         usdSpent,
       });
+      // Settle the hold only after the measured spend is durable. A failure
+      // here leaves a conservative over-reservation, never an under-count.
+      if (input.reservedUsd !== undefined && deps.ledger.release !== undefined) {
+        try {
+          await deps.ledger.release({
+            periodStart: new Date(input.periodStart),
+            usd: input.reservedUsd,
+          });
+        } catch {
+          // Keep the hold; the next dispatch sees less headroom, not more.
+        }
+      }
       return { usdSpent };
     },
   };

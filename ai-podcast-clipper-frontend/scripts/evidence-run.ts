@@ -41,25 +41,30 @@ const DEFAULT_MANIFEST = "../docs/evidence/first60.json";
 interface Options {
   manifestPath: string;
   execute: boolean;
+  /** Overrides MODAL_DASHBOARD_REMAINING_USD when supplied. */
+  dashboardRemainingUsd?: number;
 }
 
 function usage(): string {
   return [
     "Evidence run (one GPU attempt, narrowly scoped).",
     "",
-    "  --manifest <path>   manifest JSON (default: docs/evidence/first60.json)",
-    "  --dry-run           read-only preflight; the default",
-    "  --execute           actually claim, authorize and dispatch one chunk",
-    "  --help              this text",
+    "  --manifest <path>              manifest JSON (default: docs/evidence/first60.json)",
+    "  --dashboard-remaining <usd>    verified Modal dashboard balance (or env)",
+    "  --dry-run                      read-only preflight; the default",
+    "  --execute                      actually claim, authorize and dispatch one chunk",
+    "  --help                         this text",
     "",
     "Requirements for --execute: WORKER_GATEWAY=http, WORKER_URL, WORKER_TOKEN,",
-    "MODAL_CREDIT_PERIOD_START, and an unconsumed modal-evidence-run approval.",
+    "MODAL_CREDIT_PERIOD_START, MODAL_DASHBOARD_REMAINING_USD, and an unconsumed",
+    "modal-evidence-run approval. The $6 reserve is enforced automatically.",
   ].join("\n");
 }
 
 function parseArgs(argv: string[]): Options {
   let manifestPath = DEFAULT_MANIFEST;
   let execute = false;
+  let dashboardRemainingUsd: number | undefined;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -70,6 +75,19 @@ function parseArgs(argv: string[]): Options {
           throw new Error("--manifest requires a path");
         }
         manifestPath = value;
+        index += 1;
+        break;
+      }
+      case "--dashboard-remaining": {
+        const value = argv[index + 1];
+        if (value === undefined || value.startsWith("--")) {
+          throw new Error("--dashboard-remaining requires a dollar amount");
+        }
+        const parsed = Number(value);
+        if (!Number.isFinite(parsed) || parsed < 0) {
+          throw new Error("--dashboard-remaining must be a number >= 0");
+        }
+        dashboardRemainingUsd = parsed;
         index += 1;
         break;
       }
@@ -89,7 +107,11 @@ function parseArgs(argv: string[]): Options {
     }
   }
 
-  return { manifestPath, execute };
+  return {
+    manifestPath,
+    execute,
+    ...(dashboardRemainingUsd === undefined ? {} : { dashboardRemainingUsd }),
+  };
 }
 
 function requireString(name: string): string {
@@ -109,6 +131,16 @@ function optionalCap(): number | undefined {
   const value = Number(raw);
   if (!Number.isFinite(value) || value <= 0) {
     throw new Error("MODAL_MONTHLY_CAP_USD must be a positive number");
+  }
+  return value;
+}
+
+function optionalNumber(name: string): number | undefined {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error(`${name} must be a number >= 0`);
   }
   return value;
 }
@@ -137,6 +169,15 @@ function printReport(result: EvidenceRunResult): void {
     `estimate: $${result.estimateUsd} / ${result.estimateGpuSeconds} GPU-seconds`,
   );
   console.log(`approval: ${result.approvalId ?? "(none)"}`);
+  if (result.budget !== undefined) {
+    const budget = result.budget;
+    console.log(
+      `budget: measured $${budget.measuredUsd} + reserved $${budget.reservedUsd} ` +
+        `= committed $${budget.monthToDateUsd} / dashboard $${budget.dashboardRemainingUsd} ` +
+        `- reserve $${budget.protectedReserveUsd} = ceiling $${budget.effectiveCeilingUsd}; ` +
+        `remaining $${budget.remainingUsd}`,
+    );
+  }
   printHealth(result);
 
   if (result.reasons !== undefined && result.reasons.length > 0) {
@@ -193,6 +234,8 @@ async function main(): Promise<number> {
   let workerUrl: string;
   let workerToken: string;
   let capUsd: number | undefined;
+  let dashboardRemainingUsd: number | undefined;
+  let protectedReserveUsd: number | undefined;
   try {
     const mode = requireString("WORKER_GATEWAY");
     if (mode !== "http") {
@@ -204,6 +247,10 @@ async function main(): Promise<number> {
     workerUrl = requireString("WORKER_URL");
     workerToken = requireString("WORKER_TOKEN");
     capUsd = optionalCap();
+    dashboardRemainingUsd =
+      options.dashboardRemainingUsd ??
+      optionalNumber("MODAL_DASHBOARD_REMAINING_USD");
+    protectedReserveUsd = optionalNumber("MODAL_PROTECTED_RESERVE_USD");
   } catch (error) {
     console.error(`config: ${error instanceof Error ? error.message : String(error)}`);
     return 2;
@@ -212,11 +259,26 @@ async function main(): Promise<number> {
   const anchor = process.env.MODAL_CREDIT_PERIOD_START?.trim() || null;
   if (anchor === null) {
     console.log(
-      "warning: MODAL_CREDIT_PERIOD_START is unset; --execute will be refused by the ledger (O-01).",
+      "warning: MODAL_CREDIT_PERIOD_START is unset; the ledger will refuse (O-01).",
     );
   } else {
     console.log(`credit period anchor: ${anchor}`);
   }
+  if (dashboardRemainingUsd === undefined) {
+    console.log(
+      "warning: MODAL_DASHBOARD_REMAINING_USD is unset; the reserve cannot be " +
+        "enforced and the budget preflight will refuse (O-01).",
+    );
+  } else {
+    console.log(`dashboard remaining: $${dashboardRemainingUsd}`);
+  }
+
+  const budgetDeps = {
+    anchor,
+    ...(capUsd === undefined ? {} : { capUsd }),
+    ...(dashboardRemainingUsd === undefined ? {} : { dashboardRemainingUsd }),
+    ...(protectedReserveUsd === undefined ? {} : { protectedReserveUsd }),
+  };
 
   const db = new PrismaClient();
   // Raw client: no readiness wrapper, so the evidence policy is the only gate.
@@ -226,7 +288,12 @@ async function main(): Promise<number> {
     if (!options.execute) {
       console.log("");
       console.log("mode: DRY RUN — no claim, no approval consumption, no /v1/scan");
-      const preflight = await preflightEvidence({ db, gateway, manifest });
+      const preflight = await preflightEvidence({
+        db,
+        gateway,
+        manifest,
+        ...budgetDeps,
+      });
       if (!preflight.ok) {
         printReport(preflight.result);
         return 1;
@@ -245,6 +312,15 @@ async function main(): Promise<number> {
       console.log(
         `estimate: $${preflight.estimate.usd} / ${preflight.estimate.gpuSeconds} GPU-seconds`,
       );
+      console.log(
+        `budget: measured $${preflight.budget.measuredUsd} + reserved ` +
+          `$${preflight.budget.reservedUsd} = committed ` +
+          `$${preflight.budget.monthToDateUsd} / dashboard ` +
+          `$${preflight.budget.dashboardRemainingUsd} - reserve ` +
+          `$${preflight.budget.protectedReserveUsd} = ceiling ` +
+          `$${preflight.budget.effectiveCeilingUsd}; remaining ` +
+          `$${preflight.budget.remainingUsd}`,
+      );
       console.log("NO DISPATCH OCCURRED.");
       return 0;
     }
@@ -255,8 +331,7 @@ async function main(): Promise<number> {
       db,
       gateway,
       manifest,
-      anchor,
-      ...(capUsd === undefined ? {} : { capUsd }),
+      ...budgetDeps,
       log: (line) => console.log(line),
     });
     printReport(result);

@@ -62,6 +62,18 @@ export const env = createEnv({
      * lifted by editing an env file.
      */
     MODAL_MONTHLY_CAP_USD: z.coerce.number().positive().default(24),
+    /**
+     * The Modal dashboard's remaining credit balance, read by the operator
+     * immediately before dispatch (O-01). The dashboard balance is authoritative
+     * for the workspace; the gate refuses when it is absent rather than
+     * assuming the $24 cap is the only wall.
+     */
+    MODAL_DASHBOARD_REMAINING_USD: z.coerce.number().nonnegative().optional(),
+    /**
+     * The protected safety reserve. Defaults to $6 and cannot be lowered;
+     * raising it is allowed but not automatic.
+     */
+    MODAL_PROTECTED_RESERVE_USD: z.coerce.number().positive().optional(),
     STRIPE_SECRET_KEY: z.string(),
     STRIPE_SMALL_CREDIT_PACK: z.string(),
     STRIPE_MEDIUM_CREDIT_PACK: z.string(),
@@ -101,6 +113,8 @@ export const env = createEnv({
     WORKER_TOKEN: process.env.WORKER_TOKEN,
     MODAL_CREDIT_PERIOD_START: process.env.MODAL_CREDIT_PERIOD_START,
     MODAL_MONTHLY_CAP_USD: process.env.MODAL_MONTHLY_CAP_USD,
+    MODAL_DASHBOARD_REMAINING_USD: process.env.MODAL_DASHBOARD_REMAINING_USD,
+    MODAL_PROTECTED_RESERVE_USD: process.env.MODAL_PROTECTED_RESERVE_USD,
     NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY:
       process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY,
     STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY,

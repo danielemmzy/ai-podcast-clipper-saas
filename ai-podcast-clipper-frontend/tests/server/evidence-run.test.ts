@@ -50,6 +50,19 @@ class FakeDb {
   approvalCalls: ApprovalCall[] = [];
   writes = 0;
 
+  quotaRows: Record<string, { usdSpent: unknown } | null> = {};
+
+  quotaLedger = {
+    findUnique: async (call: {
+      where: { provider_periodStart: { provider: string } };
+    }) => {
+      if (this.failWith !== null) throw this.failWith;
+      return this.quotaRows[call.where.provider_periodStart.provider] ?? null;
+    },
+    upsert: async () => ({}),
+    updateMany: async () => ({ count: 0 }),
+  };
+
   source = {
     findUnique: async () => {
       if (this.failWith !== null) throw this.failWith;
@@ -137,6 +150,9 @@ function setup() {
       db: db as unknown as PrismaClient,
       gateway: fakeGateway(),
       manifest: MANIFEST,
+      anchor: "2026-01-10T00:00:00.000Z",
+      dashboardRemainingUsd: 28,
+      now: () => Date.UTC(2026, 1, 15, 12, 0, 0),
     },
   };
 }

@@ -14,13 +14,17 @@
  *     the remaining headroom; it does not become the ledger entry.
  *  4. **Hard cap.** `cap - monthToDate` is a wall. Equality passes; one cent
  *     over refuses.
+ *  5. **Protected reserve.** The dashboard's remaining credit balance is
+ *     authoritative, but a fixed reserve is never allowed to be spent. The
+ *     effective ceiling is `min(cap, dashboardRemaining - reserve)`, so the
+ *     project cannot draw the balance below the reserve even when the cap has
+ *     headroom. A missing or invalid balance fails closed.
  *
  * Everything here is pure: no database, no clock of its own, no network.
  */
 
 import {
   DEFAULT_GPU,
-  GPU_RATES_USD_PER_SECOND,
   measuredCostUsd,
   roundUsd4,
 } from "./cost.ts";
@@ -28,6 +32,16 @@ import type { GpuType } from "./cost.ts";
 
 /** The application ceiling. Editing an env var cannot raise it. */
 export const MODAL_HARD_CAP_USD = 24;
+
+/**
+ * The protected safety reserve.
+ *
+ * This is money the project is not allowed to spend, even when the application
+ * cap still has headroom. It is a constant, not a default, so editing an env
+ * file cannot lower it; `resolveReserveUsd` rejects any attempt to configure a
+ * smaller reserve.
+ */
+export const MODAL_PROTECTED_RESERVE_USD = 6;
 
 /**
  * The operation string that marks a one-time first-run evidence approval.
@@ -91,6 +105,53 @@ export function resolveCapUsd(configured?: number): number {
     );
   }
   return roundUsd4(configured);
+}
+
+/**
+ * The reserve can be raised, never lowered. `$6` is the protected floor.
+ */
+export function resolveReserveUsd(configured?: number): number {
+  if (configured === undefined) return MODAL_PROTECTED_RESERVE_USD;
+  if (
+    !Number.isFinite(configured) ||
+    configured < MODAL_PROTECTED_RESERVE_USD - 1e-9
+  ) {
+    throw new RangeError(
+      `MODAL_PROTECTED_RESERVE_USD cannot be lower than the protected ` +
+        `$${MODAL_PROTECTED_RESERVE_USD} reserve (got ${configured}).`,
+    );
+  }
+  return roundUsd4(configured);
+}
+
+/**
+ * The ceiling on cumulative project spend for the period.
+ *
+ * `min(cap, dashboardRemaining - reserve)`: the cap bounds project spend, the
+ * dashboard balance bounds the whole workspace, and the reserve must survive.
+ * With the confirmed O-01 figures (`$28` remaining, `$6` reserve, `$24` cap)
+ * this is `$22`.
+ */
+export function effectiveProjectCeilingUsd(input: {
+  capUsd: number;
+  dashboardRemainingUsd: number;
+  protectedReserveUsd?: number;
+}): number {
+  const reserve = resolveReserveUsd(input.protectedReserveUsd);
+  if (!Number.isFinite(input.capUsd) || input.capUsd <= 0) {
+    throw new RangeError(`capUsd must be a positive number, got ${input.capUsd}`);
+  }
+  if (
+    !Number.isFinite(input.dashboardRemainingUsd) ||
+    input.dashboardRemainingUsd < 0
+  ) {
+    throw new RangeError(
+      `dashboardRemainingUsd must be a finite number >= 0, got ${input.dashboardRemainingUsd}`,
+    );
+  }
+  return roundUsd4(
+    Math.max(0, Math.min(input.capUsd, input.dashboardRemainingUsd - reserve)),
+  );
 }
 
 export type PeriodFailure = "anchor-unset" | "anchor-invalid" | "anchor-in-future";
@@ -165,11 +226,16 @@ export function resolveCreditPeriod(input: {
 export type DispatchRefusal =
   | PeriodFailure
   | "cap-invalid"
+  | "reserve-invalid"
+  | "dashboard-remaining-unset"
+  | "dashboard-remaining-invalid"
   | "ledger-invalid"
   | "estimate-invalid"
   | "no-dashboard-confirmation"
   | "approval-does-not-cover-estimate"
   | "cap-exceeded"
+  /** The dispatch would draw the dashboard balance below the protected reserve. */
+  | "reserve-protected"
   /**
    * The ledger or approval table could not be read (most often: the Phase 0
    * migration has not been applied). Refusing is the only safe answer — an
@@ -181,14 +247,28 @@ export interface DispatchEvaluation {
   ok: boolean;
   reason?: DispatchRefusal;
   message: string;
+  /** Headroom actually available: `min(cap - mtd, dashboardRemaining - reserve)`. */
   remainingUsd: number;
+  /** `min(cap, dashboardRemaining - reserve)`; the cumulative ceiling. */
+  effectiveCeilingUsd: number;
+  protectedReserveUsd: number;
   estimateUsd: number;
 }
 
 export interface DispatchEvaluationInput {
   monthToDateUsd: number;
+  /** Outstanding estimate holds; they reduce headroom but are not spend. */
+  reservedUsd?: number;
   estimateUsd: number;
   capUsd: number;
+  /**
+   * The dashboard's remaining credit balance (O-01), authoritative for the
+   * workspace. Required: a missing balance fails closed rather than assuming
+   * the cap is the only wall.
+   */
+  dashboardRemainingUsd?: number | null;
+  /** Defaults to the protected `$6`; cannot be lower. */
+  protectedReserveUsd?: number;
   /** Has a human recorded "I checked the Modal dashboard" for this dispatch? */
   dashboardConfirmed: boolean;
   period: CreditPeriod;
@@ -199,10 +279,35 @@ export interface DispatchEvaluationInput {
 export function evaluateModalDispatch(
   input: DispatchEvaluationInput,
 ): DispatchEvaluation {
-  const remainingUsd = Number.isFinite(input.monthToDateUsd)
-    ? roundUsd4(input.capUsd - input.monthToDateUsd)
+  const protectedReserveUsd =
+    input.protectedReserveUsd ?? MODAL_PROTECTED_RESERVE_USD;
+  const reservedUsd = input.reservedUsd ?? 0;
+  const dashboardKnown = Number.isFinite(input.dashboardRemainingUsd);
+  const capHeadroom = Number.isFinite(input.capUsd)
+    ? roundUsd4(input.capUsd - input.monthToDateUsd - reservedUsd)
     : 0;
-  const base = { remainingUsd, estimateUsd: input.estimateUsd };
+  const dashboardHeadroom = dashboardKnown
+    ? roundUsd4(
+        input.dashboardRemainingUsd! - protectedReserveUsd - reservedUsd,
+      )
+    : 0;
+  const effectiveCeilingUsd = dashboardKnown
+    ? roundUsd4(
+        Math.max(
+          0,
+          Math.min(input.capUsd, input.dashboardRemainingUsd! - protectedReserveUsd),
+        ),
+      )
+    : 0;
+  const remainingUsd = dashboardKnown
+    ? roundUsd4(Math.min(capHeadroom, dashboardHeadroom))
+    : roundUsd4(capHeadroom);
+  const base = {
+    remainingUsd,
+    effectiveCeilingUsd,
+    protectedReserveUsd,
+    estimateUsd: input.estimateUsd,
+  };
 
   if (!input.period.ok) {
     return { ok: false, reason: input.period.reason, message: input.period.message, ...base };
@@ -215,6 +320,19 @@ export function evaluateModalDispatch(
       ...base,
     };
   }
+  if (
+    !Number.isFinite(protectedReserveUsd) ||
+    protectedReserveUsd < MODAL_PROTECTED_RESERVE_USD - 1e-9
+  ) {
+    return {
+      ok: false,
+      reason: "reserve-invalid",
+      message:
+        `protected reserve $${String(protectedReserveUsd)} is below the ` +
+        `$${MODAL_PROTECTED_RESERVE_USD} floor`,
+      ...base,
+    };
+  }
   if (!Number.isFinite(input.monthToDateUsd) || input.monthToDateUsd < 0) {
     return {
       ok: false,
@@ -223,11 +341,42 @@ export function evaluateModalDispatch(
       ...base,
     };
   }
+  if (!Number.isFinite(reservedUsd) || reservedUsd < 0) {
+    return {
+      ok: false,
+      reason: "ledger-invalid",
+      message: `reserved spend is not usable: ${String(input.reservedUsd)}`,
+      ...base,
+    };
+  }
   if (!Number.isFinite(input.estimateUsd) || input.estimateUsd <= 0) {
     return {
       ok: false,
       reason: "estimate-invalid",
       message: `estimate must be a positive number, got ${input.estimateUsd}`,
+      ...base,
+    };
+  }
+  if (input.dashboardRemainingUsd === undefined || input.dashboardRemainingUsd === null) {
+    return {
+      ok: false,
+      reason: "dashboard-remaining-unset",
+      message:
+        "The Modal dashboard remaining balance is not set. The reserve cannot " +
+        "be enforced without it; read the balance from the dashboard (O-01) and " +
+        "set MODAL_DASHBOARD_REMAINING_USD.",
+      ...base,
+    };
+  }
+  if (
+    !Number.isFinite(input.dashboardRemainingUsd) ||
+    input.dashboardRemainingUsd < 0
+  ) {
+    return {
+      ok: false,
+      reason: "dashboard-remaining-invalid",
+      message:
+        `dashboard remaining balance is not usable: ${String(input.dashboardRemainingUsd)}`,
       ...base,
     };
   }
@@ -267,22 +416,60 @@ export function evaluateModalDispatch(
       };
     }
   }
-  if (input.estimateUsd > remainingUsd + 1e-9) {
+  if (capHeadroom <= 0) {
     return {
       ok: false,
       reason: "cap-exceeded",
       message:
-        `Dispatch refused: estimated $${input.estimateUsd} but only ` +
-        `$${remainingUsd} remains of the $${input.capUsd} cap ` +
+        `Dispatch refused: estimated $${input.estimateUsd} but the ` +
+        `$${input.capUsd} cap is already reached ` +
         `(month-to-date $${roundUsd4(input.monthToDateUsd)}). ` +
         "The cap is a wall, not a warning.",
+      ...base,
+    };
+  }
+  if (dashboardHeadroom <= 0) {
+    return {
+      ok: false,
+      reason: "reserve-protected",
+      message:
+        `Dispatch refused: the dashboard has $${roundUsd4(input.dashboardRemainingUsd)} ` +
+        `remaining, which is at or below the $${protectedReserveUsd} protected reserve. ` +
+        "No dispatch may draw the balance into the reserve.",
+      ...base,
+    };
+  }
+  if (input.estimateUsd > remainingUsd + 1e-9) {
+    if (input.estimateUsd > capHeadroom + 1e-9) {
+      return {
+        ok: false,
+        reason: "cap-exceeded",
+        message:
+          `Dispatch refused: estimated $${input.estimateUsd} but only ` +
+          `$${roundUsd4(capHeadroom)} remains of the $${input.capUsd} cap ` +
+          `(month-to-date $${roundUsd4(input.monthToDateUsd)}). ` +
+          "The cap is a wall, not a warning.",
+        ...base,
+      };
+    }
+    return {
+      ok: false,
+      reason: "reserve-protected",
+      message:
+        `Dispatch refused: estimated $${input.estimateUsd} but only ` +
+        `$${remainingUsd} is available after protecting the ` +
+        `$${protectedReserveUsd} reserve ` +
+        `(dashboard remaining $${roundUsd4(input.dashboardRemainingUsd)}, ` +
+        `effective ceiling $${effectiveCeilingUsd}).`,
       ...base,
     };
   }
 
   return {
     ok: true,
-    message: `$${input.estimateUsd} of $${remainingUsd} remaining; dispatch allowed.`,
+    message:
+      `$${input.estimateUsd} of $${remainingUsd} remaining; dispatch allowed. ` +
+      `Protected reserve: $${protectedReserveUsd}.`,
     ...base,
   };
 }

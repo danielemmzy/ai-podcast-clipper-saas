@@ -107,16 +107,30 @@ The dashboard figures are also not one measure: `$30 − $0.20 = $29.80`, while
 the dashboard shows `$28`, implying about `$2.00` of workspace spend. Treat
 `$28` as authoritative and do not reconcile the gap by assumption.
 
-#### B.2 The $6 reserve is not enforced by the code
+#### B.2 The $6 reserve is enforced by the gate
 
-`MODAL_HARD_CAP_USD` is `24` and there is **no reserve concept** in
-`modal-ledger.ts`, `modal-gate.ts` or `modal-store.ts`. With `$28` remaining and
-a `$6` reserve, the effective project ceiling is `$28 − $6 = $22`, not `$24`;
-spending the full `$24` cap would leave `$4`, below the reserve. Do not raise or
-lower the cap to paper over this. Until a reserve is represented (a separate,
-reviewed change), the operator must hold the `$22` headroom by hand: keep both
-the approval's `estimatedCostUsd` and the month-to-date check at or below `$22`,
-and stop with at least `$6` of dashboard balance left.
+`MODAL_PROTECTED_RESERVE_USD` defaults to `$6` in `modal-ledger.ts` and cannot
+be lowered; `resolveReserveUsd` throws for any value below `$6`. The effective
+project ceiling is `min(cap, dashboardRemaining − reserve)`: with `$28`
+remaining, the `$24` cap and the `$6` reserve this is `$22`, not `$24`. The gate
+refuses with `reserve-protected` rather than allowing a dispatch that would draw
+the dashboard balance into the reserve.
+
+The dashboard balance is not guessed: `MODAL_DASHBOARD_REMAINING_USD` must be
+set to the balance read from the Modal dashboard immediately before dispatch
+(O-01). When it is absent or invalid the gate refuses
+(`dashboard-remaining-unset` / `dashboard-remaining-invalid`) and no dispatch
+happens. `MODAL_PROTECTED_RESERVE_USD` may be raised above `$6` but never
+lowered, and `MODAL_MONTHLY_CAP_USD` (default `$24`) cannot be raised by an env
+file either — the pure evaluator re-checks both.
+
+In-flight dispatches reserve their estimate in the ledger under the
+`modal-reserved` provider key before the approval is consumed. Concurrent
+dispatch is serialized by a Postgres advisory lock
+(`pg_advisory_xact_lock(hashtext('modal-budget-gate'))`), and the reservation is
+released only after the measured spend is durable. A crash leaves the hold in
+place, which is conservative: it reduces future headroom rather than
+under-counting spend.
 
 ### Gate C — O-06 approval exists for exactly this run
 
@@ -171,8 +185,25 @@ tables.
 
 1. Create a Neon branch from `production` (`br-tiny-breeze-bbu61plm`). The
    branch gets the same data, PostgreSQL version and roles.
-2. Apply the DDL **inside one transaction**. The file has no `BEGIN`/`COMMIT`
-   wrapper and is **not idempotent**; a partial apply must roll back:
+2. Rehearse with the script. It applies the DDL **inside one transaction**,
+   asserts the catalogue, and rolls back by default. The file has no
+   `BEGIN`/`COMMIT` wrapper and is **not idempotent**; a partial apply must roll
+   back:
+
+   ```bash
+   cd ai-podcast-clipper-frontend
+   export REHEARSAL_DATABASE_URL='<branch connection string>'
+   npm run db:rehearse:phase0            # plan only; contacts nothing
+   npm run db:rehearse:phase0 -- --apply # apply, assert, roll back
+   ```
+
+   The script checks all 10 tables, 8 enums (values and order), 11 indexes
+   (table and uniqueness), 13 foreign keys (endpoints and `ON DELETE`), every
+   Phase 0 column's nullability, and that the existing `User`, `UploadedFile`
+   and `Clip` row counts are unchanged. It refuses a URL equal to
+   `DATABASE_URL` or one carrying a production identifier.
+
+   Manual fallback (if Node cannot reach the branch):
 
    ```sql
    BEGIN;
@@ -180,7 +211,7 @@ tables.
    COMMIT;
    ```
 
-3. Verify on the branch:
+3. Verify on the branch (the script does this automatically):
 
    ```sql
    select count(*) from information_schema.tables where table_schema = 'public';
@@ -197,8 +228,19 @@ tables.
    select count(*) from "UploadedFile";  -- unchanged
    ```
 
-4. If anything fails, `ROLLBACK`, fix the SQL, and repeat on a fresh branch.
-   Do not edit production to "repair" a failed apply.
+4. To keep the schema on the disposable branch and record the Prisma baseline:
+
+   ```bash
+   npm run db:rehearse:phase0 -- --apply --keep --baseline
+   ```
+
+   This writes/verifies `0001_phase0_pipeline/migration.sql`, runs
+   `prisma migrate resolve --applied`, checks `migrate status`, and fails on any
+   `migrate diff` against `prisma/schema.prisma`. It never uses `db push` or
+   `migrate dev`.
+
+5. If anything fails, roll back (or let the script roll back), fix the SQL, and
+   repeat on a fresh branch. Do not edit production to "repair" a failed apply.
 
 ### 2.2 Apply to production
 
@@ -375,14 +417,18 @@ Then copy the returned `id` into the manifest's `approvalId`.
 
 ## 6. Dry run — the default
 
-From `ai-podcast-clipper-frontend/`, with `WORKER_GATEWAY=http`, `WORKER_URL` and
-`WORKER_TOKEN` set:
+From `ai-podcast-clipper-frontend/`, with `WORKER_GATEWAY=http`, `WORKER_URL`,
+`WORKER_TOKEN` and `MODAL_DASHBOARD_REMAINING_USD` set:
 
 ```bash
 npm run evidence:dry-run -- --manifest ../docs/evidence/first60.json
 # equivalent:
 node --env-file-if-exists=.env.local scripts/evidence-run.ts \
   --manifest ../docs/evidence/first60.json --dry-run
+
+# the dashboard balance can also be passed explicitly:
+node --env-file-if-exists=.env.local scripts/evidence-run.ts \
+  --manifest ../docs/evidence/first60.json --dry-run --dashboard-remaining 28
 ```
 
 It performs every read-only check and then prints the plan:
@@ -393,13 +439,18 @@ It performs every read-only check and then prints the plan:
 3. call `GET /v1/health` (free; one authenticated request) and apply the
    evidence readiness policy;
 4. read the pinned, unconsumed approval and check cost/runtime coverage;
-5. print the estimate (`$0.034146` / `63 GPU-s`) and `NO DISPATCH OCCURRED.`
+5. run the budget preflight: resolve the period anchor, read measured spend and
+   outstanding reservations, and evaluate the cap and `$6` reserve;
+6. print the estimate (`$0.034146` / `63 GPU-s`), the budget line and
+   `NO DISPATCH OCCURRED.`
 
 A dry run never claims a chunk, never consumes the approval, never calls
 `/v1/scan` and never writes to the database. If the tables are missing it
 returns `database-unavailable` (a clear refusal, not an exception). If the
 approval is absent it returns `approval-unavailable`. If the worker is
-unhealthy it returns `worker-not-ready`. All are safe to fix and re-run.
+unhealthy it returns `worker-not-ready`. If `MODAL_CREDIT_PERIOD_START` or
+`MODAL_DASHBOARD_REMAINING_USD` is missing it returns `budget-refused` — the
+reserve cannot be enforced without them. All are safe to fix and re-run.
 
 ---
 
@@ -414,18 +465,22 @@ node --env-file-if-exists=.env.local scripts/evidence-run.ts \
   --manifest ../docs/evidence/first60.json --execute
 ```
 
-`--execute` adds `MODAL_CREDIT_PERIOD_START` as a requirement and then enters
-the shared workflow once:
+`--execute` adds `MODAL_CREDIT_PERIOD_START` and
+`MODAL_DASHBOARD_REMAINING_USD` as requirements and then enters the shared
+workflow once:
 
 1. **Claim** the chunk with an atomic compare-and-set on
    `(status, attempts)`. Only one winner; a second process gets `busy`.
-2. **Authorize** through the gate: it re-reads the ledger, month-to-date and the
-   pinned approval atomically, and consumes the approval only on success.
+2. **Authorize** through the gate: inside the advisory lock it re-reads measured
+   spend and outstanding reservations, evaluates the `$24` cap and `$6` reserve,
+   writes the estimate as a reservation, and consumes the pinned approval only
+   on success. A refusal releases the reservation and no dispatch happens.
 3. **Adopt-or-dispatch:** look up `GET /v1/runs/by-chunk/chunk-first60` first;
    adopt an existing run; otherwise `POST /v1/scan` with
    `Idempotency-Key: chunk-first60:1`.
 4. **Poll** `GET /v1/runs/<runId>` every 20 s, up to 45 polls.
-5. **Record** measured spend **before** the chunk completes, then commit.
+5. **Record** measured spend **before** the chunk completes, then release the
+   reservation and commit.
 
 Rules:
 
@@ -563,8 +618,11 @@ Stop and report — do not start a second run — if any of these is true:
   with the manifest.
 - `--dry-run` does not print `preflight: OK` and `NO DISPATCH OCCURRED.`
 - The measured USD does not match the ledger delta.
-- The month-to-date would exceed `$24` at any point, or the dashboard balance
-  would fall below the `$6` reserve (effective project headroom `$22`).
+- The budget gate reports any of `cap-exceeded`, `reserve-protected`,
+  `dashboard-remaining-unset`, `dashboard-remaining-invalid`, `reserve-invalid`
+  or a period failure. The month-to-date must not exceed `$24`, and the
+  dashboard balance must not be projected to fall below the `$6` reserve
+  (effective project ceiling `$22` with O-01).
 - Anyone proposes setting `WORKER_PIPELINE_READY=1` **before** the evidence run
   has produced real GPU output. The attestation is an outcome, not a
   precondition.

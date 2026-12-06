@@ -438,6 +438,8 @@ export interface DispatchGate {
     periodStart: number;
     gpuSeconds: number;
     gpu?: GpuType;
+    /** The estimate `authorize` reserved; releasing it prevents double-counting. */
+    reservedUsd?: number;
   }): Promise<{ usdSpent: number }>;
 }
 
@@ -828,6 +830,7 @@ export async function runScanWorkflow(
               periodStart: authorization.periodStart,
               gpuSeconds: transition.result.gpuSeconds,
               gpu: transition.result.gpu,
+              reservedUsd: estimate!.usd,
             }),
           );
           measuredUsd = measured.usdSpent;

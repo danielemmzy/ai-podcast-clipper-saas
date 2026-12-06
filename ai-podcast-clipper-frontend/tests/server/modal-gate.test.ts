@@ -24,7 +24,10 @@ interface Recorded {
 
 class FakeLedger implements ModalLedgerStore {
   monthToDate = 0;
+  reserved = 0;
   recorded: Recorded[] = [];
+  reservations: number[] = [];
+  releases: number[] = [];
   reads = 0;
   failOnRead = false;
 
@@ -32,6 +35,22 @@ class FakeLedger implements ModalLedgerStore {
     this.reads += 1;
     if (this.failOnRead) throw new Error("ledger should not have been read");
     return this.monthToDate;
+  }
+
+  async reservedUsd(_periodStart: Date): Promise<number> {
+    this.reads += 1;
+    if (this.failOnRead) throw new Error("ledger should not have been read");
+    return this.reserved;
+  }
+
+  async reserve(input: { periodStart: Date; usd: number }): Promise<void> {
+    this.reserved += input.usd;
+    this.reservations.push(input.usd);
+  }
+
+  async release(input: { periodStart: Date; usd: number }): Promise<void> {
+    this.reserved = Math.max(0, this.reserved - input.usd);
+    this.releases.push(input.usd);
   }
 
   async record(input: Recorded): Promise<void> {
@@ -102,7 +121,26 @@ class FakeConfirmations implements ConfirmationStore {
   }
 }
 
-function setup(options: { anchor?: string | null; capUsd?: number } = {}) {
+function serialLock(): <T>(fn: () => Promise<T>) => Promise<T> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = tail.then(fn, fn);
+    tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+}
+
+function setup(
+  options: {
+    anchor?: string | null;
+    capUsd?: number;
+    dashboardRemainingUsd?: number;
+    protectedReserveUsd?: number;
+  } = {},
+) {
   const ledger = new FakeLedger();
   const confirmations = new FakeConfirmations();
   const gate = createModalDispatchGate({
@@ -110,6 +148,14 @@ function setup(options: { anchor?: string | null; capUsd?: number } = {}) {
     confirmations,
     anchor: options.anchor === undefined ? ANCHOR : options.anchor,
     ...(options.capUsd === undefined ? {} : { capUsd: options.capUsd }),
+    dashboardRemainingUsd:
+      options.dashboardRemainingUsd === undefined
+        ? 1000
+        : options.dashboardRemainingUsd,
+    ...(options.protectedReserveUsd === undefined
+      ? {}
+      : { protectedReserveUsd: options.protectedReserveUsd }),
+    withLock: serialLock(),
     now: () => NOW,
   });
   return { ledger, confirmations, gate };
@@ -411,4 +457,154 @@ test("a corrupt approval estimate is refused, not treated as covering", async ()
     assert.equal(result.reason, "approval-does-not-cover-estimate");
   }
   assert.equal(row.consumedAt, null);
+});
+
+/* --------------------------------------------------------------- reserve */
+
+test("a gate without the dashboard balance refuses instead of assuming the cap", async () => {
+  const ledger = new FakeLedger();
+  const confirmations = new FakeConfirmations();
+  const row = confirmations.add({ estimatedCostUsd: 100 });
+  const gate = createModalDispatchGate({
+    ledger,
+    confirmations,
+    anchor: ANCHOR,
+    withLock: serialLock(),
+    now: () => NOW,
+  });
+
+  const result = await gate.authorize(AUTHORIZE);
+
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, "dashboard-remaining-unset");
+  assert.equal(row.consumedAt, null);
+  assert.equal(ledger.reserved, 0);
+});
+
+test("the confirmed O-01 figures allow $22 and refuse $22.01", async () => {
+  const allowedSetup = setup({ dashboardRemainingUsd: 28 });
+  allowedSetup.confirmations.add({ estimatedCostUsd: 100 });
+  const allowed = await allowedSetup.gate.authorize({
+    ...AUTHORIZE,
+    estimateUsd: 22,
+  });
+  assert.equal(allowed.ok, true);
+  if (allowed.ok) {
+    assert.equal(allowed.remainingUsd, 22);
+    assert.equal(allowed.effectiveCeilingUsd, 22);
+    assert.equal(allowed.protectedReserveUsd, 6);
+    assert.equal(allowed.reservedUsd, 22);
+  }
+  assert.equal(allowedSetup.ledger.reserved, 22);
+
+  const refusedSetup = setup({ dashboardRemainingUsd: 28 });
+  const refusedRow = refusedSetup.confirmations.add({ estimatedCostUsd: 100 });
+  const refused = await refusedSetup.gate.authorize({
+    ...AUTHORIZE,
+    estimateUsd: 22.01,
+  });
+  assert.equal(refused.ok, false);
+  if (!refused.ok) assert.equal(refused.reason, "reserve-protected");
+  assert.equal(refusedRow.consumedAt, null);
+  assert.equal(refusedSetup.ledger.reserved, 0);
+});
+
+test("a reserve below $6 is a loud construction error", () => {
+  const ledger = new FakeLedger();
+  const confirmations = new FakeConfirmations();
+
+  assert.throws(
+    () =>
+      createModalDispatchGate({
+        ledger,
+        confirmations,
+        protectedReserveUsd: 5,
+        anchor: ANCHOR,
+      }),
+    RangeError,
+  );
+});
+
+test("raising the reserve lowers the effective ceiling", async () => {
+  const setup10 = setup({
+    dashboardRemainingUsd: 28,
+    protectedReserveUsd: 10,
+  });
+  setup10.confirmations.add({ estimatedCostUsd: 100 });
+  const allowed = await setup10.gate.authorize({
+    ...AUTHORIZE,
+    estimateUsd: 18,
+  });
+  assert.equal(allowed.ok, true);
+  if (allowed.ok) {
+    assert.equal(allowed.effectiveCeilingUsd, 18);
+    assert.equal(allowed.protectedReserveUsd, 10);
+  }
+
+  const refusedSetup = setup({
+    dashboardRemainingUsd: 28,
+    protectedReserveUsd: 10,
+  });
+  refusedSetup.confirmations.add({ estimatedCostUsd: 100 });
+  const refused = await refusedSetup.gate.authorize({
+    ...AUTHORIZE,
+    estimateUsd: 18.01,
+  });
+  assert.equal(refused.ok, false);
+  if (!refused.ok) assert.equal(refused.reason, "reserve-protected");
+});
+
+test("concurrent dispatches cannot both reserve the same headroom", async () => {
+  const { ledger, confirmations, gate } = setup({ dashboardRemainingUsd: 28 });
+  confirmations.add({ estimatedCostUsd: 100 });
+  confirmations.add({ estimatedCostUsd: 100 });
+
+  const results = await Promise.all([
+    gate.authorize({ ...AUTHORIZE, estimateUsd: 22 }),
+    gate.authorize({ ...AUTHORIZE, estimateUsd: 22 }),
+  ]);
+
+  assert.equal(results.filter((result) => result.ok).length, 1);
+  assert.equal(ledger.reserved, 22);
+  assert.equal(
+    confirmations.rows.filter((row) => row.consumedAt !== null).length,
+    1,
+  );
+});
+
+test("a lock failure is a refusal, not a thrown error, and consumes nothing", async () => {
+  const ledger = new FakeLedger();
+  const confirmations = new FakeConfirmations();
+  const row = confirmations.add({ estimatedCostUsd: 100 });
+  const gate = createModalDispatchGate({
+    ledger,
+    confirmations,
+    anchor: ANCHOR,
+    dashboardRemainingUsd: 28,
+    withLock: async () => {
+      throw new Error("advisory lock timeout");
+    },
+    now: () => NOW,
+  });
+
+  const result = await gate.authorize(AUTHORIZE);
+
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, "store-unavailable");
+  assert.equal(row.consumedAt, null);
+  assert.equal(ledger.reserved, 0);
+});
+
+test("recordMeasured releases the reservation only after the spend is recorded", async () => {
+  const { ledger, gate } = setup({ dashboardRemainingUsd: 28 });
+
+  const result = await gate.recordMeasured({
+    periodStart: FEBRUARY_10,
+    gpuSeconds: 300,
+    reservedUsd: 0.5,
+  });
+
+  assert.deepEqual(result, { usdSpent: 0.1626 });
+  assert.equal(ledger.recorded.length, 1);
+  assert.deepEqual(ledger.releases, [0.5]);
 });

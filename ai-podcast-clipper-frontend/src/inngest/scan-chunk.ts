@@ -24,6 +24,7 @@ import { createPrismaChunkStore } from "~/server/chunk-store";
 import { resolveWorkerGateway } from "~/server/gateway-factory";
 import { createModalDispatchGate } from "~/server/modal-gate";
 import {
+  createPrismaBudgetLock,
   createPrismaConfirmationStore,
   createPrismaModalLedgerStore,
 } from "~/server/modal-store";
@@ -87,7 +88,10 @@ export const scanChunk = inngest.createFunction(
         ledger: createPrismaModalLedgerStore(db),
         confirmations: createPrismaConfirmationStore(db),
         capUsd: env.MODAL_MONTHLY_CAP_USD,
+        dashboardRemainingUsd: env.MODAL_DASHBOARD_REMAINING_USD,
+        protectedReserveUsd: env.MODAL_PROTECTED_RESERVE_USD,
         anchor: env.MODAL_CREDIT_PERIOD_START ?? null,
+        withLock: createPrismaBudgetLock(db),
       }),
       ...(approvalId === undefined ? {} : { approvalId }),
     });

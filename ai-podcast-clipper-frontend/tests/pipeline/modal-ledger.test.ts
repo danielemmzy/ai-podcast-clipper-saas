@@ -5,11 +5,14 @@ import {
   DEFAULT_GPU,
   GPU_RATES_USD_PER_SECOND,
   MODAL_HARD_CAP_USD,
+  MODAL_PROTECTED_RESERVE_USD,
+  effectiveProjectCeilingUsd,
   estimateDispatchCost,
   evaluateModalDispatch,
   measuredCostUsd,
   resolveCapUsd,
   resolveCreditPeriod,
+  resolveReserveUsd,
   roundUsd4,
 } from "../../src/lib/pipeline/modal-ledger.ts";
 import type { CreditPeriod } from "../../src/lib/pipeline/modal-ledger.ts";
@@ -143,6 +146,7 @@ function evaluate(overrides: Record<string, unknown> = {}) {
     monthToDateUsd: 1,
     estimateUsd: 0.2,
     capUsd: 24,
+    dashboardRemainingUsd: 100,
     dashboardConfirmed: true,
     period: okPeriod(),
     ...overrides,
@@ -216,4 +220,110 @@ test("impossible inputs are refused with a specific reason", () => {
   assert.equal(evaluate({ monthToDateUsd: Number.NaN }).reason, "ledger-invalid");
   assert.equal(evaluate({ estimateUsd: 0 }).reason, "estimate-invalid");
   assert.equal(evaluate({ estimateUsd: Number.POSITIVE_INFINITY }).reason, "estimate-invalid");
+});
+
+/* ------------------------------------------------------------- reserve */
+
+test("the reserve defaults to $6 and cannot be lowered", () => {
+  assert.equal(MODAL_PROTECTED_RESERVE_USD, 6);
+  assert.equal(resolveReserveUsd(), 6);
+  assert.equal(resolveReserveUsd(6), 6);
+  assert.equal(resolveReserveUsd(10), 10);
+  assert.throws(() => resolveReserveUsd(5.99), RangeError);
+  assert.throws(() => resolveReserveUsd(0), RangeError);
+  assert.throws(() => resolveReserveUsd(Number.NaN), RangeError);
+});
+
+test("the effective ceiling is min(cap, dashboardRemaining - reserve)", () => {
+  assert.equal(
+    effectiveProjectCeilingUsd({ capUsd: 24, dashboardRemainingUsd: 28 }),
+    22,
+  );
+  assert.equal(
+    effectiveProjectCeilingUsd({ capUsd: 24, dashboardRemainingUsd: 100 }),
+    24,
+  );
+  assert.equal(
+    effectiveProjectCeilingUsd({
+      capUsd: 24,
+      dashboardRemainingUsd: 28,
+      protectedReserveUsd: 10,
+    }),
+    18,
+  );
+  assert.equal(
+    effectiveProjectCeilingUsd({ capUsd: 10, dashboardRemainingUsd: 28 }),
+    10,
+  );
+});
+
+test("the confirmed O-01 figures allow $22 and refuse $22.01", () => {
+  const allowed = evaluate({
+    monthToDateUsd: 0,
+    estimateUsd: 22,
+    dashboardRemainingUsd: 28,
+  });
+  assert.equal(allowed.ok, true);
+  assert.equal(allowed.remainingUsd, 22);
+  assert.equal(allowed.effectiveCeilingUsd, 22);
+  assert.equal(allowed.protectedReserveUsd, 6);
+
+  const refused = evaluate({
+    monthToDateUsd: 0,
+    estimateUsd: 22.01,
+    dashboardRemainingUsd: 28,
+  });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.reason, "reserve-protected");
+  assert.match(refused.message, /reserve/);
+});
+
+test("the cap still binds when the dashboard has more headroom than the cap", () => {
+  const allowed = evaluate({
+    monthToDateUsd: 23.8,
+    estimateUsd: 0.2,
+    dashboardRemainingUsd: 100,
+  });
+  assert.equal(allowed.ok, true);
+
+  const refused = evaluate({
+    monthToDateUsd: 23.81,
+    estimateUsd: 0.2,
+    dashboardRemainingUsd: 100,
+  });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.reason, "cap-exceeded");
+});
+
+test("a missing dashboard balance fails closed", () => {
+  const verdict = evaluate({ dashboardRemainingUsd: undefined });
+  assert.equal(verdict.ok, false);
+  assert.equal(verdict.reason, "dashboard-remaining-unset");
+  assert.match(verdict.message, /MODAL_DASHBOARD_REMAINING_USD/);
+});
+
+test("an invalid dashboard balance fails closed", () => {
+  for (const value of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+    const verdict = evaluate({ dashboardRemainingUsd: value });
+    assert.equal(verdict.ok, false, `dashboard balance ${String(value)} must refuse`);
+    assert.equal(verdict.reason, "dashboard-remaining-invalid");
+  }
+});
+
+test("a reserve below the protected floor is refused", () => {
+  const verdict = evaluate({ protectedReserveUsd: 5 });
+  assert.equal(verdict.ok, false);
+  assert.equal(verdict.reason, "reserve-invalid");
+});
+
+test("a dashboard balance at or below the reserve blocks every dispatch", () => {
+  for (const remaining of [6, 5, 0]) {
+    const verdict = evaluate({
+      monthToDateUsd: 0,
+      estimateUsd: 0.01,
+      dashboardRemainingUsd: remaining,
+    });
+    assert.equal(verdict.ok, false);
+    assert.equal(verdict.reason, "reserve-protected");
+  }
 });
