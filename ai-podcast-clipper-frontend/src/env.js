@@ -74,6 +74,19 @@ export const env = createEnv({
      * raising it is allowed but not automatic.
      */
     MODAL_PROTECTED_RESERVE_USD: z.coerce.number().positive().optional(),
+    /**
+     * T-022 discovery. Free-tier Gemini only; there is no paid fallback, so an
+     * unset key pauses drafting instead of routing elsewhere.
+     */
+    GEMINI_API_KEY: z.string().min(1).optional(),
+    /**
+     * The operator's recorded acceptance of `GEMINI_DATA_USE_NOTICE`. Drafting
+     * refuses without it: free-tier inputs may train Google's products.
+     */
+    GEMINI_ANALYSIS_CONSENT: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
     STRIPE_SECRET_KEY: z.string(),
     STRIPE_SMALL_CREDIT_PACK: z.string(),
     STRIPE_MEDIUM_CREDIT_PACK: z.string(),
@@ -115,6 +128,8 @@ export const env = createEnv({
     MODAL_MONTHLY_CAP_USD: process.env.MODAL_MONTHLY_CAP_USD,
     MODAL_DASHBOARD_REMAINING_USD: process.env.MODAL_DASHBOARD_REMAINING_USD,
     MODAL_PROTECTED_RESERVE_USD: process.env.MODAL_PROTECTED_RESERVE_USD,
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    GEMINI_ANALYSIS_CONSENT: process.env.GEMINI_ANALYSIS_CONSENT,
     NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY:
       process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY,
     STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY,

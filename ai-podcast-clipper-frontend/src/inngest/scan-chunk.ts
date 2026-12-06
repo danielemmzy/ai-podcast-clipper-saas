@@ -64,7 +64,7 @@ export const scanChunk = inngest.createFunction(
       // Every value this workflow returns from a step is plain JSON (ids,
       // numbers, chunk records), which makes the cast sound. Doing it once,
       // here, keeps the workflow itself strongly typed.
-      run: async <T,>(id: string, fn: () => Promise<T>): Promise<T> => {
+      run: async <T>(id: string, fn: () => Promise<T>): Promise<T> => {
         const value = await step.run(id, fn);
         return value as unknown as T;
       },
@@ -101,6 +101,17 @@ export const scanChunk = inngest.createFunction(
     // skip past.
     const sourceId = report.sourceId;
     if (report.outcome === "completed" && sourceId !== undefined) {
+      // Drafting comes before the advance so a source cannot reach review with
+      // a verified chunk that has no candidate rows. The two are separate
+      // functions, so a discovery refusal never fails the scan that paid for
+      // the GPU run.
+      await step.run("request-drafting", () =>
+        inngest.send({
+          name: "candidates/draft.requested",
+          data: { chunkId },
+        }),
+      );
+
       await step.run("advance-source", () =>
         advanceSource(
           {

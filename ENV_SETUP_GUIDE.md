@@ -107,6 +107,17 @@ Both sides must match exactly. To rotate: change `AUTH_TOKEN` in `.env.modal.loc
 |---|---|
 | `INNGEST_DEV` | `1` — makes the app talk to the local Inngest dev server instead of Inngest Cloud |
 
+### Discovery (T-022 candidate drafting)
+
+| Variable | Value |
+|---|---|
+| `GEMINI_API_KEY` | Google AI Studio free-tier key. Unset pauses drafting; there is no paid fallback. |
+| `GEMINI_ANALYSIS_CONSENT` | `true` only after the operator has read `GEMINI_DATA_USE_NOTICE`. Default `false`, which refuses every drafting call. |
+
+Drafting runs in the `draft-chunk` Inngest function, not in the worker, and it
+never sends audio — only the chunk's transcript text, in global seconds. It uses
+`gemini-2.5-flash` and nothing else.
+
 ### Stripe (deferred)
 
 The env schema requires these keys to be **present**, but any non-empty placeholder works until you actually enable billing:

@@ -34,7 +34,8 @@ connected.
 | Cost ledger | Done, tested, and wired before dispatch | `src/lib/pipeline/modal-ledger.ts`, `src/server/modal-gate.ts`, `src/lib/pipeline/scan-run.ts` |
 | Scene/loudness interpretation | Done; remote extraction missing | `src/lib/pipeline/signals.ts` |
 | Section/chunk layout | Done; no database producer | `src/lib/pipeline/layout.ts` |
-| Inngest functions | Registered; `scanSource` produces the first chunk, `advanceSource` the next | `src/inngest/scan-chunk.ts` |
+| Inngest functions | Registered; `scanSource` produces the first chunk, `advanceSource` the next, `draftChunk` the first pass | `src/inngest/scan-chunk.ts` |
+| First-pass drafting | Done: verified chunk → grounded proposals → `PROPOSED` rows, zero ASR | `src/lib/pipeline/drafting.ts`, `src/server/draft-service.ts`, `src/inngest/draft-chunk.ts` |
 | Python worker | Lifecycle + real media/ASR/observation/upload stages, offline-tested; separate Modal app packaged | `chunk_worker.py`, `worker_pipeline.py`, `modal_chunk_worker.py` |
 
 The legacy app is a single `@modal.fastapi_endpoint` holding the request open
@@ -51,13 +52,18 @@ cutover. The new worker is a separate entry point.
    and T-019 cannot record measured spend.
 3. **Scene/loudness has nowhere to go.** `ScanArtifacts` has no
    `observationsKey`, so T-021's extracted evidence cannot be handed back.
+   — *Closed: the field exists on the wire and on `Chunk`; `commitCompleted`
+   persists it.*
 4. **The cost gate is not in the dispatch path.** `runScanWorkflow` never calls
    `ModalDispatchGate.authorize`, and it claims the chunk before readiness is
    checked.
 5. **Nothing produces chunks.** There is no code that calls `buildLayout`, writes
    `Section`/`Chunk` rows, or emits `scan/chunk.requested`.
 
-All five are closed offline. The remaining blocker is **deployment and operator
+All five are closed offline, and the drafted-candidate hop that used to be
+missing between "the GPU measured a chunk" and "the operator has clips to
+review" is now `candidates/draft.requested` → `draftChunk`. The remaining
+blocker is **deployment and operator
 attestation**, not missing code: O-01 and O-06 still gate the first GPU run.
 
 ---
@@ -488,9 +494,7 @@ observations/<sourceId>/<chunkId>.json            (retention-eligible)
 - The worker uploads directly with the existing S3 client and its Modal secret;
   it does not need a presigned PUT.
 - `commitCompleted` already stores `audioKey`, `transcriptKey`, `wordCount`,
-  `transcriptHash`, `verifiedAt`. Extend it to store `observationsKey` and
-  `sceneCount`/`rmsPeak` if the row does not already have them (it has the
-  latter two).
+  `transcriptHash`, `verifiedAt`, `observationsKey`, `sceneCount`/`rmsPeak`.
 - Retention (`src/lib/pipeline/retention.ts`) already removes `chunk-audio` and
   `chunk-segment` for idle sources and keeps `transcript` and `clip`. Add
   `observations` to the removable kinds only if the review UI can tolerate a

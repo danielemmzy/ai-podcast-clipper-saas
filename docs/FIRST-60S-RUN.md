@@ -261,10 +261,9 @@ tables.
 
 ### 2.3 Known gaps (do not fix mid-run)
 
-- `Chunk.observationsKey` is absent from both `schema.prisma` and the DDL. The
-  evidence run reports observations from the worker's `ScanResult` but cannot
-  persist the key on `Chunk`. Add it as a separate reviewed migration **after**
-  the evidence run.
+- When the chunk completes, the key persisted on `Chunk.observationsKey` (added
+  2026-12-06) is the input to `candidates/draft.requested`; drafting validates the
+  object against `ChunkObservationsSchema` before any proposal is written.
 - `Artifact.chunkId` has no foreign key. Treat as a deliberate retention
   decision, documented; do not change it mid-run.
 
@@ -637,7 +636,11 @@ it as a milestone — not as full production readiness.
 
 - Section-scale / warm-container evidence — Phase 3.
 - The 10-minute RTF measurement and the T-020 decision — Phase 2.
-- `Chunk.observationsKey` persistence — separate migration after this run.
+- `Chunk.observationsKey` persistence — closed; the column is in the DDL and
+  `commitCompleted` writes it, so re-run the rehearsal before applying.
+- First-pass candidate drafting on real evidence — implemented
+  (`candidates/draft.requested`), exercised only with fakes so far; a real
+  Gemini call is part of the evidence run, not of this document.
 - URL ingestion (`WORKER_ALLOW_URL_SOURCES` stays unset).
 - Live Twitch chat — `docs/TWITCH-CHAT-VERIFICATION.md`.
 - The §1.1 attestation and `WORKER_PIPELINE_READY=1` — only after real GPU

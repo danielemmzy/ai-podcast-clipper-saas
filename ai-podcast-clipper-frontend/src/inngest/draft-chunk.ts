@@ -1,0 +1,102 @@
+/**
+ * `candidates/draft.requested` — turn one verified chunk into reviewable clips.
+ *
+ * The scan step stops at "the GPU measured this chunk". This function is the
+ * next link: it drafts proposals from the stored transcript, grounds them in
+ * the measured observations and writes `PROPOSED` rows. It is separate from
+ * `scan-chunk` on purpose:
+ *
+ *   - drafting must not lengthen the GPU step's timeout budget;
+ *   - a discovery refusal (no key, no consent, quota exhausted) must not fail a
+ *     scan that already cost real money;
+ *   - the second pass re-ranks these same rows later with zero ASR, so drafting
+ *     has to be idempotent and cheap to retry.
+ *
+ * Retries are deliberately low. A free-tier quota error is not fixed by trying
+ * again a minute later, so the function reports it and stops; the operator can
+ * re-emit the event once the quota resets.
+ */
+
+import { env } from "~/env";
+import { db } from "~/server/db";
+import {
+  createAppDraftService,
+  createS3ObjectReader,
+  DiscoveryUnconfiguredError,
+} from "~/server/draft-wiring";
+import { s3Bucket, s3Client } from "~/server/s3";
+
+import { inngest } from "./client";
+
+interface DraftChunkEventData {
+  chunkId?: unknown;
+}
+
+export const draftChunk = inngest.createFunction(
+  {
+    id: "draft-chunk",
+    retries: 1,
+    concurrency: { limit: 1 },
+  },
+  { event: "candidates/draft.requested" },
+  async ({ event, step }) => {
+    const data = event.data as DraftChunkEventData;
+    if (typeof data.chunkId !== "string" || data.chunkId.length === 0) {
+      throw new Error(
+        "candidates/draft.requested requires a non-empty data.chunkId",
+      );
+    }
+    const chunkId = data.chunkId;
+
+    return step.run("draft-chunk", async () => {
+      let service;
+      try {
+        service = createAppDraftService({
+          db,
+          objects: createS3ObjectReader({ client: s3Client, bucket: s3Bucket }),
+          environment: {
+            apiKey: env.GEMINI_API_KEY,
+            consented: env.GEMINI_ANALYSIS_CONSENT,
+          },
+        });
+      } catch (error) {
+        if (error instanceof DiscoveryUnconfiguredError) {
+          // A configuration refusal is not a transient failure: retrying would
+          // burn attempts and change nothing. Report it and stop.
+          return {
+            chunkId,
+            ok: false as const,
+            code: error.code,
+            message: error.message,
+          };
+        }
+        throw error;
+      }
+
+      const outcome = await service.draftChunk(chunkId);
+      if (outcome.ok) {
+        return { ok: true as const, ...outcome.value };
+      }
+
+      if (outcome.code === "QUOTA_EXHAUSTED") {
+        return {
+          chunkId,
+          ok: false as const,
+          code: outcome.code,
+          message: outcome.message,
+          retryAfterSec: outcome.retryAfterSec ?? null,
+        };
+      }
+      if (outcome.code === "NO_CANDIDATES") {
+        // An honest empty result: the chunk had no self-contained moment.
+        return {
+          chunkId,
+          ok: false as const,
+          code: outcome.code,
+          message: outcome.message,
+        };
+      }
+      throw new Error(outcome.message);
+    });
+  },
+);
