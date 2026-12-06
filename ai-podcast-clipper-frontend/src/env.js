@@ -45,10 +45,27 @@ export const env = createEnv({
     /** Bearer token the worker expects, when it enforces one. */
     WORKER_TOKEN: z.string().min(1).optional(),
     /**
-     * T-019. UTC instant at which the Modal included-credit period renews, as
-     * read from the dashboard (O-01). Deliberately has no default: an unset
-     * anchor makes the ledger pause at the boundary instead of guessing a
-     * calendar month.
+     * T-019. The UTC instant at which the CURRENT Modal included-credit period
+     * began, as shown on the Modal billing/usage page. Format: any string
+     * `Date.parse` accepts; prefer ISO-8601 UTC, e.g. `2026-02-01T00:00:00Z`.
+     *
+     * The ledger treats it as a monthly anniversary in UTC: it preserves the
+     * day-of-month and time-of-day and rolls forward adding calendar months, so
+     * the value must be the exact period START, not a renewal date or a guess.
+     *
+     * Safe derivation (do NOT guess):
+     *   1. Open the Modal dashboard -> Billing/Usage for the workspace and read
+     *      the current included-credit period's start date and the timezone it
+     *      is shown in.
+     *   2. If it is shown in UTC, use that instant directly. If it is shown in
+     *      another timezone, convert the local midnight/instant to the same
+     *      UTC instant (the value the ledger rolls forward must be a real UTC
+     *      timestamp, not a wall-clock time relabelled as UTC).
+     *   3. If the timezone or boundary cannot be confirmed, leave it UNSET: the
+     *      gate pauses rather than risking an early cap reset.
+     *
+     * Deliberately has no default: an unset anchor makes the ledger pause at the
+     * boundary instead of guessing a calendar month.
      */
     MODAL_CREDIT_PERIOD_START: z
       .string()
