@@ -630,6 +630,31 @@ function targetKey(url: string): string {
   }
 }
 
+/**
+ * The stricter guard used only when the DDL is about to run (`--apply`).
+ *
+ * `rehearsalSafetyProblem` can only prove a target differs from production when
+ * it knows the production URL. In plan mode that is fine, but an apply with an
+ * unset `DATABASE_URL` skips the strongest check (equality + host/database) and
+ * leaves only the branch-id substring heuristic — which does not necessarily
+ * appear in a Neon endpoint connection string. So an apply additionally requires
+ * a comparable production URL; without it, refuse rather than guess.
+ */
+export function applyGuardProblem(input: {
+  branchUrl: string;
+  productionUrl?: string | undefined;
+}): string | null {
+  const base = rehearsalSafetyProblem(input);
+  if (base !== null) return base;
+  if ((input.productionUrl ?? "").trim().length === 0) {
+    return (
+      "DATABASE_URL is unset, so the rehearsal cannot prove the target is not " +
+      "production. Refusing to --apply to an unverifiable target."
+    );
+  }
+  return null;
+}
+
 /** `host/database` only: never print a password or query string. */
 export function redactConnectionString(url: string): string {
   try {

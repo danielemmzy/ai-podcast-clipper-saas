@@ -11,6 +11,7 @@ import {
   PHASE0_INDEXES,
   PHASE0_STATEMENT_COUNT,
   PHASE0_TABLES,
+  applyGuardProblem,
   assertPreMigration,
   redactConnectionString,
   rehearsalSafetyProblem,
@@ -242,6 +243,43 @@ test("the rehearsal refuses to target the production connection string", () => {
 test("a different branch host is accepted", () => {
   assert.equal(
     rehearsalSafetyProblem({
+      branchUrl: "postgresql://u:p@ep-branch-123.neon.tech/neondb?sslmode=require",
+      productionUrl: "postgresql://u:p@ep-prod.neon.tech/neondb?sslmode=require",
+    }),
+    null,
+  );
+});
+
+test("an apply refuses an unverifiable target when DATABASE_URL is unset", () => {
+  // Plan mode tolerates a missing production URL; an apply does not, because the
+  // equality/host guard cannot run and only the substring heuristic remains.
+  assert.match(
+    applyGuardProblem({
+      branchUrl: "postgresql://u:p@ep-branch-123.neon.tech/neondb?sslmode=require",
+      productionUrl: undefined,
+    }) ?? "",
+    /DATABASE_URL is unset/,
+  );
+  assert.match(
+    applyGuardProblem({
+      branchUrl: "postgresql://u:p@ep-branch-123.neon.tech/neondb?sslmode=require",
+      productionUrl: "   ",
+    }) ?? "",
+    /DATABASE_URL is unset/,
+  );
+});
+
+test("an apply still refuses an identical production target", () => {
+  const production = "postgresql://u:p@ep-prod.neon.tech/neondb?sslmode=require";
+  assert.match(
+    applyGuardProblem({ branchUrl: production, productionUrl: production }) ?? "",
+    /identical to DATABASE_URL/,
+  );
+});
+
+test("an apply accepts a provably different branch target", () => {
+  assert.equal(
+    applyGuardProblem({
       branchUrl: "postgresql://u:p@ep-branch-123.neon.tech/neondb?sslmode=require",
       productionUrl: "postgresql://u:p@ep-prod.neon.tech/neondb?sslmode=require",
     }),

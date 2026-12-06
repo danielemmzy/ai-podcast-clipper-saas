@@ -38,6 +38,7 @@ import { PrismaClient } from "@prisma/client";
 
 import {
   PHASE0_STATEMENT_COUNT,
+  applyGuardProblem,
   assertPreMigration,
   rehearsalSafetyProblem,
   redactConnectionString,
@@ -336,6 +337,17 @@ async function main(): Promise<number> {
 
   if (safety !== null) {
     console.error(`safety: ${safety}`);
+    return 2;
+  }
+
+  // An apply must be able to prove the target differs from production. Plan mode
+  // tolerates a missing DATABASE_URL; an apply does not.
+  const applyGuard = applyGuardProblem({
+    branchUrl: options.branchUrl,
+    productionUrl: process.env.DATABASE_URL,
+  });
+  if (applyGuard !== null) {
+    console.error(`safety: ${applyGuard}`);
     return 2;
   }
 
