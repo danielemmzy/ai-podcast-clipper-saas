@@ -271,6 +271,28 @@ test("a URL source is refused with O-05 and nothing is queued", async () => {
   assert.deepEqual(store.enqueued, []);
 });
 
+test("a Twitch source is refused for render with the same O-05 boundary", async () => {
+  // URL rendering is gated pending O-05 for every URL kind, not just YouTube.
+  const { service, store } = harness({
+    source: {
+      kind: "TWITCH",
+      storageMode: "EPHEMERAL_URL",
+      originalKey: null,
+    },
+  });
+
+  const result = await service.enqueue({
+    candidateId: "candidate-1",
+    userId: "user-1",
+  });
+
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.code, "SOURCE_UNSUPPORTED");
+  assert.match(result.message, /O-05/);
+  assert.deepEqual(store.enqueued, []);
+});
+
 test("a missing transcript is a typed refusal, not an uncaptioned render", async () => {
   const { service, store } = harness({
     words: new TranscriptUnavailableError("MISSING_KEY", "no transcript"),
