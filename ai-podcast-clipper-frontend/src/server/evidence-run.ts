@@ -42,8 +42,12 @@ import type {
   EvidenceSourceSnapshot,
 } from "../lib/pipeline/evidence-run.ts";
 import type { CostEstimate } from "../lib/pipeline/cost.ts";
-import type { ScanWorkflowReport, StepRunner } from "../lib/pipeline/scan-run.ts";
+import type {
+  ScanWorkflowReport,
+  StepRunner,
+} from "../lib/pipeline/scan-run.ts";
 import { runScanWorkflow } from "../lib/pipeline/scan-run.ts";
+import { sourceOriginalKey } from "../lib/sources/upload.ts";
 import { createPrismaChunkStore } from "./chunk-store.ts";
 import type { WorkerGateway } from "./gateway.ts";
 import { StoreUnavailableError } from "./modal-gate.ts";
@@ -58,6 +62,7 @@ export type EvidenceRunCode =
   | "completed"
   | "database-unavailable"
   | "scope-mismatch"
+  | "storage-unavailable"
   | "worker-unreachable"
   | "worker-not-ready"
   | "approval-unavailable"
@@ -85,6 +90,8 @@ export interface EvidenceRunDeps {
   /** A raw HTTP gateway. Do not pass the readiness-wrapped production client. */
   gateway: WorkerGateway;
   manifest: EvidenceManifest;
+  /** Optional: proves the media object exists before anything can be consumed. */
+  media?: EvidenceMediaProbe;
   /** MODAL_CREDIT_PERIOD_START. Absent means the gate refuses. */
   anchor?: string | null;
   /** Defaults to $24. Values above $24 throw. */
@@ -159,14 +166,20 @@ function parseDurationMs(duration: string): number {
   const value = Number(match[1]);
   const unit = match[2];
   const factor =
-    unit === "ms" ? 1 : unit === "s" ? 1_000 : unit === "m" ? 60_000 : 3_600_000;
+    unit === "ms"
+      ? 1
+      : unit === "s"
+        ? 1_000
+        : unit === "m"
+          ? 60_000
+          : 3_600_000;
   return value * factor;
 }
 
 /** A real-clock step runner for the CLI; tests inject a fake instead. */
 export function createImmediateStepRunner(): StepRunner {
   return {
-    run: async <T,>(_id: string, fn: () => Promise<T>): Promise<T> => fn(),
+    run: async <T>(_id: string, fn: () => Promise<T>): Promise<T> => fn(),
     sleep: async (_id: string, duration: string): Promise<void> => {
       await new Promise<void>((resolve) => {
         setTimeout(resolve, parseDurationMs(duration));
@@ -201,10 +214,26 @@ function failure(
  * Every read-only precondition, in one place. A failure here means no claim,
  * no approval consumption, no dispatch and no spend.
  */
+export interface EvidenceMediaProbe {
+  /** HEAD the media object. Never downloads it. */
+  head(key: string): Promise<{ exists: boolean; sizeBytes?: number }>;
+}
+
+/**
+ * Every read-only precondition, in one place. A failure here means no claim,
+ * no approval consumption, no dispatch and no spend.
+ *
+ * Ordering: fixture, scope, media, worker, approval, budget. The media object is
+ * proven to exist before the worker is even asked, so an empty or deleted key
+ * cannot consume an approval and then fail on the GPU where the money is
+ * already spent.
+ */
 export async function preflightEvidence(deps: {
   db: PrismaClient;
   gateway: WorkerGateway;
   manifest: EvidenceManifest;
+  /** Optional: when supplied, the media object is proven readable before dispatch. */
+  media?: EvidenceMediaProbe;
   anchor?: string | null;
   capUsd?: number;
   dashboardRemainingUsd?: number;
@@ -298,7 +327,11 @@ export async function preflightEvidence(deps: {
   } catch (error) {
     return {
       ok: false,
-      result: failure(manifest, "database-unavailable", describeDbFailure(error)),
+      result: failure(
+        manifest,
+        "database-unavailable",
+        describeDbFailure(error),
+      ),
     };
   }
 
@@ -310,6 +343,55 @@ export async function preflightEvidence(deps: {
         reasons: scope.reasons,
       }),
     };
+  }
+
+  /* --------------------------------------------------------------- media */
+
+  // A persisted upload is read from the bucket by key. Checking it here is the
+  // difference between "refuse now" and "consume the approval, start the GPU,
+  // then discover the key is gone". URL sources are out of scope: their
+  // availability is re-established by the fetch that the worker performs.
+  if (deps.media !== undefined && source.storageMode === "PERSISTED_UPLOAD") {
+    const key = sourceOriginalKey(manifest.sourceId);
+    let head: { exists: boolean; sizeBytes?: number };
+    try {
+      head = await deps.media.head(key);
+    } catch (error) {
+      return {
+        ok: false,
+        result: failure(
+          manifest,
+          "storage-unavailable",
+          `the media object could not be read: ${
+            error instanceof Error ? error.name : "unknown error"
+          }`,
+        ),
+      };
+    }
+    if (!head.exists) {
+      return {
+        ok: false,
+        result: failure(
+          manifest,
+          "storage-unavailable",
+          `the media object ${key} for source ${manifest.sourceId} does not exist`,
+        ),
+      };
+    }
+    if (head.sizeBytes !== undefined && head.sizeBytes <= 0) {
+      return {
+        ok: false,
+        result: failure(
+          manifest,
+          "storage-unavailable",
+          `the media object ${key} is empty`,
+        ),
+      };
+    }
+    log?.(
+      `media: ${key} present` +
+        (head.sizeBytes === undefined ? "" : ` (${head.sizeBytes} bytes)`),
+    );
   }
 
   /* -------------------------------------------------------------- health */
@@ -357,9 +439,14 @@ export async function preflightEvidence(deps: {
   } catch (error) {
     return {
       ok: false,
-      result: failure(manifest, "database-unavailable", describeDbFailure(error), {
-        health,
-      }),
+      result: failure(
+        manifest,
+        "database-unavailable",
+        describeDbFailure(error),
+        {
+          health,
+        },
+      ),
     };
   }
 
@@ -384,7 +471,10 @@ export async function preflightEvidence(deps: {
 
   let budget: EvidenceBudgetSnapshot;
   try {
-    const period = resolveCreditPeriod({ now: now(), anchor: deps.anchor ?? null });
+    const period = resolveCreditPeriod({
+      now: now(),
+      anchor: deps.anchor ?? null,
+    });
     if (!period.ok) {
       return {
         ok: false,
@@ -441,8 +531,7 @@ export async function preflightEvidence(deps: {
       };
     }
   } catch (error) {
-    const message =
-      error instanceof Error ? error.message : String(error);
+    const message = error instanceof Error ? error.message : String(error);
     return {
       ok: false,
       result: failure(
@@ -485,6 +574,7 @@ export async function runEvidenceOnce(
     db,
     gateway,
     manifest,
+    ...(deps.media === undefined ? {} : { media: deps.media }),
     anchor: deps.anchor ?? null,
     ...(deps.capUsd === undefined ? {} : { capUsd: deps.capUsd }),
     ...(deps.dashboardRemainingUsd === undefined

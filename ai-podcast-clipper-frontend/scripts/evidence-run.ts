@@ -31,6 +31,7 @@ import { resolve } from "node:path";
 import { PrismaClient } from "@prisma/client";
 
 import { EVIDENCE_MAX_DURATION_SEC } from "../src/lib/pipeline/evidence-run.ts";
+import { PIPELINE_STAGES } from "../src/lib/contracts.ts";
 import { parseEvidenceManifest } from "../src/lib/pipeline/evidence-run.ts";
 import {
   preflightEvidence,
@@ -38,6 +39,8 @@ import {
 } from "../src/server/evidence-run.ts";
 import type { EvidenceRunResult } from "../src/server/evidence-run.ts";
 import { createHttpGateway } from "../src/server/http-gateway.ts";
+import type { EvidenceMediaProbe } from "../src/server/evidence-run.ts";
+import { HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import {
   resolveWorkerConfig,
   workerEnvFromProcess,
@@ -141,6 +144,51 @@ function optionalNumber(name: string): number | undefined {
   return value;
 }
 
+/**
+ * HEAD-only media probe over the same B2 settings the worker uses.
+ *
+ * It never reads the body: the question is "does the key exist and is it
+ * non-empty", which a HEAD answers without transferring the object.
+ */
+function createMediaProbe(): EvidenceMediaProbe | null {
+  const bucket = process.env.S3_BUCKET_NAME?.trim() ?? "";
+  const endpoint = process.env.S3_ENDPOINT?.trim() ?? "";
+  const accessKeyId = process.env.AWS_ACCESS_KEY_ID?.trim() ?? "";
+  const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY?.trim() ?? "";
+  if (bucket === "" || accessKeyId === "" || secretAccessKey === "")
+    return null;
+
+  const client = new S3Client({
+    region: process.env.AWS_REGION?.trim() ?? "us-east-1",
+    ...(endpoint === "" ? {} : { endpoint }),
+    credentials: { accessKeyId, secretAccessKey },
+  });
+
+  return {
+    async head(key) {
+      try {
+        const result = await client.send(
+          new HeadObjectCommand({ Bucket: bucket, Key: key }),
+        );
+        return {
+          exists: true,
+          ...(result.ContentLength === undefined
+            ? {}
+            : { sizeBytes: result.ContentLength }),
+        };
+      } catch (error) {
+        const status = (error as { $metadata?: { httpStatusCode?: number } })
+          .$metadata?.httpStatusCode;
+        const name = (error as { name?: string }).name;
+        if (status === 404 || name === "NotFound" || name === "NoSuchKey") {
+          return { exists: false };
+        }
+        throw error;
+      }
+    },
+  };
+}
+
 function printHealth(result: EvidenceRunResult): void {
   const health = result.health;
   if (health === undefined) return;
@@ -158,6 +206,12 @@ function printHealth(result: EvidenceRunResult): void {
   );
   console.log(
     `  pipeline:      ${health.pipeline === undefined ? "(missing)" : JSON.stringify(health.pipeline)} (not required for evidence)`,
+  );
+  const blocked = PIPELINE_STAGES.filter(
+    (stage) => health.pipeline?.[stage] !== true,
+  );
+  console.log(
+    `  blockers:      ${blocked.length === 0 ? "(none)" : blocked.join(", ")} — recorded, not enforced: the evidence run is what proves them`,
   );
 }
 
@@ -300,6 +354,16 @@ async function main(): Promise<number> {
   // Raw client: no readiness wrapper, so the evidence policy is the only gate.
   const gateway = createHttpGateway({ baseUrl: workerUrl, token: workerToken });
 
+  // Optional by design: without storage settings the rest of the preflight still
+  // runs, but the media object cannot be proven to exist before an approval is
+  // consumed — so say so rather than pretending it was checked.
+  const media = createMediaProbe();
+  if (media === null) {
+    console.log(
+      "warning: S3_BUCKET_NAME or the storage keys are unset, so media access is not verified before dispatch.",
+    );
+  }
+
   try {
     if (!options.execute) {
       console.log("");
@@ -310,7 +374,9 @@ async function main(): Promise<number> {
         db,
         gateway,
         manifest,
+        ...(media === null ? {} : { media }),
         ...budgetDeps,
+        log: (line) => console.log(line),
       });
       if (!preflight.ok) {
         printReport(preflight.result);
@@ -349,6 +415,7 @@ async function main(): Promise<number> {
       db,
       gateway,
       manifest,
+      ...(media === null ? {} : { media }),
       ...budgetDeps,
       log: (line) => console.log(line),
     });

@@ -252,3 +252,120 @@ test("an unhealthy worker is refused before the claim", async () => {
   }
   assert.equal(db.writes, 0);
 });
+
+/* ------------------------------------------------------------ media access */
+
+test("media is proven to exist before the worker is asked", async () => {
+  const { db, deps } = setup();
+  const seen: string[] = [];
+  const healthCalls: string[] = [];
+
+  const result = await preflightEvidence({
+    ...deps,
+    gateway: {
+      health: async () => {
+        healthCalls.push("health");
+        return HEALTH;
+      },
+    } as unknown as WorkerGateway,
+    media: {
+      async head(key) {
+        seen.push(key);
+        return { exists: true, sizeBytes: 7_552_931 };
+      },
+    },
+  });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(seen, ["sources/source-first60/original"]);
+  assert.equal(healthCalls.length, 1);
+  assert.equal(db.writes, 0);
+});
+
+test("a missing media object refuses before the approval is touched", async () => {
+  const { db, deps } = setup();
+  const healthCalls: string[] = [];
+
+  const result = await preflightEvidence({
+    ...deps,
+    gateway: {
+      health: async () => {
+        healthCalls.push("health");
+        return HEALTH;
+      },
+    } as unknown as WorkerGateway,
+    media: { head: async () => ({ exists: false }) },
+  });
+
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.result.code, "storage-unavailable");
+    assert.match(result.result.message, /does not exist/);
+  }
+  assert.equal(healthCalls.length, 0, "storage is checked before the worker");
+  assert.equal(
+    db.approvalCalls.length,
+    0,
+    "no approval lookup after a storage refusal",
+  );
+  assert.equal(db.writes, 0);
+});
+
+test("an empty media object is refused", async () => {
+  const { deps } = setup();
+  const result = await preflightEvidence({
+    ...deps,
+    media: { head: async () => ({ exists: true, sizeBytes: 0 }) },
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.result.code, "storage-unavailable");
+    assert.match(result.result.message, /empty/);
+  }
+});
+
+test("unreadable storage is a typed refusal, not a crash", async () => {
+  const { deps } = setup();
+  const result = await preflightEvidence({
+    ...deps,
+    media: {
+      head: async () => {
+        throw new Error("Access Denied");
+      },
+    },
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.result.code, "storage-unavailable");
+    assert.match(result.result.message, /could not be read/);
+  }
+});
+
+test("a URL source is not probed in the bucket", async () => {
+  const db = new FakeDb();
+  (db as unknown as { source: Record<string, unknown> }).source = {
+    id: "source-first60",
+    userId: "user-1",
+    kind: "YOUTUBE",
+    storageMode: "EPHEMERAL_URL",
+    status: "READY",
+    durationSec: 3_600,
+  };
+  let probed = 0;
+
+  const result = await preflightEvidence({
+    db: db as unknown as PrismaClient,
+    gateway: fakeGateway(),
+    media: {
+      async head() {
+        probed += 1;
+        return { exists: false };
+      },
+    },
+    manifest: { ...MANIFEST, endSec: 60 },
+  });
+
+  // Whatever the later verdict, the probe must not run for an ephemeral source.
+  assert.equal(probed, 0);
+  assert.ok(result.ok === false || result.ok === true);
+});
