@@ -1,0 +1,400 @@
+# AI Podcast Clipper — next-session handoff
+
+Written at the end of the session that closed at commit `0653ef3`.
+Every value below was verified against the repository or a live system during
+that session; anything remembered from an earlier report is labelled as such.
+No secret, credential, connection string or presigned URL appears in this file.
+
+Read this first, then run the sequence in section J.
+
+---
+
+## A. Project overview
+
+**What it does.** An operator-only SaaS that takes a long recording, analyses it
+remotely on a GPU, proposes the moments worth clipping, and renders approved
+clips as vertical 9:16 video with burned-in captions.
+
+**Scope for v1.** The owner operates it. It is not a public self-service product.
+There is no plan to promise virality, and no rendering happens before an explicit
+human approval of each candidate.
+
+**Ingestion sources.**
+
+| Source | State |
+|---|---|
+| Direct upload to B2 (persisted object) | implemented, used by the current fixture |
+| YouTube URL | adapter implemented, fetching verified, **gated off** |
+| Twitch VOD URL | adapter implemented, **gated off** |
+| Twitch chat replay | client implemented, needs a Client-ID and real authorization; not enabled |
+
+**Processing architecture.**
+
+```
+upload / URL → Source ─ buildLayout → Section (7200 s) ─ Chunk (600 s, 30 s overlap)
+                                              │
+                       Inngest: scan/source.requested → scan/chunk.requested
+                                              │
+        claim (CAS) → readiness → budget gate → worker /v1/scan (Modal L40S)
+                                              │
+              poll /v1/runs/{id} → commit artefacts → candidates/draft.requested
+                                              │
+             draft (Gemini free tier) → candidates/finalize.requested (trim to 3-8)
+                                              │
+                            operator review + approval → local FFmpeg render
+```
+
+Key ideas: the durable state lives in Neon (source of truth), Inngest owns the
+long waits, the laptop is a thin interface and the only renderer, and the GPU
+does nothing but measure one chunk.
+
+**Stack.** Next.js 15.3.2 / React 19 · FastAPI worker (Python) · Neon Postgres 18 ·
+Prisma 6.7 · Inngest · Modal (L40S) · Backblaze B2 (S3-compatible) · FFmpeg ·
+WhisperX · PySceneDetect · Auth.js · Stripe placeholders.
+
+**Deliberately excluded from v1.** Public sign-up flow that bills real money
+(Stripe keys are placeholders), multi-tenant isolation beyond owner scoping, DRM
+or subscriber-wall circumvention, local PyTorch/Whisper inference, any automatic
+cleanup of the operator's own files, and claims that YouTube terms or copyright
+risk have been eliminated.
+
+---
+
+## B. Repository and environment
+
+**Repository.** `C:\Users\SAMSUNG\Documents\ai-podcast-clipper-saas`
+
+**Git.** Branch `main`, HEAD `0653ef3681ede9126049fdfd10ad355fd2beb5ee`
+(`0653ef3`). The only configured remote is `origin →
+https://github.com/Andreaswt/ai-podcast-clipper-saas.git`, which is the upstream
+template the project was forked from. The owner's own repository
+(`danielemmzy/ai-podcast-clipper-saas`) has **no remote configured here**, and
+nothing from this session has been pushed.
+
+**Directories.**
+
+| Path | Responsibility |
+|---|---|
+| `ai-podcast-clipper-frontend/` | Next.js app, Prisma schema, Inngest functions, all operator scripts, Node tests |
+| `ai-podcast-clipper-frontend/src/lib/pipeline/` | pure decision modules (no I/O): chunk state, layout, ranking, selection, drafting, finalize, money, billing, approvals, dispatch |
+| `ai-podcast-clipper-frontend/src/server/` | Prisma/S3/HTTP adapters and services that carry those decisions out |
+| `ai-podcast-clipper-frontend/src/inngest/` | durable functions: `scan-source`, `scan-chunk`, `draft-chunk`, `finalize-source`, `reconcile-chunks` |
+| `ai-podcast-clipper-frontend/scripts/` | operator CLIs (health, fixture, dry-run, approval, budget, dispatch, rehearsal) |
+| `ai-podcast-clipper-frontend/tests/` | `node --test` suites, pipeline (pure) and server (adapter) |
+| `ai-podcast-clipper-backend/` | FastAPI worker (`chunk_worker.py`), real pipeline (`worker_pipeline.py`), Modal app (`modal_chunk_worker.py`), Python tests |
+| `ai-podcast-clipper-backend/asd/` | a nested dirty gitlink that **must be preserved**; it is not part of this work |
+| `tools/ffmpeg/` | portable `ffmpeg.exe` / `ffprobe.exe` (ignored by Git) |
+| `docs/` | runbooks, reviews, evidence manifest directory |
+| `phase0-migration.sql` | the reviewed Phase 0 DDL, applied in production |
+
+**Environment files.** `ai-podcast-clipper-frontend/.env.local` (gitignored;
+application and script configuration) and
+`ai-podcast-clipper-backend/.env.modal.local` (the payload that creates the Modal
+secret). Standalone scripts load `.env.local` explicitly via `--env-file`; they do
+not inherit it from Next. Never print either file.
+
+**Windows machine constraints.** Windows 10, Intel i7-6700HQ, 16 GB RAM, GTX 950M
+with 2 GB VRAM (no usable CUDA), C: only. Disk has been as low as 5.58 GiB.
+Therefore: no local PyTorch, no local Whisper model, no large downloads, no
+assumption of a D: drive. The render path enforces an analysis budget of 900 MiB,
+render 160 MiB, safety margin 256 MiB, install tools 224 MiB and an operating
+reserve of 1 GiB.
+
+**Role of each external service.**
+
+| Service | Role |
+|---|---|
+| Neon | the source of truth for pipeline state; project `lingering-bird-33477939`, branch `br-tiny-breeze-bbu61plm` (`production`), database `neondb` |
+| Backblaze B2 | private object storage for media, transcripts, observations and clips |
+| Modal | one GPU app that measures a single 600 s chunk, plus a CPU web container that serves `/v1/health` and the job API |
+| Inngest | durable orchestration, sleeps, retries and the reconciliation cron |
+
+**Environment variable names and what they control** (values never recorded here):
+
+| Name | Controls |
+|---|---|
+| `DATABASE_URL` / `DATABASE_URL_UNPOOLED` | pooled and direct Neon connections (Prisma needs both) |
+| `AUTH_SECRET`, `AUTH_TRUST_HOST`, `BASE_URL` | Auth.js session and app origin |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `S3_BUCKET_NAME`, `S3_ENDPOINT` | B2 access; the same five values are in the Modal secret |
+| `WORKER_GATEWAY` | `disabled` \| `fake` \| `http`; the evidence path requires `http` |
+| `WORKER_URL`, `WORKER_TOKEN` | the Modal web endpoint and its bearer token (same value as `AUTH_TOKEN` in the Modal secret) |
+| `MODAL_CREDIT_PERIOD_START` | the billing-period anchor; **unset**, and must stay unset until verified |
+| `MODAL_MONTHLY_CAP_USD` | project cap; cannot exceed 24 |
+| `MODAL_PROTECTED_RESERVE_USD` | protected reserve; cannot go below 6 |
+| `MODAL_PROJECT_CEILING_USD` | optional explicit project ceiling; defaults to 22 |
+| `MODAL_DASHBOARD_REMAINING_USD` | operator-read dashboard balance (currently 29.98, point in time) |
+| `MODAL_DASHBOARD_BALANCE_OBSERVED_AT` | **unset**; when the balance was read (must be < 30 min old at dispatch) |
+| `INNGEST_DEV` | points the app at the local Inngest dev server |
+| `PROCESS_VIDEO_ENDPOINT`, `PROCESS_VIDEO_ENDPOINT_AUTH` | legacy single-request backend; `…_AUTH` equals the worker bearer token |
+| `GEMINI_API_KEY`, `GEMINI_ANALYSIS_CONSENT` | drafting; both unset/false, so drafting refuses cleanly |
+| `STRIPE_*`, `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` | placeholders only |
+
+Modal secret names in use: `ai-podcast-clipper-secret` (worker), plus unrelated
+`vividgen-wan-secret` and `aws-secret` that belong to other projects — **do not
+touch those**.
+
+---
+
+## C. Completed implementation history
+
+All five hashes below were re-verified with `git log -1` at handoff time.
+
+### Phase 0 — production schema migration and Prisma baseline (`2b6a06a`)
+
+- **Implemented earlier in the session:** the reviewed 43-statement DDL
+  (`phase0-migration.sql`, SHA-256 `3225f6e6…a829`) was applied to production in
+  one transaction inside an explicit authorization, with the catalogue asserted
+  before commit and the existing rows proved unchanged. `Clip.candidateId` was
+  added; 10 pipeline tables and 8 enums created.
+- **Then baselined** as `0001_phase0_pipeline` with `prisma migrate resolve
+  --applied`; `migrate status` reports "Database schema is up to date" and
+  `migrate diff` reports no drift. `2b6a06a` is the commit that added
+  `prisma/migrations/0001_phase0_pipeline/migration.sql`.
+- **Production change made:** yes, the schema (once, authorized, verified after).
+- **Remaining restriction:** never run `prisma db push` or `prisma migrate dev`
+  against production.
+
+### Worker integration (`82a282f`)
+
+- **Implemented:** one central worker-configuration validator
+  (`src/lib/pipeline/worker-config.ts`) used by both Next and the scripts;
+  strict URL/mode/token rules; typed refusals with credential-free messages;
+  secret redaction; a separate response-body timeout in the HTTP client; schema
+  failures in a 200 response now raise `GatewayUnavailableError`; and
+  `checkWorkerHealth` + `npm run worker:health` reporting ten distinct outcomes
+  and per-stage readiness.
+- **Tests:** 47 new at the time; suite 1001 passing.
+- **Production change made:** none (configuration only, in `.env.local`).
+- **Remaining restriction:** the CPU web container measures only what it can; it
+  cannot certify GPU stages.
+
+### Phase 1 — first real B2/Neon fixture and dry-run (`0418a3e`)
+
+- **Implemented:** pure fixture rules (`src/lib/pipeline/fixture.ts`) plus
+  `src/server/fixture-service.ts` and `scripts/fixture-prepare.ts`
+  (`fixture:verify` read-only, `fixture:prepare --apply`). Server-side
+  `CopyObject` into `sources/source-first60/original`, duration measured by
+  ffprobe over a short-lived presigned URL, 0–60 s validated against it, then
+  three rows created inside one transaction only when absent. `verifyFixture`
+  re-checks ownership, boundaries, PENDING status, zero attempts and the absence
+  of fabricated artefacts.
+- **Defect found and fixed:** `preflightEvidence` never checked the media object,
+  so a deleted key could consume the approval and start a GPU container. It now
+  HEADs the object between the scope check and the worker health check and returns
+  `storage-unavailable`.
+- **Tests:** 51 new; suite 1052.
+- **Production change made:** the B2 copy and the three fixture rows — the only
+  production writes in this phase, both authorized.
+- **Remaining restriction:** no transcript, no candidate, no approval, no run.
+
+### Phase 2 — dispatch separation, money, approval and budget gates (`54a0364`, `0653ef3`)
+
+- **Implemented:**
+  - the `--execute` branch was **deleted** from `scripts/evidence-run.ts`; it now
+    refuses `--execute` and points at the new command, and a test reads the file
+    to fail the suite if a dispatch-capable import or call ever returns;
+  - `npm run evidence:dispatch` — target, strict config, strict anchor, durable
+    run identity (`runId` ⇒ duplicate execution), full preflight, exact budget,
+    plan printed with the price twice, confirmation
+    `--execute --confirm dispatch:<chunkId> --accept-cost-usd:<exact>`,
+    preflight re-run immediately before the first write, then one dispatch;
+  - `src/lib/pipeline/money.ts` — integer micro-dollars, no floats;
+  - `src/lib/pipeline/billing.ts` — strict `Z`-only month-start anchor, balance
+    freshness, exact ceiling/headroom with per-refusal reasons;
+  - `src/lib/pipeline/evidence-approval.ts` — scope, kind, operation, expiry
+    (24 h from `approvedAt`), consumption, estimate/runtime sufficiency, and
+    duplicate-active-approval prevention;
+  - `npm run evidence:approval` (inspect; create only with `--create --by:<who>`)
+    and `npm run evidence:budget` (read-only diagnostic);
+  - the $22 ceiling became an explicit constant, and the ledger gate now bounds
+    *headroom* with it, not just the number it prints (`0653ef3` fixed the
+    approval status line that said "READY" when nothing was usable).
+- **Tests:** 149 new; suite **1149 passing**.
+- **Production change made:** none. Nothing was created, consumed, claimed or
+  spent. Production row counts were identical before and after every command run.
+
+---
+
+## D. Current production state
+
+Verified live during Phase 2 unless marked historical.
+
+| Fact | Value |
+|---|---|
+| Neon project / branch / database | `lingering-bird-33477939` / `br-tiny-breeze-bbu61plm` (`production`) / `neondb`, PostgreSQL 18.7 |
+| PITR window | `history_retention_seconds = 21600` (6 hours), measured 2026-12-08 |
+| Migration ledger | one row: `0001_phase0_pipeline`, finished 2026-12-07T01:05:18Z, `rolled_back_at` null |
+| Schema parity | `verifyPhase0Catalog` → 0 problems; `prisma migrate status` → up to date; `migrate diff` → no difference |
+| Fixture source | `source-first60` — owner `cmwkqe5h60000vng8c6le82un`, `UPLOAD`/`PERSISTED_UPLOAD`, status `READY`, `durationSec` 100, `sizeBytes` 7,552,931, not deleted |
+| Fixture section | `section-first60` — source `source-first60`, index 0, 0–60 s, `PENDING`, `candidateCount` 0 |
+| Fixture chunk | `chunk-first60` — source `source-first60`, section `section-first60`, index 0, 0–60 s, status **PENDING**, attempts **0**, `runId` null, no audio/transcript keys |
+| Row counts | `User` 1 · `UploadedFile` 1 · `Clip` 2 · `Source` 1 · `Section` 1 · `Chunk` 1 · `Approval` **0** · `QuotaLedger` **0** · `Candidate` **0** · `AuditEvent` **0** |
+| B2 source object | bucket `ai-podcast-clipper-daniel`, region `us-east-005`, key `39f65115-6dc0-4629-a0d5-109599f6dfa2/original.mp4`, 7,552,931 bytes, `video/mp4`, ETag `7cad2e33b4fd145a9c927d9409b228a7`, duration 100.014667 s, H.264 640×360 30 fps, AAC 48 kHz stereo |
+| B2 destination object | `sources/source-first60/original`, same size, `video/mp4`, same ETag, Range GET `bytes=0-1023` → 206 with 1,024 bytes |
+| Worker app | `ai-podcast-clipper-chunk-worker`, `ap-FxviDv87pkte8qtJ1LZITB`, state `deployed`, no running containers |
+| Worker endpoint | `https://danielemmzy--ai-podcast-clipper-chunk-worker-web.us-east.modal.run`, resolved from the deployed function |
+| Worker build reported | `33bddefdd80299598a2edaf71c3b83cc5f47b548` (matches the repository's worker sources; only a Python *test* file changed since) |
+| Worker auth | no token → 401, wrong token → 401, approved token → 200 |
+| Worker health | `ffmpeg` true, `ffprobe` true, `ytdlp` false, `fonts` false, `diskFreeMb` 524283, `aslLocal` false, `asrRemote` false, `volumeWarm` false, `ready` false, `pipelineSource` `measured`, model `large-v2` |
+| Worker stages | `media` false · `asr` false · `observations` false · `upload` false |
+
+Historical values from earlier reports (not re-verified at handoff): Modal
+dashboard balance $29.98 (operator-supplied), build time 239.32 s for image
+`im-DBWSHUXoi7jSUugim1BOFq`, and the earlier $0.20/$28 figures from the O-01
+report. Treat them as history, not measurements.
+
+---
+
+## E. Current implementation and commands
+
+Run every command from `ai-podcast-clipper-frontend/`. Exit codes are stable and
+documented in each script's header.
+
+| Command | What it does | Writes? | Can cost money? |
+|---|---|---|---|
+| `npm run worker:health` | one authenticated `GET /v1/health`; prints endpoint host (never the token), every stage, and the readiness blockers | **read-only** | **no** |
+| `npm run fixture:verify` | HEADs both B2 objects, does a 1,024-byte range read, reads the three rows and checks every relationship | **read-only** | no |
+| `npm run fixture:prepare` | the above, plus `CopyObject` when the destination is absent and the three rows when missing; idempotent | **writes** (B2 copy, 3 rows) | no |
+| `npm run evidence:dry-run` | manifest → fixture → scope → media → worker health → approval; prints what would block a dispatch. **Permanently non-dispatching** — the dispatch code path was deleted and a test enforces it | **read-only** | **no** |
+| `npm run evidence:approval` | lists every `modal-evidence-run` row with scope, estimate, age, expiry and whether a run could proceed | **read-only** | no |
+| `npm run evidence:approval -- --create --by:<operator>` | creates the O-06 approval if scope and owner check out and no live duplicate exists; writes an `approval.created` audit row | **writes** (1 row + audit) | no |
+| `npm run evidence:budget` | resolves the anchor strictly, ages the balance, sums the ledger for the period, prints the ceiling/headroom arithmetic and the missing manual value | **read-only** | no |
+| `npm run evidence:dispatch` | prints the plan, then requires `--execute --confirm dispatch:<chunkId> --accept-cost-usd:<exact>`; re-runs the preflight immediately before dispatch | **writes** when confirmed | **yes, one GPU run** |
+| `npm run db:rehearse:phase0` | applies the 43 statements inside a transaction on a *disposable branch* and rolls back | writes to that branch only | no |
+
+Safe failure conditions you will see today: `worker:health` → `not-ready` (exit
+1); `evidence:dry-run` → `approval-unavailable` (exit 1); `evidence:budget` →
+`BUDGET NOT READY (anchor-unset, balance-stale)` (exit 1); `evidence:approval` →
+`NO USABLE APPROVAL` (exit 1); `evidence:dispatch` → `anchor-unset` (exit 6)
+before anything is claimed. All of these are correct behaviour, not defects.
+
+**The two commands are separate by construction.** `evidence:dry-run` cannot
+dispatch even if an approval appears, and `evidence:dispatch` never runs from a
+dry-run invocation.
+
+---
+
+## F. Current safety gates
+
+| Gate | Value | Why it exists |
+|---|---|---|
+| Modal hard cap | **$24** | the reviewed ceiling on project spend; `resolveCapUsd` refuses anything higher, so an env edit cannot raise it |
+| Protected reserve | **$6** | leaves the workspace a floor so this project cannot drain the account; refuses anything lower |
+| Effective project ceiling | **$22** | `min(cap, projectCeiling)`; it is now an explicit constant because with a $29.98 balance the old `balance − reserve` formula silently produced $23.98 — a policy change nobody approved |
+| Dashboard balance | **$29.98**, operator-reported | the outer bound on the whole workspace; **point in time**, not a live query. Modal exposes no billing balance through the CLI/API used here, so it can never be independently verified by an agent |
+| Balance freshness | **< 30 minutes** | a ceiling computed from an unlabelled number is a guess; `MODAL_DASHBOARD_BALANCE_OBSERVED_AT` is unset, so this gate currently refuses |
+| `MODAL_CREDIT_PERIOD_START` | **unset** | the ledger pauses rather than guessing which month it is in; `new Date("2026-12-01")` is a different instant on every machine |
+| `WORKER_PIPELINE_READY` | **unset** | setting it is an operator attestation that a GPU run has already succeeded; setting it before evidence would turn a claim into a green light |
+| Approval gate | one row, one scope, one price, 24 h | an approval is a document, not a permission level: it names the source, section, operation, estimate and runtime, and is consumed atomically |
+| Dispatch confirmation | `--execute --confirm dispatch:<chunkId> --accept-cost-usd:<exact>` | a spend authorization that one word can satisfy is not an authorization |
+
+In Phase 2 **no GPU task, no Gemini request, no Inngest event, no `/v1/scan`, no
+candidate, no render and no quota debit occurred**, and the Modal container list
+was empty at the end.
+
+---
+
+## G. Remaining blockers before the first real GPU test
+
+In order. None of these may be invented or skipped by the next agent.
+
+1. **Obtain authoritative confirmation of the exact UTC instant of the Modal
+   billing-period start.** The dashboard's "December 1–31" is a label; it does
+   not give the instant. It must be an explicit UTC instant at `00:00:00` on the
+   1st, e.g. `2026-12-01T00:00:00Z`, and it must come from the operator or an
+   authoritative source. Set `MODAL_CREDIT_PERIOD_START` only then.
+2. **Re-read the Modal dashboard balance** and record both the amount
+   (`MODAL_DASHBOARD_REMAINING_USD`) and the instant it was read
+   (`MODAL_DASHBOARD_BALANCE_OBSERVED_AT`, ISO-8601). It must be re-read within
+   30 minutes of a dispatch.
+3. **Run `npm run evidence:budget`** and require `BUDGET READY`.
+4. **Obtain explicit authorization to create the O-06 approval.** The previous
+   instruction was that the approval must not be created until separately
+   authorized.
+5. **Create it:** `npm run evidence:approval -- --create --by:<operator>`, then
+   inspect it with `npm run evidence:approval`.
+6. **Record the returned approval id** in `docs/evidence/first60.json` as
+   `approvalId`, replacing the `REPLACE_WITH_O06_APPROVAL_ID` placeholder. Do not
+   invent an id.
+7. **Review the dispatch plan** — `npm run evidence:dispatch` without the
+   confirmation flags prints the target, the estimate and the plan, then refuses
+   with exit 9. Check the scope, the price and the approval it names.
+8. **Obtain explicit operator authorization before GPU dispatch**, then run the
+   full confirmation. This is the only command that spends money.
+
+---
+
+## H. Next implementation stage (after the first evidence run)
+
+Do not treat any of this as done. Once one real 60 s chunk has completed:
+
+1. **Inspect the actual transcript output.** Open the uploaded transcript object,
+   confirm word timings are global (0–60 s inside a 100.015 s source), confirm the
+   fallback path when alignment fails, and compare the stored `transcriptHash`
+   with a recomputation.
+2. **Verify global timestamps and overlap.** The fixture has one chunk, so
+   overlap is untested: a second chunk (600 s window, 30 s overlap) is needed to
+   prove that `mergeOverlapWords` neither duplicates nor drops words at the seam.
+3. **Verify observation extraction.** Check `ChunkObservations` scene cuts,
+   loudness samples and chat buckets are inside the chunk window, that
+   `sceneCount`/`rmsPeak` match the object, and that `observationsKey` persisted.
+4. **Validate candidate quality and boundaries.** Confirm candidates are 20–45 s,
+   that at most three per chunk and forty per source were written, that the source
+   trim produced 3–8, and that every window snaps to stored word timings.
+5. **Verify persistence and retry behaviour.** Re-emit the same events and prove
+   no duplicate transcript, observation, candidate or ledger charge appears; then
+   kill a run mid-flight and prove the reconciler adopts rather than duplicates.
+6. **Only then, rendering.** The render path needs the Anton font (O-03) before a
+   real clip can burn captions.
+
+---
+
+## I. Known risks and lessons
+
+- **Neon suspends compute.** During Phase 2 the database became unreachable for a
+  couple of minutes (`Can't reach database server …`) and recovered on its own;
+  the branch reported `ready` again. Retry once before concluding anything is
+  broken, and expect the same cold-start before an evidence run.
+- **CPU health is not GPU readiness.** The web container answers `/v1/health`
+  from a CPU container with stubbed stage implementations; it will always report
+  the four stages false until a GPU run has been measured and attested.
+- **The Modal balance cannot be read programmatically** through the CLI/API used
+  so far. Treat any stored balance as a point-in-time operator claim.
+- **Never download models or run large inference locally.** This machine has no
+  usable CUDA and has been as low as 5.58 GiB free.
+- **A 200 from `/v1/health` means the service is alive, not that the pipeline is
+  ready.** The readiness gate exists because an available-but-unready worker
+  silently wastes a chunk attempt.
+- **Never let a dry-run become a dispatch** through an environment change or the
+  appearance of an approval row. That separation is structural and tested; keep
+  it that way.
+- **Preserve production data and Git work.** The `asd` gitlink is dirty on
+  purpose. Production rows were never mutated except for the authorized fixture
+  and schema work.
+- **Money is not a float.** Rounding drift in a spending gate is a defect; the
+  exact-arithmetic module exists for that reason.
+
+---
+
+## J. Exact next-session starting instructions
+
+1. Read this handoff in full.
+2. Verify Git: `git -C C:\Users\SAMSUNG\Documents\ai-podcast-clipper-saas status`
+   — expect branch `main`, HEAD `0653ef3` (or later legitimate work), the dirty
+   `ai-podcast-clipper-backend/asd` gitlink and the untracked `tatus --short`
+   file. Do not clean, reset or delete either.
+3. Inspect the current evidence stack before changing anything:
+   `scripts/evidence-dispatch.ts`, `scripts/evidence-run.ts`,
+   `src/lib/pipeline/{billing,money,evidence-approval,evidence-dispatch}.ts`,
+   `src/server/evidence-run.ts`.
+4. Run these read-only checks to refresh live state (no writes, no spend):
+   `npm run worker:health`, `npm run fixture:verify`,
+   `npm run evidence:dry-run`, `npm run evidence:approval`,
+   `npm run evidence:budget`.
+5. Continue from the operator gates in section G — starting with the exact UTC
+   billing-period anchor and a fresh dashboard balance.
+6. **Do not repeat** Phase 0 (migration and baseline are applied and verified),
+   the worker integration, Phase 1 (the fixture exists and is verified) or
+   Phase 2 (dispatch separation, money, approval and budget gates). Do not add
+   another schema migration, do not re-copy the B2 object, and do not create a
+   second approval row.
