@@ -20,7 +20,6 @@
     "db:migrate:deploy": "prisma migrate deploy",
     "db:migrate:status": "prisma migrate status",
     "evidence:dry-run": "node --env-file-if-exists=.env.local scripts/evidence-run.ts --dry-run",
-    "evidence:execute": "node --env-file-if-exists=.env.local scripts/evidence-run.ts --execute",
     "worker:health": "node --env-file-if-exists=.env.local scripts/worker-health.ts",
     "fixture:first60": "node --env-file-if-exists=.env.local --env-file-if-exists=../ai-podcast-clipper-backend/.env.modal.local scripts/fixture-first60.ts",
     "format:check": "prettier --check \"**/*.{ts,tsx,js,jsx,mdx}\" --cache",
@@ -32,7 +31,10 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "fixture:verify": "node --env-file-if-exists=.env.local scripts/fixture-prepare.ts",
-    "fixture:prepare": "node --env-file-if-exists=.env.local scripts/fixture-prepare.ts --apply"
+    "fixture:prepare": "node --env-file-if-exists=.env.local scripts/fixture-prepare.ts --apply",
+    "evidence:dispatch": "node --env-file-if-exists=.env.local scripts/evidence-dispatch.ts",
+    "evidence:approval": "node --env-file-if-exists=.env.local scripts/evidence-approval.ts",
+    "evidence:budget": "node --env-file-if-exists=.env.local scripts/evidence-budget.ts"
   },
   "dependencies": {
     "@auth/prisma-adapter": "^2.7.2",

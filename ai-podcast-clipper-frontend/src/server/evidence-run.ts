@@ -47,6 +47,7 @@ import type {
   StepRunner,
 } from "../lib/pipeline/scan-run.ts";
 import { runScanWorkflow } from "../lib/pipeline/scan-run.ts";
+import { PROJECT_CEILING_USD } from "../lib/pipeline/billing.ts";
 import { sourceOriginalKey } from "../lib/sources/upload.ts";
 import { createPrismaChunkStore } from "./chunk-store.ts";
 import type { WorkerGateway } from "./gateway.ts";
@@ -601,6 +602,9 @@ export async function runEvidenceOnce(
     ...(deps.protectedReserveUsd === undefined
       ? {}
       : { protectedReserveUsd: deps.protectedReserveUsd }),
+    // The reviewed project ceiling. It is passed explicitly so a higher dashboard
+    // balance cannot raise what this project may spend.
+    projectCeilingUsd: Number(PROJECT_CEILING_USD),
     anchor: deps.anchor ?? null,
     withLock: createPrismaBudgetLock(db),
     now,

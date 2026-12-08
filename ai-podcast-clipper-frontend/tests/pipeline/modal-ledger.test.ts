@@ -49,7 +49,10 @@ test("an estimate prices cold start and retries explicitly", () => {
     estimateDispatchCost({ gpuSeconds: 300, coldStartSec: 60, retries: 1 }),
     0.3902,
   );
-  assert.throws(() => estimateDispatchCost({ gpuSeconds: 10, retries: -1 }), RangeError);
+  assert.throws(
+    () => estimateDispatchCost({ gpuSeconds: 10, retries: -1 }),
+    RangeError,
+  );
   assert.throws(
     () => estimateDispatchCost({ gpuSeconds: 10, retries: 1.5 }),
     RangeError,
@@ -64,8 +67,10 @@ test("the cap defaults to $24, can be lowered, and cannot be raised", () => {
   assert.equal(resolveCapUsd(24), 24);
   assert.equal(resolveCapUsd(10.5), 10.5);
 
-  assert.throws(() => resolveCapUsd(24.01), (error: unknown) =>
-    error instanceof RangeError && /\$24/.test(error.message),
+  assert.throws(
+    () => resolveCapUsd(24.01),
+    (error: unknown) =>
+      error instanceof RangeError && /\$24/.test(error.message),
   );
   assert.throws(() => resolveCapUsd(100), RangeError);
   assert.throws(() => resolveCapUsd(0), RangeError);
@@ -115,7 +120,10 @@ test("the period start is the latest monthly anniversary not in the future", () 
   });
   assert.equal(february.ok, true);
   if (february.ok) {
-    assert.equal(february.periodStart.toISOString(), "2026-01-10T00:00:00.000Z");
+    assert.equal(
+      february.periodStart.toISOString(),
+      "2026-01-10T00:00:00.000Z",
+    );
   }
 
   const exact = resolveCreditPeriod({
@@ -198,7 +206,11 @@ test("a non-finite approval estimate is refused, never treated as covering", () 
     -1,
   ]) {
     const verdict = evaluate({ approvalEstimateUsd: value });
-    assert.equal(verdict.ok, false, `approval estimate ${String(value)} must refuse`);
+    assert.equal(
+      verdict.ok,
+      false,
+      `approval estimate ${String(value)} must refuse`,
+    );
     assert.equal(verdict.reason, "approval-does-not-cover-estimate");
   }
 });
@@ -217,9 +229,15 @@ test("impossible inputs are refused with a specific reason", () => {
   assert.equal(evaluate({ capUsd: 25 }).reason, "cap-invalid");
   assert.equal(evaluate({ capUsd: 0 }).reason, "cap-invalid");
   assert.equal(evaluate({ monthToDateUsd: -1 }).reason, "ledger-invalid");
-  assert.equal(evaluate({ monthToDateUsd: Number.NaN }).reason, "ledger-invalid");
+  assert.equal(
+    evaluate({ monthToDateUsd: Number.NaN }).reason,
+    "ledger-invalid",
+  );
   assert.equal(evaluate({ estimateUsd: 0 }).reason, "estimate-invalid");
-  assert.equal(evaluate({ estimateUsd: Number.POSITIVE_INFINITY }).reason, "estimate-invalid");
+  assert.equal(
+    evaluate({ estimateUsd: Number.POSITIVE_INFINITY }).reason,
+    "estimate-invalid",
+  );
 });
 
 /* ------------------------------------------------------------- reserve */
@@ -305,7 +323,11 @@ test("a missing dashboard balance fails closed", () => {
 test("an invalid dashboard balance fails closed", () => {
   for (const value of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
     const verdict = evaluate({ dashboardRemainingUsd: value });
-    assert.equal(verdict.ok, false, `dashboard balance ${String(value)} must refuse`);
+    assert.equal(
+      verdict.ok,
+      false,
+      `dashboard balance ${String(value)} must refuse`,
+    );
     assert.equal(verdict.reason, "dashboard-remaining-invalid");
   }
 });
@@ -326,4 +348,38 @@ test("a dashboard balance at or below the reserve blocks every dispatch", () => 
     assert.equal(verdict.ok, false);
     assert.equal(verdict.reason, "reserve-protected");
   }
+});
+
+test("an explicit project ceiling cannot be raised by a larger balance", () => {
+  const withCeiling = evaluate({
+    monthToDateUsd: 0,
+    estimateUsd: 0.0342,
+    dashboardRemainingUsd: 100,
+    projectCeilingUsd: 22,
+  });
+  assert.equal(
+    withCeiling.ok && withCeiling.effectiveCeilingUsd,
+    22,
+    "the project ceiling, not the balance, bounds the spend",
+  );
+
+  // Without the parameter the historical derivation is unchanged.
+  const without = evaluate({
+    monthToDateUsd: 0,
+    estimateUsd: 0.0342,
+    dashboardRemainingUsd: 100,
+  });
+  assert.equal(without.ok && without.effectiveCeilingUsd, 24);
+});
+
+test("a dispatch above the project ceiling is refused even with balance to spare", () => {
+  const result = evaluate({
+    monthToDateUsd: 21.99,
+    estimateUsd: 0.0342,
+    dashboardRemainingUsd: 100,
+    projectCeilingUsd: 22,
+  });
+  assert.equal(result.ok, false);
+  // The exact refusal name is the ledger's business; that it refuses is not.
+  if (!result.ok) assert.match(result.message, /\$0\.0[01]|headroom|reserve/i);
 });

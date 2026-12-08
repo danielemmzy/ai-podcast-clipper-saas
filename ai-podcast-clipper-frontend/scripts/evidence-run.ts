@@ -33,10 +33,7 @@ import { PrismaClient } from "@prisma/client";
 import { EVIDENCE_MAX_DURATION_SEC } from "../src/lib/pipeline/evidence-run.ts";
 import { PIPELINE_STAGES } from "../src/lib/contracts.ts";
 import { parseEvidenceManifest } from "../src/lib/pipeline/evidence-run.ts";
-import {
-  preflightEvidence,
-  runEvidenceOnce,
-} from "../src/server/evidence-run.ts";
+import { preflightEvidence } from "../src/server/evidence-run.ts";
 import type { EvidenceRunResult } from "../src/server/evidence-run.ts";
 import { createHttpGateway } from "../src/server/http-gateway.ts";
 import type { EvidenceMediaProbe } from "../src/server/evidence-run.ts";
@@ -50,7 +47,6 @@ const DEFAULT_MANIFEST = "../docs/evidence/first60.json";
 
 interface Options {
   manifestPath: string;
-  execute: boolean;
   /** Overrides MODAL_DASHBOARD_REMAINING_USD when supplied. */
   dashboardRemainingUsd?: number;
 }
@@ -62,10 +58,10 @@ function usage(): string {
     "  --manifest <path>              manifest JSON (default: docs/evidence/first60.json)",
     "  --dashboard-remaining <usd>    verified Modal dashboard balance (or env)",
     "  --dry-run                      read-only preflight; the default",
-    "  --execute                      actually claim, authorize and dispatch one chunk",
     "  --help                         this text",
     "",
-    "Requirements for --execute: WORKER_GATEWAY=http, WORKER_URL, WORKER_TOKEN,",
+    "To actually dispatch, use `npm run evidence:dispatch` (separate command).",
+    "Requirements for a dispatch: WORKER_GATEWAY=http, WORKER_URL, WORKER_TOKEN,",
     "MODAL_CREDIT_PERIOD_START, MODAL_DASHBOARD_REMAINING_USD, and an unconsumed",
     "modal-evidence-run approval. The $6 reserve is enforced automatically.",
   ].join("\n");
@@ -73,7 +69,6 @@ function usage(): string {
 
 function parseArgs(argv: string[]): Options {
   let manifestPath = DEFAULT_MANIFEST;
-  let execute = false;
   let dashboardRemainingUsd: number | undefined;
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -102,10 +97,14 @@ function parseArgs(argv: string[]): Options {
         break;
       }
       case "--execute":
-        execute = true;
-        break;
+        // A hard refusal, not a silent downgrade: an operator who typed this
+        // must be told where the spending command is.
+        throw new Error(
+          "--execute is no longer part of the dry-run command. It can only read. " +
+            "Dispatching is a separate command: npm run evidence:dispatch",
+        );
       case "--dry-run":
-        execute = false;
+        // Accepted for compatibility; the script is always a dry run now.
         break;
       case "--help":
       case "-h":
@@ -119,7 +118,6 @@ function parseArgs(argv: string[]): Options {
 
   return {
     manifestPath,
-    execute,
     ...(dashboardRemainingUsd === undefined ? {} : { dashboardRemainingUsd }),
   };
 }
@@ -365,53 +363,11 @@ async function main(): Promise<number> {
   }
 
   try {
-    if (!options.execute) {
-      console.log("");
-      console.log(
-        "mode: DRY RUN — no claim, no approval consumption, no /v1/scan",
-      );
-      const preflight = await preflightEvidence({
-        db,
-        gateway,
-        manifest,
-        ...(media === null ? {} : { media }),
-        ...budgetDeps,
-        log: (line) => console.log(line),
-      });
-      if (!preflight.ok) {
-        printReport(preflight.result);
-        return 1;
-      }
-
-      console.log("");
-      console.log("preflight: OK");
-      console.log(
-        `fixture: source=${preflight.source.status} duration=${String(preflight.source.durationSec)}s ` +
-          `section=${preflight.section.index} chunk=${preflight.chunk.status} attempts=${preflight.chunk.attempts}`,
-      );
-      console.log(
-        `approval: ${preflight.approval.id} covers $${preflight.approval.estimatedCostUsd} / ` +
-          `${preflight.approval.estimatedRuntimeSec}s`,
-      );
-      console.log(
-        `estimate: $${preflight.estimate.usd} / ${preflight.estimate.gpuSeconds} GPU-seconds`,
-      );
-      console.log(
-        `budget: measured $${preflight.budget.measuredUsd} + reserved ` +
-          `$${preflight.budget.reservedUsd} = committed ` +
-          `$${preflight.budget.monthToDateUsd} / dashboard ` +
-          `$${preflight.budget.dashboardRemainingUsd} - reserve ` +
-          `$${preflight.budget.protectedReserveUsd} = ceiling ` +
-          `$${preflight.budget.effectiveCeilingUsd}; remaining ` +
-          `$${preflight.budget.remainingUsd}`,
-      );
-      console.log("NO DISPATCH OCCURRED.");
-      return 0;
-    }
-
     console.log("");
-    console.log("mode: EXECUTE — one evidence attempt");
-    const result = await runEvidenceOnce({
+    console.log(
+      "mode: DRY RUN — no claim, no approval consumption, no /v1/scan",
+    );
+    const preflight = await preflightEvidence({
       db,
       gateway,
       manifest,
@@ -419,8 +375,35 @@ async function main(): Promise<number> {
       ...budgetDeps,
       log: (line) => console.log(line),
     });
-    printReport(result);
-    return result.ok ? 0 : 1;
+    if (!preflight.ok) {
+      printReport(preflight.result);
+      return 1;
+    }
+
+    console.log("");
+    console.log("preflight: OK");
+    console.log(
+      `fixture: source=${preflight.source.status} duration=${String(preflight.source.durationSec)}s ` +
+        `section=${preflight.section.index} chunk=${preflight.chunk.status} attempts=${preflight.chunk.attempts}`,
+    );
+    console.log(
+      `approval: ${preflight.approval.id} covers $${preflight.approval.estimatedCostUsd} / ` +
+        `${preflight.approval.estimatedRuntimeSec}s`,
+    );
+    console.log(
+      `estimate: $${preflight.estimate.usd} / ${preflight.estimate.gpuSeconds} GPU-seconds`,
+    );
+    console.log(
+      `budget: measured $${preflight.budget.measuredUsd} + reserved ` +
+        `$${preflight.budget.reservedUsd} = committed ` +
+        `$${preflight.budget.monthToDateUsd} / dashboard ` +
+        `$${preflight.budget.dashboardRemainingUsd} - reserve ` +
+        `$${preflight.budget.protectedReserveUsd} = ceiling ` +
+        `$${preflight.budget.effectiveCeilingUsd}; remaining ` +
+        `$${preflight.budget.remainingUsd}`,
+    );
+    console.log("NO DISPATCH OCCURRED.");
+    return 0;
   } finally {
     await db.$disconnect();
   }

@@ -23,11 +23,7 @@
  * Everything here is pure: no database, no clock of its own, no network.
  */
 
-import {
-  DEFAULT_GPU,
-  measuredCostUsd,
-  roundUsd4,
-} from "./cost.ts";
+import { DEFAULT_GPU, measuredCostUsd, roundUsd4 } from "./cost.ts";
 import type { GpuType } from "./cost.ts";
 
 /** The application ceiling. Editing an env var cannot raise it. */
@@ -86,7 +82,10 @@ export function estimateDispatchCost(input: DispatchEstimateInput): number {
     throw new RangeError(`coldStartSec must be >= 0, got ${coldStartSec}`);
   }
 
-  return measuredCostUsd((input.gpuSeconds + coldStartSec) * (1 + retries), gpu);
+  return measuredCostUsd(
+    (input.gpuSeconds + coldStartSec) * (1 + retries),
+    gpu,
+  );
 }
 
 /**
@@ -96,7 +95,9 @@ export function estimateDispatchCost(input: DispatchEstimateInput): number {
 export function resolveCapUsd(configured?: number): number {
   if (configured === undefined) return MODAL_HARD_CAP_USD;
   if (!Number.isFinite(configured) || configured <= 0) {
-    throw new RangeError(`MODAL_MONTHLY_CAP_USD must be a positive number, got ${configured}`);
+    throw new RangeError(
+      `MODAL_MONTHLY_CAP_USD must be a positive number, got ${configured}`,
+    );
   }
   if (configured > MODAL_HARD_CAP_USD + 1e-9) {
     throw new RangeError(
@@ -139,7 +140,9 @@ export function effectiveProjectCeilingUsd(input: {
 }): number {
   const reserve = resolveReserveUsd(input.protectedReserveUsd);
   if (!Number.isFinite(input.capUsd) || input.capUsd <= 0) {
-    throw new RangeError(`capUsd must be a positive number, got ${input.capUsd}`);
+    throw new RangeError(
+      `capUsd must be a positive number, got ${input.capUsd}`,
+    );
   }
   if (
     !Number.isFinite(input.dashboardRemainingUsd) ||
@@ -154,7 +157,10 @@ export function effectiveProjectCeilingUsd(input: {
   );
 }
 
-export type PeriodFailure = "anchor-unset" | "anchor-invalid" | "anchor-in-future";
+export type PeriodFailure =
+  | "anchor-unset"
+  | "anchor-invalid"
+  | "anchor-in-future";
 
 export type CreditPeriod =
   | { ok: true; periodStart: Date; anchor: Date }
@@ -181,7 +187,11 @@ export function resolveCreditPeriod(input: {
   now: number;
   anchor?: string | Date | null;
 }): CreditPeriod {
-  if (input.anchor === undefined || input.anchor === null || input.anchor === "") {
+  if (
+    input.anchor === undefined ||
+    input.anchor === null ||
+    input.anchor === ""
+  ) {
     return {
       ok: false,
       reason: "anchor-unset",
@@ -192,7 +202,9 @@ export function resolveCreditPeriod(input: {
   }
 
   const anchor =
-    input.anchor instanceof Date ? new Date(input.anchor.getTime()) : new Date(input.anchor);
+    input.anchor instanceof Date
+      ? new Date(input.anchor.getTime())
+      : new Date(input.anchor);
 
   if (Number.isNaN(anchor.getTime())) {
     return {
@@ -269,6 +281,14 @@ export interface DispatchEvaluationInput {
   dashboardRemainingUsd?: number | null;
   /** Defaults to the protected `$6`; cannot be lower. */
   protectedReserveUsd?: number;
+  /**
+   * An explicit project ceiling for the period, below the application cap.
+   *
+   * Without it the ceiling is `min(cap, balance - reserve)`, which rises when the
+   * operator's balance rises - a policy change caused by arithmetic. Supplying
+   * $22 keeps the reviewed project ceiling fixed regardless of the balance.
+   */
+  projectCeilingUsd?: number;
   /** Has a human recorded "I checked the Modal dashboard" for this dispatch? */
   dashboardConfirmed: boolean;
   period: CreditPeriod;
@@ -291,17 +311,31 @@ export function evaluateModalDispatch(
         input.dashboardRemainingUsd! - protectedReserveUsd - reservedUsd,
       )
     : 0;
+  const projectCeiling =
+    Number.isFinite(input.projectCeilingUsd) &&
+    (input.projectCeilingUsd ?? 0) > 0
+      ? Math.min(input.projectCeilingUsd!, input.capUsd)
+      : null;
   const effectiveCeilingUsd = dashboardKnown
     ? roundUsd4(
         Math.max(
           0,
-          Math.min(input.capUsd, input.dashboardRemainingUsd! - protectedReserveUsd),
+          Math.min(
+            projectCeiling ?? input.capUsd,
+            input.dashboardRemainingUsd! - protectedReserveUsd,
+          ),
         ),
       )
     : 0;
+  // The project ceiling has to bound the *headroom*, not just the number that
+  // gets reported: a ceiling that is printed but not enforced is decoration.
+  const ceilingHeadroom =
+    projectCeiling === null
+      ? Number.POSITIVE_INFINITY
+      : roundUsd4(effectiveCeilingUsd - input.monthToDateUsd - reservedUsd);
   const remainingUsd = dashboardKnown
-    ? roundUsd4(Math.min(capHeadroom, dashboardHeadroom))
-    : roundUsd4(capHeadroom);
+    ? roundUsd4(Math.min(capHeadroom, dashboardHeadroom, ceilingHeadroom))
+    : roundUsd4(Math.min(capHeadroom, ceilingHeadroom));
   const base = {
     remainingUsd,
     effectiveCeilingUsd,
@@ -310,9 +344,18 @@ export function evaluateModalDispatch(
   };
 
   if (!input.period.ok) {
-    return { ok: false, reason: input.period.reason, message: input.period.message, ...base };
+    return {
+      ok: false,
+      reason: input.period.reason,
+      message: input.period.message,
+      ...base,
+    };
   }
-  if (!Number.isFinite(input.capUsd) || input.capUsd <= 0 || input.capUsd > MODAL_HARD_CAP_USD + 1e-9) {
+  if (
+    !Number.isFinite(input.capUsd) ||
+    input.capUsd <= 0 ||
+    input.capUsd > MODAL_HARD_CAP_USD + 1e-9
+  ) {
     return {
       ok: false,
       reason: "cap-invalid",
@@ -357,7 +400,10 @@ export function evaluateModalDispatch(
       ...base,
     };
   }
-  if (input.dashboardRemainingUsd === undefined || input.dashboardRemainingUsd === null) {
+  if (
+    input.dashboardRemainingUsd === undefined ||
+    input.dashboardRemainingUsd === null
+  ) {
     return {
       ok: false,
       reason: "dashboard-remaining-unset",
@@ -375,8 +421,7 @@ export function evaluateModalDispatch(
     return {
       ok: false,
       reason: "dashboard-remaining-invalid",
-      message:
-        `dashboard remaining balance is not usable: ${String(input.dashboardRemainingUsd)}`,
+      message: `dashboard remaining balance is not usable: ${String(input.dashboardRemainingUsd)}`,
       ...base,
     };
   }

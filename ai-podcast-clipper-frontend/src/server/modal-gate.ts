@@ -31,10 +31,7 @@ import {
   resolveCreditPeriod,
   resolveReserveUsd,
 } from "../lib/pipeline/modal-ledger.ts";
-import type {
-  DispatchRefusal,
-  GpuType,
-} from "../lib/pipeline/modal-ledger.ts";
+import type { DispatchRefusal, GpuType } from "../lib/pipeline/modal-ledger.ts";
 
 /**
  * A persistence problem that makes the budget facts unknowable. The store
@@ -165,6 +162,11 @@ export interface ModalDispatchGateDeps {
   dashboardRemainingUsd?: number;
   /** Defaults to the protected `$6`; values below `$6` throw. */
   protectedReserveUsd?: number;
+  /**
+   * An explicit project ceiling below the cap, so a higher dashboard balance
+   * cannot silently raise what this project is allowed to spend.
+   */
+  projectCeilingUsd?: number;
   /** MODAL_CREDIT_PERIOD_START. Absent means pause at the boundary. */
   anchor?: string | Date | null;
   /**
@@ -252,6 +254,9 @@ export function createModalDispatchGate(
       capUsd,
       dashboardRemainingUsd: deps.dashboardRemainingUsd,
       protectedReserveUsd,
+      ...(deps.projectCeilingUsd === undefined
+        ? {}
+        : { projectCeilingUsd: deps.projectCeilingUsd }),
       dashboardConfirmed: confirmation !== null,
       period,
       ...(confirmation === null
@@ -276,7 +281,10 @@ export function createModalDispatchGate(
           usd: input.estimateUsd,
         });
       } catch (error) {
-        return storeRefusal("The Modal reservation ledger (QuotaLedger)", error);
+        return storeRefusal(
+          "The Modal reservation ledger (QuotaLedger)",
+          error,
+        );
       }
     }
 
@@ -353,7 +361,10 @@ export function createModalDispatchGate(
       });
       // Settle the hold only after the measured spend is durable. A failure
       // here leaves a conservative over-reservation, never an under-count.
-      if (input.reservedUsd !== undefined && deps.ledger.release !== undefined) {
+      if (
+        input.reservedUsd !== undefined &&
+        deps.ledger.release !== undefined
+      ) {
         try {
           await deps.ledger.release({
             periodStart: new Date(input.periodStart),
