@@ -173,7 +173,7 @@ async function main(): Promise<number> {
       console.log(
         `an approval is valid for ${APPROVAL_TTL_MS / 3_600_000} h after approvedAt`,
       );
-      console.log("result: READY");
+      console.log(`result: ${verdict.ok ? "APPROVAL READY" : "NO USABLE APPROVAL"}`);
       return verdict.ok ? EXIT_OK : EXIT_NOT_READY;
     }
 
