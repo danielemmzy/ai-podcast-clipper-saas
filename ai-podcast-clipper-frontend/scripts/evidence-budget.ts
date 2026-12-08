@@ -19,6 +19,7 @@ import {
   assessBudget,
   budgetInputFromEnv,
   formatBudgetReport,
+  formatCommittedSpend,
   readCommittedSpend,
 } from "../src/server/evidence-budget.ts";
 
@@ -69,9 +70,7 @@ async function main(): Promise<number> {
     try {
       const spend = await readCommittedSpend(db, anchor.instant);
       committed = spend.committedUsd;
-      ledgerNote =
-        `${spend.rows} ledger row(s): measured ${spend.measuredUsd}, ` +
-        `reserved ${spend.reservedUsd}`;
+      ledgerNote = formatCommittedSpend(spend);
     } catch (error) {
       console.error(
         `database: ${redactSecrets(error instanceof Error ? error.message : String(error))}`,

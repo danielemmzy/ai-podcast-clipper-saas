@@ -96,6 +96,27 @@ export function formatMoney(money: Money): string {
 }
 
 /**
+ * `12.34` or `12.345678` — the machine-readable counterpart of `formatMoney`.
+ *
+ * Two renderings of one amount existed and only one of them could be read back:
+ * `formatMoney` emits `$0`, which `usd()` correctly refuses, so a display string
+ * that crossed back into the calculation path became a crash instead of a number.
+ * This emits a bare decimal in micro-dollars, by integer division on the micro
+ * count and never a float, so `usd(formatDecimal(x))` is `x` for every
+ * representable amount. Use `formatMoney` for anything a human reads.
+ *
+ * Always six fraction digits: that is the full precision the type carries, and
+ * `usd()` accepts it unchanged, so the round trip cannot round.
+ */
+export function formatDecimal(money: Money): string {
+  const negative = money.micros < 0;
+  const micros = Math.abs(money.micros);
+  const whole = Math.floor(micros / MICROS_PER_USD);
+  const fraction = String(micros % MICROS_PER_USD).padStart(6, "0");
+  return `${negative ? "-" : ""}${whole}.${fraction}`;
+}
+
+/**
  * Round to the database's four decimal places, half away from zero.
  *
  * Used when a value leaves the exact world (a persisted `Decimal(10,4)`) so the

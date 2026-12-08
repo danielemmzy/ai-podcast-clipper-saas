@@ -18,10 +18,11 @@ import {
   type BudgetInput,
   type BudgetReport,
 } from "../lib/pipeline/billing.ts";
-import { formatMoney, usd } from "../lib/pipeline/money.ts";
+import { formatDecimal, formatMoney, usd } from "../lib/pipeline/money.ts";
 import { MODAL_PROVIDER, MODAL_RESERVATION_PROVIDER } from "./modal-store.ts";
 
 export interface CommittedSpend {
+  /** Bare decimals in micro-dollars — what `usd()` accepts. Never `$`-prefixed. */
   measuredUsd: string;
   reservedUsd: string;
   committedUsd: string;
@@ -34,6 +35,13 @@ export interface CommittedSpend {
  *
  * Missing rows are zero, not an error: an untouched period legitimately has no
  * ledger row, and a diagnostic should say "$0.00" rather than refuse.
+ *
+ * The three amounts are returned as **machine-readable** decimals, because
+ * `committedUsd` is fed straight back into `budgetInputFromEnv` and then into
+ * `usd()` by `assessBudget`. They used to be `formatMoney` output, so an empty
+ * period produced `"$0"`, `usd()` refused it, and the gate reported
+ * `committed-invalid` — a formatting choice becoming a spending-gate failure.
+ * Display rendering lives in `formatCommittedSpend`; calculation never sees it.
  */
 export async function readCommittedSpend(
   db: PrismaClient,
@@ -56,12 +64,22 @@ export async function readCommittedSpend(
   }
 
   return {
-    measuredUsd: formatMoney({ micros: measured }),
-    reservedUsd: formatMoney({ micros: reserved }),
-    committedUsd: formatMoney({ micros: measured + reserved }),
+    measuredUsd: formatDecimal({ micros: measured }),
+    reservedUsd: formatDecimal({ micros: reserved }),
+    committedUsd: formatDecimal({ micros: measured + reserved }),
     periodStartIso: periodStart.toISOString(),
     rows: rows.length,
   };
+}
+
+/**
+ * Human-readable rendering of the ledger note. The only place a committed-spend
+ * amount is allowed to acquire a currency symbol.
+ */
+export function formatCommittedSpend(spend: CommittedSpend): string {
+  const measured = formatMoney(usd(spend.measuredUsd));
+  const reserved = formatMoney(usd(spend.reservedUsd));
+  return `${spend.rows} ledger row(s): measured ${measured}, reserved ${reserved}`;
 }
 
 /**
