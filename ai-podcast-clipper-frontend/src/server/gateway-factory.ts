@@ -16,35 +16,41 @@
  * cannot transcribe.
  */
 
-import { env } from "~/env";
-
 import { FakeGateway } from "./fake-gateway";
 import { GatewayUnavailableError } from "./gateway";
 import type { WorkerGateway } from "./gateway";
 import { createHttpGateway } from "./http-gateway";
 import { withReadiness } from "./readiness";
+import { requireWorkerConfig, WorkerConfigError } from "./worker-config";
 
 let cached: WorkerGateway | null = null;
 
 export function resolveWorkerGateway(): WorkerGateway {
   if (cached !== null) return cached;
 
-  if (env.WORKER_GATEWAY === "fake") {
+  // One validator decides. A bad value is a configuration error, not a reason
+  // to fall back to the fake worker.
+  let config;
+  try {
+    config = requireWorkerConfig();
+  } catch (error) {
+    if (error instanceof WorkerConfigError) {
+      throw new GatewayUnavailableError(
+        `${error.problem.code}: ${error.problem.message}`,
+      );
+    }
+    throw error;
+  }
+
+  if (config.mode === "fake") {
     cached = new FakeGateway();
     return cached;
   }
 
-  if (env.WORKER_GATEWAY === "http") {
-    if (env.WORKER_URL === undefined || env.WORKER_URL.trim() === "") {
-      throw new GatewayUnavailableError(
-        "WORKER_GATEWAY=http requires WORKER_URL (the Modal web endpoint). " +
-          "Set it, or use WORKER_GATEWAY=fake for offline development.",
-      );
-    }
-
+  if (config.mode === "http") {
     const client = createHttpGateway({
-      baseUrl: env.WORKER_URL,
-      ...(env.WORKER_TOKEN === undefined ? {} : { token: env.WORKER_TOKEN }),
+      baseUrl: config.baseUrl,
+      ...(config.token === undefined ? {} : { token: config.token }),
     });
 
     cached = withReadiness(client);
@@ -52,8 +58,8 @@ export function resolveWorkerGateway(): WorkerGateway {
   }
 
   throw new GatewayUnavailableError(
-    "no worker client is configured. Set WORKER_GATEWAY=http with WORKER_URL, " +
-      "or WORKER_GATEWAY=fake only for offline development.",
+    "no worker client is configured. Set WORKER_GATEWAY=http with WORKER_URL " +
+      "and WORKER_TOKEN, or WORKER_GATEWAY=fake only for offline development.",
   );
 }
 

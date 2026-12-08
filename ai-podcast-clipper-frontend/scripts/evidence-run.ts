@@ -32,9 +32,16 @@ import { PrismaClient } from "@prisma/client";
 
 import { EVIDENCE_MAX_DURATION_SEC } from "../src/lib/pipeline/evidence-run.ts";
 import { parseEvidenceManifest } from "../src/lib/pipeline/evidence-run.ts";
-import { preflightEvidence, runEvidenceOnce } from "../src/server/evidence-run.ts";
+import {
+  preflightEvidence,
+  runEvidenceOnce,
+} from "../src/server/evidence-run.ts";
 import type { EvidenceRunResult } from "../src/server/evidence-run.ts";
 import { createHttpGateway } from "../src/server/http-gateway.ts";
+import {
+  resolveWorkerConfig,
+  workerEnvFromProcess,
+} from "../src/lib/pipeline/worker-config.ts";
 
 const DEFAULT_MANIFEST = "../docs/evidence/first60.json";
 
@@ -114,17 +121,6 @@ function parseArgs(argv: string[]): Options {
   };
 }
 
-function requireString(name: string): string {
-  const value = process.env[name];
-  if (value === undefined || value.trim() === "") {
-    throw new Error(
-      `${name} is required. Set it in the environment or .env.local; refusing ` +
-        "rather than guessing a worker or a credit period.",
-    );
-  }
-  return value.trim();
-}
-
 function optionalCap(): number | undefined {
   const raw = process.env.MODAL_MONTHLY_CAP_USD;
   if (raw === undefined || raw.trim() === "") return undefined;
@@ -154,8 +150,12 @@ function printHealth(result: EvidenceRunResult): void {
   console.log(`  ffmpeg:        ${health.ffmpeg}`);
   console.log(`  ffprobe:       ${health.ffprobe}`);
   console.log(`  diskFreeMb:    ${health.diskFreeMb}`);
-  console.log(`  ready:         ${String(health.ready)} (not required for evidence)`);
-  console.log(`  asrRemote:     ${String(health.asrRemote)} (not required for evidence)`);
+  console.log(
+    `  ready:         ${String(health.ready)} (not required for evidence)`,
+  );
+  console.log(
+    `  asrRemote:     ${String(health.asrRemote)} (not required for evidence)`,
+  );
   console.log(
     `  pipeline:      ${health.pipeline === undefined ? "(missing)" : JSON.stringify(health.pipeline)} (not required for evidence)`,
   );
@@ -191,8 +191,12 @@ function printReport(result: EvidenceRunResult): void {
     console.log(`  runId:      ${result.report.runId ?? "(none)"}`);
     console.log(`  polls:      ${result.report.polls}`);
     console.log(`  adopted:    ${String(result.report.adopted ?? false)}`);
-    console.log(`  measured$:  ${String(result.report.measuredUsd ?? "(none)")}`);
-    console.log(`  slowSteps:  ${result.report.slowSteps.join(", ") || "(none)"}`);
+    console.log(
+      `  measured$:  ${String(result.report.measuredUsd ?? "(none)")}`,
+    );
+    console.log(
+      `  slowSteps:  ${result.report.slowSteps.join(", ") || "(none)"}`,
+    );
     if (result.report.error !== undefined) {
       console.log(`  error:      ${result.report.error}`);
     }
@@ -220,7 +224,9 @@ async function main(): Promise<number> {
     const text = await readFile(manifestPath, "utf8");
     manifest = parseEvidenceManifest(JSON.parse(text));
   } catch (error) {
-    console.error(`manifest: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(
+      `manifest: ${error instanceof Error ? error.message : String(error)}`,
+    );
     return 2;
   }
 
@@ -237,22 +243,32 @@ async function main(): Promise<number> {
   let dashboardRemainingUsd: number | undefined;
   let protectedReserveUsd: number | undefined;
   try {
-    const mode = requireString("WORKER_GATEWAY");
-    if (mode !== "http") {
+    // The same validator the application uses, so the CLI cannot disagree with
+    // the app about what a usable worker configuration is.
+    const resolved = resolveWorkerConfig(workerEnvFromProcess());
+    if (!resolved.ok) {
       throw new Error(
-        `WORKER_GATEWAY is ${JSON.stringify(mode)}; the evidence path requires ` +
-          "the real worker (http). There is deliberately no fake fallback.",
+        `${resolved.problem.code}: ${resolved.problem.message} ` +
+          "Refusing rather than guessing a worker or a credit period.",
       );
     }
-    workerUrl = requireString("WORKER_URL");
-    workerToken = requireString("WORKER_TOKEN");
+    if (resolved.config.mode !== "http") {
+      throw new Error(
+        `WORKER_GATEWAY is ${JSON.stringify(resolved.config.mode)}; the evidence ` +
+          "path requires the real worker (http). There is deliberately no fake fallback.",
+      );
+    }
+    workerUrl = resolved.config.baseUrl;
+    workerToken = resolved.config.token ?? "";
     capUsd = optionalCap();
     dashboardRemainingUsd =
       options.dashboardRemainingUsd ??
       optionalNumber("MODAL_DASHBOARD_REMAINING_USD");
     protectedReserveUsd = optionalNumber("MODAL_PROTECTED_RESERVE_USD");
   } catch (error) {
-    console.error(`config: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(
+      `config: ${error instanceof Error ? error.message : String(error)}`,
+    );
     return 2;
   }
 
@@ -287,7 +303,9 @@ async function main(): Promise<number> {
   try {
     if (!options.execute) {
       console.log("");
-      console.log("mode: DRY RUN — no claim, no approval consumption, no /v1/scan");
+      console.log(
+        "mode: DRY RUN — no claim, no approval consumption, no /v1/scan",
+      );
       const preflight = await preflightEvidence({
         db,
         gateway,
@@ -346,6 +364,8 @@ main()
     process.exitCode = code;
   })
   .catch((error: unknown) => {
-    console.error(`unexpected: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(
+      `unexpected: ${error instanceof Error ? error.message : String(error)}`,
+    );
     process.exitCode = 1;
   });

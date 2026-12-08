@@ -36,13 +36,13 @@ import type {
   ScanChunkRequest,
   SourceMeta,
 } from "../lib/contracts.ts";
-import {
-  GatewayRejectedError,
-  GatewayUnavailableError,
-} from "./gateway.ts";
+import { GatewayRejectedError, GatewayUnavailableError } from "./gateway.ts";
 import type { WorkerGateway } from "./gateway.ts";
+import { redactSecrets } from "../lib/pipeline/worker-config.ts";
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+/** Reading the body is separately bounded: a worker that sends headers then stalls must not hang a request. */
+export const DEFAULT_BODY_TIMEOUT_MS = 5_000;
 
 export interface HttpGatewayOptions {
   /** e.g. `https://workspace--worker.modal.run` */
@@ -50,6 +50,7 @@ export interface HttpGatewayOptions {
   /** Bearer token for the worker's own auth, when it has one. */
   token?: string;
   requestTimeoutMs?: number;
+  bodyTimeoutMs?: number;
   /** Injected by tests; defaults to global fetch. */
   fetchFn?: typeof fetch;
 }
@@ -63,6 +64,7 @@ export class HttpWorkerGateway implements WorkerGateway {
   private readonly baseUrl: string;
   private readonly token: string | undefined;
   private readonly timeoutMs: number;
+  private readonly bodyTimeoutMs: number;
   private readonly fetchFn: typeof fetch;
 
   constructor(options: HttpGatewayOptions) {
@@ -71,36 +73,60 @@ export class HttpWorkerGateway implements WorkerGateway {
       throw new GatewayUnavailableError("worker base URL is empty");
     }
     if (!/^https?:\/\//.test(base)) {
-      throw new GatewayUnavailableError(`worker base URL must be http(s): ${base}`);
+      throw new GatewayUnavailableError(
+        `worker base URL must be http(s): ${base}`,
+      );
     }
     this.baseUrl = base;
     this.token = options.token;
     this.timeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.bodyTimeoutMs = options.bodyTimeoutMs ?? DEFAULT_BODY_TIMEOUT_MS;
     this.fetchFn = options.fetchFn ?? fetch;
   }
 
   async probe(request: ProbeRequest): Promise<SourceMeta> {
-    const body = parseResponse<ProbeRequest>(ProbeRequestSchema, request, "probe request");
+    const body = parseResponse<ProbeRequest>(
+      ProbeRequestSchema,
+      request,
+      "probe request",
+    );
     const payload = await this.call("POST", "/v1/probe", body);
-    return parseResponse<SourceMeta>(SourceMetaSchema, payload, "probe response");
+    return parseResponse<SourceMeta>(
+      SourceMetaSchema,
+      payload,
+      "probe response",
+    );
   }
 
   async scanChunk(request: ScanChunkRequest, key: string): Promise<RunHandle> {
     const idempotencyKey = IdempotencyKeySchema.parse(key);
-    const body = parseResponse<ScanChunkRequest>(ScanChunkRequestSchema, request, "scan request");
+    const body = parseResponse<ScanChunkRequest>(
+      ScanChunkRequestSchema,
+      request,
+      "scan request",
+    );
     const payload = await this.call("POST", "/v1/scan", body, {
       "Idempotency-Key": idempotencyKey,
     });
-    return parseResponse<RunHandle>(RunHandleSchema, payload, "scan dispatch response");
+    return parseResponse<RunHandle>(
+      RunHandleSchema,
+      payload,
+      "scan dispatch response",
+    );
   }
 
   async getRun(runId: string): Promise<RunHandle> {
-    if (runId.trim() === "") throw new GatewayRejectedError(400, "empty run id");
+    if (runId.trim() === "")
+      throw new GatewayRejectedError(400, "empty run id");
     const payload = await this.call(
       "GET",
       `/v1/runs/${encodeURIComponent(runId)}`,
     );
-    return parseResponse<RunHandle>(RunHandleSchema, payload, "run status response");
+    return parseResponse<RunHandle>(
+      RunHandleSchema,
+      payload,
+      "run status response",
+    );
   }
 
   /**
@@ -128,7 +154,8 @@ export class HttpWorkerGateway implements WorkerGateway {
   }
 
   async cancelRun(runId: string): Promise<void> {
-    if (runId.trim() === "") throw new GatewayRejectedError(400, "empty run id");
+    if (runId.trim() === "")
+      throw new GatewayRejectedError(400, "empty run id");
     await this.call("POST", `/v1/runs/${encodeURIComponent(runId)}/cancel`);
   }
 
@@ -159,7 +186,8 @@ export class HttpWorkerGateway implements WorkerGateway {
       accept: "application/json",
       ...extraHeaders,
     };
-    if (this.token !== undefined) headers.authorization = `Bearer ${this.token}`;
+    if (this.token !== undefined)
+      headers.authorization = `Bearer ${this.token}`;
     if (body !== undefined) headers["content-type"] = "application/json";
 
     let response: Response;
@@ -187,17 +215,30 @@ export class HttpWorkerGateway implements WorkerGateway {
     if (response.status >= 400 && response.status < 500) {
       throw new GatewayRejectedError(
         response.status,
-        await readErrorDetail(response),
+        await readErrorDetail(response, this.bodyTimeoutMs),
       );
     }
     if (response.status >= 500) {
       throw new GatewayUnavailableError(
-        `${method} ${path} returned ${response.status}: ${await readErrorDetail(response)}`,
+        `${method} ${path} returned ${response.status}: ${await readErrorDetail(response, this.bodyTimeoutMs)}`,
       );
     }
     if (response.status === 204) return null;
 
-    const text = await response.text().catch(() => "");
+    // Headers arriving is not the response arriving: a stalled body is bounded
+    // separately so one hung worker cannot hold a poll open forever.
+    let text: string;
+    try {
+      text = await withTimeout(
+        response.text().catch(() => ""),
+        this.bodyTimeoutMs,
+        `${method} ${path} response body`,
+      );
+    } catch (error) {
+      throw new GatewayUnavailableError(
+        `${method} ${path} did not complete: ${describeTransport(error)}`,
+      );
+    }
     if (text.trim() === "") {
       throw new GatewayUnavailableError(
         `${method} ${path} returned ${response.status} with an empty body`,
@@ -234,22 +275,59 @@ function parseResponse<T>(
     const issues = result.error.issues
       .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
       .join("; ");
-    throw new Error(`${label} failed validation - ${issues}`);
+    // A 200 that does not match the contract is a worker failure, not a bug in
+    // the caller: the workflow retries it, and an operator sees "failed
+    // validation" rather than an opaque Error.
+    throw new GatewayUnavailableError(`${label} failed validation - ${issues}`);
   }
   return result.data as T;
 }
 
-async function readErrorDetail(response: Response): Promise<string> {
-  const text = await response.text().catch(() => "");
-  if (text.trim() === "") return `HTTP ${response.status}`;
+/** Bound a promise that the platform gives no abort handle for. */
+async function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  label: string,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${label} timed out after ${ms} ms`)),
+          ms,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function readErrorDetail(
+  response: Response,
+  bodyTimeoutMs = DEFAULT_BODY_TIMEOUT_MS,
+): Promise<string> {
+  const text = (
+    await withTimeout(
+      response.text().catch(() => ""),
+      bodyTimeoutMs,
+      `HTTP ${response.status} response body`,
+    )
+  ).trim();
+  if (text === "") return `HTTP ${response.status}`;
   try {
     const parsed = JSON.parse(text) as WorkerErrorBody;
     const detail = parsed.error ?? parsed.detail;
-    if (typeof detail === "string" && detail.trim() !== "") return detail;
+    if (typeof detail === "string" && detail.trim() !== "") {
+      // A worker that echoes the request must not put a token in our log.
+      return redactSecrets(detail).slice(0, 300);
+    }
   } catch {
     // Not JSON; fall through to the raw text.
   }
-  return text.slice(0, 300);
+  return redactSecrets(text.slice(0, 300));
 }
 
 function describeTransport(error: unknown): string {
