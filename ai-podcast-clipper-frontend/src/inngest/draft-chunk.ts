@@ -23,6 +23,7 @@ import {
   createChatEvidenceService,
   createS3ChatEvidenceObjects,
 } from "~/server/chat-evidence";
+import { createPrismaGeminiUsageStore } from "~/server/gemini-usage-store";
 import { createProductionSourceRegistry } from "~/server/source-registry";
 import {
   createAppDraftService,
@@ -77,6 +78,11 @@ export const draftChunk = inngest.createFunction(
             consented: env.GEMINI_ANALYSIS_CONSENT,
           },
           loadChat: (chunkId) => chat.loadChunkChat(chunkId),
+          // Every Gemini call is written to the ledger before the draft is
+          // returned, so a source's free-tier consumption is visible even when
+          // the model proposes nothing.
+          onUsage: (usage) =>
+            createPrismaGeminiUsageStore(db).record(usage).then(() => undefined),
         });
       } catch (error) {
         if (error instanceof DiscoveryUnconfiguredError) {

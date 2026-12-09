@@ -141,6 +141,23 @@ export interface DiscoveryOutcome {
   notes?: string;
   /** Valid candidates beyond the per-chunk cap, kept for the audit trail. */
   dropped: CandidateDraft[];
+  /** Token usage the provider reported for this call, when it reported any. */
+  usage?: DiscoveryUsage;
+}
+
+/**
+ * What Gemini reported consuming for one call.
+ *
+ * Free-tier spend is $0, but the *usage* is what tells an operator how close the
+ * daily quota is and what a 7 h source actually costs in requests. Token counts
+ * are the provider's own figures, never an estimate of ours.
+ */
+export interface DiscoveryUsage {
+  model: string;
+  chunkId: string;
+  promptTokens: number;
+  candidateTokens: number;
+  totalTokens: number;
 }
 
 export interface DiscoveryClientOptions {
@@ -148,6 +165,12 @@ export interface DiscoveryClientOptions {
   /** Defaults to the single free-tier model; no fallback exists. */
   model?: string;
   fetchImpl: DiscoveryFetch;
+  /**
+   * Called once per successful response with the provider's own usage figures.
+   * A recorder that throws is ignored: accounting must never fail a draft that
+   * has already been paid for.
+   */
+  onUsage?: (usage: DiscoveryUsage) => void | Promise<void>;
 }
 
 export interface DiscoveryClient {
@@ -437,6 +460,47 @@ function extractModelText(body: string): string {
   return text;
 }
 
+/**
+ * Read `usageMetadata` from a generateContent envelope.
+ *
+ * Tolerant by design: an absent or malformed block yields `null` rather than
+ * failing a response whose candidates are otherwise valid. The counts are only
+ * ever taken from the provider; nothing here estimates.
+ */
+export function readUsageMetadata(
+  body: string,
+): { promptTokens: number; candidateTokens: number; totalTokens: number } | null {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(body) as unknown;
+  } catch {
+    return null;
+  }
+  if (typeof payload !== "object" || payload === null) return null;
+  const metadata = (payload as { usageMetadata?: unknown }).usageMetadata;
+  if (typeof metadata !== "object" || metadata === null) return null;
+
+  const record = metadata as {
+    promptTokenCount?: unknown;
+    candidatesTokenCount?: unknown;
+    totalTokenCount?: unknown;
+  };
+  const count = (value: unknown): number =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0
+      ? Math.round(value)
+      : 0;
+
+  const promptTokens = count(record.promptTokenCount);
+  const candidateTokens = count(record.candidatesTokenCount);
+  const reportedTotal = count(record.totalTokenCount);
+  const totalTokens = reportedTotal > 0 ? reportedTotal : promptTokens + candidateTokens;
+
+  if (promptTokens === 0 && candidateTokens === 0 && totalTokens === 0) {
+    return null;
+  }
+  return { promptTokens, candidateTokens, totalTokens };
+}
+
 export function createDiscoveryClient(
   options: DiscoveryClientOptions,
 ): DiscoveryClient {
@@ -512,12 +576,36 @@ export function createDiscoveryClient(
         extractModelText(responseBody),
         context,
       );
+
+      // Usage is recorded before the outcome is returned and before any later
+      // refusal (an empty proposal is still a paid request). A recorder failure
+      // is swallowed: the call already happened and the draft must not fail.
+      const tokens = readUsageMetadata(responseBody);
+      const usage: DiscoveryUsage | undefined =
+        tokens === null
+          ? undefined
+          : {
+              model,
+              chunkId: context.chunkId,
+              promptTokens: tokens.promptTokens,
+              candidateTokens: tokens.candidateTokens,
+              totalTokens: tokens.totalTokens,
+            };
+      if (usage !== undefined && options.onUsage !== undefined) {
+        try {
+          await options.onUsage(usage);
+        } catch {
+          // Accounting is observable, never load-bearing.
+        }
+      }
+
       return {
         chunkId: context.chunkId,
         model,
         candidates: parsed.candidates,
         dropped: parsed.dropped,
         ...(parsed.notes === undefined ? {} : { notes: parsed.notes }),
+        ...(usage === undefined ? {} : { usage }),
       };
     },
   };

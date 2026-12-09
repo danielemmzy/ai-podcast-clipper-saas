@@ -16,6 +16,7 @@ import { createDiscoveryClient } from "../lib/pipeline/discovery.ts";
 import type {
   DiscoveryClient,
   DiscoveryFetch,
+  DiscoveryUsage,
 } from "../lib/pipeline/discovery.ts";
 import { createPrismaCandidateStore } from "./candidate-store.ts";
 import type { DraftService, ObjectReader } from "./draft-service.ts";
@@ -66,6 +67,7 @@ export class DiscoveryUnconfiguredError extends Error {
 export function resolveDiscoveryClient(
   environment: DiscoveryEnv,
   fetchImpl: DiscoveryFetch,
+  onUsage?: (usage: DiscoveryUsage) => void | Promise<void>,
 ): DiscoveryClient {
   if (!environment.consented) {
     throw new DiscoveryUnconfiguredError(
@@ -82,7 +84,11 @@ export function resolveDiscoveryClient(
         "substituted.",
     );
   }
-  return createDiscoveryClient({ apiKey, fetchImpl });
+  return createDiscoveryClient({
+    apiKey,
+    fetchImpl,
+    ...(onUsage === undefined ? {} : { onUsage }),
+  });
 }
 
 /** The global `fetch` as the client's injected port. */
@@ -96,12 +102,15 @@ export function createAppDraftService(options: {
   client?: DiscoveryClient;
   /** Stored Twitch chat evidence, when the caller has a chat service wired. */
   loadChat?: (chunkId: string) => Promise<readonly ChatBucket[] | null>;
+  /** Token accounting for the Gemini call this run will make. */
+  onUsage?: (usage: DiscoveryUsage) => void | Promise<void>;
 }): DraftService {
   const client =
     options.client ??
     resolveDiscoveryClient(
       options.environment,
       options.fetchImpl ?? discoveryFetch,
+      options.onUsage,
     );
   const candidateStore = createPrismaCandidateStore(options.db);
 

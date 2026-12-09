@@ -206,3 +206,22 @@ export function decideAfterFailure(context: FailureContext): FailureAction {
     delayMs: Math.min(15 * 60 * 1_000, 30_000 * 4 ** (context.attempt - 1)),
   };
 }
+
+/**
+ * The ledger period for a provider that has no operator-supplied anchor.
+ *
+ * Modal's period comes from the billing dashboard and is stored in
+ * `MODAL_CREDIT_PERIOD_START`; Gemini's free tier has no such dashboard value,
+ * so the honest unit is the UTC calendar month. Deriving it the same way
+ * everywhere (never `new Date(y, m, 1)`, which is local midnight) keeps a
+ * ledger row from drifting with a machine's timezone.
+ */
+export function utcMonthStart(nowMs: number): Date {
+  if (!Number.isFinite(nowMs)) {
+    throw new RangeError(`nowMs must be finite, got ${nowMs}`);
+  }
+  const now = new Date(nowMs);
+  return new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0),
+  );
+}

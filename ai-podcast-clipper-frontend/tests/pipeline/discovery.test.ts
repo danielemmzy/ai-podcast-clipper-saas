@@ -16,6 +16,7 @@ import {
   buildDiscoveryPrompt,
   createDiscoveryClient,
   parseDiscoveryText,
+  readUsageMetadata,
   remainingSourceCapacity,
 } from "../../src/lib/pipeline/discovery.ts";
 import type {
@@ -383,4 +384,138 @@ test("the per-source cap is enforced before an insert", () => {
   );
   assert.equal(remainingSourceCapacity(MAX_CANDIDATES_PER_SOURCE - 3), 3);
   assert.equal(remainingSourceCapacity(MAX_CANDIDATES_PER_SOURCE + 1), 0);
+});
+
+/* ----------------------------------------------------------------- usage */
+
+function envelopeWithUsage(
+  text: string,
+  usageMetadata: Record<string, unknown>,
+): string {
+  return JSON.stringify({
+    candidates: [{ content: { parts: [{ text }] } }],
+    usageMetadata,
+  });
+}
+
+test("readUsageMetadata takes the provider's own figures", () => {
+  assert.deepEqual(
+    readUsageMetadata(
+      envelopeWithUsage("{}", {
+        promptTokenCount: 1_200,
+        candidatesTokenCount: 180,
+        totalTokenCount: 1_380,
+      }),
+    ),
+    { promptTokens: 1_200, candidateTokens: 180, totalTokens: 1_380 },
+  );
+});
+
+test("readUsageMetadata sums when only the parts are reported", () => {
+  assert.deepEqual(
+    readUsageMetadata(
+      envelopeWithUsage("{}", { promptTokenCount: 10, candidatesTokenCount: 5 }),
+    ),
+    { promptTokens: 10, candidateTokens: 5, totalTokens: 15 },
+  );
+});
+
+test("readUsageMetadata reports nothing rather than inventing zeros", () => {
+  assert.equal(readUsageMetadata("not json"), null);
+  assert.equal(readUsageMetadata(JSON.stringify({ candidates: [] })), null);
+  assert.equal(readUsageMetadata(envelopeWithUsage("{}", {})), null);
+  assert.equal(
+    readUsageMetadata(envelopeWithUsage("{}", { promptTokenCount: "many" })),
+    null,
+  );
+  assert.equal(
+    readUsageMetadata(envelopeWithUsage("{}", { promptTokenCount: -5 })),
+    null,
+  );
+});
+
+test("a successful call reports usage once, with the model and chunk", async () => {
+  const fake = harness([
+    {
+      body: envelopeWithUsage(modelText([candidate(610, 0.8)]), {
+        promptTokenCount: 900,
+        candidatesTokenCount: 120,
+        totalTokenCount: 1_020,
+      }),
+    },
+  ]);
+  const seen: unknown[] = [];
+  const client = createDiscoveryClient({
+    apiKey: "test-key",
+    fetchImpl: fake.fetchImpl,
+    onUsage: (usage) => {
+      seen.push(usage);
+    },
+  });
+
+  const outcome = await client.discover(CONTEXT);
+
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0], {
+    model: "gemini-2.5-flash",
+    chunkId: "chunk-1",
+    promptTokens: 900,
+    candidateTokens: 120,
+    totalTokens: 1_020,
+  });
+  assert.deepEqual(outcome.usage, seen[0]);
+});
+
+test("no usage block means no accounting call and no invented usage", async () => {
+  const fake = harness([{ body: envelope(modelText([candidate(610, 0.8)])) }]);
+  const seen: unknown[] = [];
+  const client = createDiscoveryClient({
+    apiKey: "test-key",
+    fetchImpl: fake.fetchImpl,
+    onUsage: (usage) => {
+      seen.push(usage);
+    },
+  });
+
+  const outcome = await client.discover(CONTEXT);
+  assert.equal(seen.length, 0);
+  assert.equal(outcome.usage, undefined);
+});
+
+test("a recorder that throws never fails a successful call", async () => {
+  const fake = harness([
+    {
+      body: envelopeWithUsage(modelText([candidate(610, 0.8)]), {
+        promptTokenCount: 10,
+        candidatesTokenCount: 2,
+      }),
+    },
+  ]);
+  const client = createDiscoveryClient({
+    apiKey: "test-key",
+    fetchImpl: fake.fetchImpl,
+    onUsage: () => {
+      throw new Error("the ledger is down");
+    },
+  });
+
+  const outcome = await client.discover(CONTEXT);
+  assert.equal(outcome.candidates.length, 1);
+});
+
+test("a quota refusal records no usage: the call was not billed", async () => {
+  const fake = harness([
+    { status: 429, body: "quota", headers: { "retry-after": "9" } },
+  ]);
+  const seen: unknown[] = [];
+  const client = createDiscoveryClient({
+    apiKey: "test-key",
+    fetchImpl: fake.fetchImpl,
+    onUsage: (usage) => {
+      seen.push(usage);
+    },
+  });
+
+  await assert.rejects(() => client.discover(CONTEXT), QuotaExhaustedError);
+  assert.equal(seen.length, 0);
 });

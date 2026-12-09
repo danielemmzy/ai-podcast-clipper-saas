@@ -436,6 +436,64 @@ describe("discovery wiring", () => {
     assert.equal(client.model, "gemini-2.5-flash");
     assert.equal(client.exhausted, false);
   });
+
+  it("forwards the usage recorder into the client", async () => {
+    const body = JSON.stringify({
+      candidates: [
+        {
+          content: {
+            parts: [
+              {
+                text: JSON.stringify({
+                  candidates: [
+                    {
+                      startSec: CHUNK_START + 60,
+                      endSec: CHUNK_START + 90,
+                      hook: "the turn",
+                      title: "The turn",
+                      description: "A self-contained story.",
+                      category: "dramatic",
+                      signals: {
+                        transcript: 0.8,
+                        audio: 0.8,
+                        visual: 0.3,
+                        chat: 0,
+                        modelConfidence: 0.8,
+                      },
+                      confidence: 0.8,
+                      evidence: { transcript: "and then" },
+                    },
+                  ],
+                }),
+              },
+            ],
+          },
+        },
+      ],
+      usageMetadata: { promptTokenCount: 700, candidatesTokenCount: 90 },
+    });
+
+    const seen: number[] = [];
+    const client = resolveDiscoveryClient(
+      { apiKey: "key", consented: true },
+      async () => new Response(body, { status: 200 }),
+      (usage) => {
+        seen.push(usage.totalTokens);
+      },
+    );
+
+    await client.discover({
+      chunkId: "chunk-1",
+      startSec: CHUNK_START,
+      endSec: CHUNK_END,
+      durationSec: 7_200,
+      transcript: "[00:10:00] and then everything changed.",
+      minClipSec: 20,
+      maxClipSec: 45,
+    });
+
+    assert.deepEqual(seen, [790]);
+  });
 });
 
 describe("s3 object reader", () => {
