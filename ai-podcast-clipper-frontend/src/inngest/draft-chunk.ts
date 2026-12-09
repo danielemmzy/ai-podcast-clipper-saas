@@ -24,6 +24,7 @@ import {
   createS3ChatEvidenceObjects,
 } from "~/server/chat-evidence";
 import { createPrismaGeminiUsageStore } from "~/server/gemini-usage-store";
+import { log } from "~/server/log";
 import { createProductionSourceRegistry } from "~/server/source-registry";
 import {
   createAppDraftService,
@@ -88,6 +89,11 @@ export const draftChunk = inngest.createFunction(
         if (error instanceof DiscoveryUnconfiguredError) {
           // A configuration refusal is not a transient failure: retrying would
           // burn attempts and change nothing. Report it and stop.
+          log.warn({
+            event: "draft.unconfigured",
+            chunkId,
+            fields: { code: error.code },
+          });
           return {
             chunkId,
             ok: false as const,
@@ -100,6 +106,15 @@ export const draftChunk = inngest.createFunction(
 
       const outcome = await service.draftChunk(chunkId);
       if (outcome.ok) {
+        log.info({
+          event: "draft.completed",
+          chunkId,
+          sourceId: outcome.value.sourceId,
+          fields: {
+            accepted: outcome.value.accepted,
+            model: outcome.value.model,
+          },
+        });
         // A draft that finished may have been the source's last one. Ask for the
         // trim only when nothing is still owed, so the review shortlist is not
         // computed twice.
@@ -114,6 +129,11 @@ export const draftChunk = inngest.createFunction(
       }
 
       if (outcome.code === "QUOTA_EXHAUSTED") {
+        log.warn({
+          event: "draft.quota-exhausted",
+          chunkId,
+          fields: { code: outcome.code },
+        });
         return {
           chunkId,
           ok: false as const,
@@ -123,6 +143,11 @@ export const draftChunk = inngest.createFunction(
         };
       }
       if (outcome.code === "NO_CANDIDATES") {
+        log.info({
+          event: "draft.no-candidates",
+          chunkId,
+          fields: { code: outcome.code },
+        });
         // An honest empty result: the chunk had no self-contained moment. It is
         // still finished, so the source may now be complete enough to trim.
         const draftOwner = await db.chunk.findUnique({
@@ -145,6 +170,12 @@ export const draftChunk = inngest.createFunction(
           message: outcome.message,
         };
       }
+      log.error({
+        event: "draft.failed",
+        chunkId,
+        fields: { code: outcome.code },
+        error: outcome.message,
+      });
       throw new Error(outcome.message);
     });
   },

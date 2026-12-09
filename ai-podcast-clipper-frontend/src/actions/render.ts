@@ -30,6 +30,7 @@ import {
   createS3ObjectStore,
 } from "~/server/artifact-adapters";
 import { db } from "~/server/db";
+import { log } from "~/server/log";
 import { renderClip } from "~/server/render";
 import { createPrismaRenderQueueStore } from "~/server/render-queue-store";
 import {
@@ -258,6 +259,20 @@ export async function enqueueRender(
   sweepStaleTempQuietly();
   const result = await renderService.enqueue({ candidateId, userId });
 
+  // One line per enqueue: an approval that produced no job is otherwise
+  // invisible until someone notices a clip is missing.
+  if (result.ok) {
+    log.info({
+      event: "render.enqueued",
+      fields: { candidateId, jobId: result.jobId },
+    });
+  } else {
+    log.warn({
+      event: "render.refused",
+      fields: { candidateId, code: result.code },
+    });
+  }
+
   if (result.ok) {
     const candidate = await db.candidate.findFirst({
       where: { id: candidateId, source: { userId } },
@@ -294,6 +309,18 @@ export async function runRenderQueue(
 
   sweepStaleTempQuietly();
   const result = await renderService.drain(limit);
+
+  if (result.ok) {
+    log.info({
+      event: "render.queue-drained",
+      fields: { results: result.results.length },
+    });
+  } else {
+    log.warn({
+      event: "render.queue-refused",
+      fields: { code: result.code },
+    });
+  }
 
   if (result.ok) {
     revalidatePath("/dashboard");

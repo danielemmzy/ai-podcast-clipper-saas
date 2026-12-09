@@ -25,6 +25,7 @@ import {
   createChatEvidenceService,
   createS3ChatEvidenceObjects,
 } from "~/server/chat-evidence";
+import { log } from "~/server/log";
 import { s3Bucket, s3Client } from "~/server/s3";
 import { createProductionSourceRegistry } from "~/server/source-registry";
 import { resolveWorkerGateway } from "~/server/gateway-factory";
@@ -102,6 +103,39 @@ export const scanChunk = inngest.createFunction(
       ...(approvalId === undefined ? {} : { approvalId }),
     });
 
+    // One line per chunk attempt, so a failed source can be traced without a
+    // database query. The report carries no credential: outcome, run id and a
+    // redacted error only.
+    const logFields = {
+      outcome: report.outcome,
+      polls: report.polls,
+      adopted: report.adopted ?? false,
+      measuredUsd: report.measuredUsd ?? null,
+      chunkStatus: report.chunkStatus ?? null,
+      slowSteps: report.slowSteps.length,
+    };
+    if (report.outcome === "completed") {
+      log.info({
+        event: "chunk.completed",
+        chunkId,
+        sourceId: report.sourceId ?? null,
+        runId: report.runId,
+        fields: logFields,
+      });
+    } else {
+      log.warn({
+        event: `chunk.${report.outcome}`,
+        chunkId,
+        sourceId: report.sourceId ?? null,
+        runId: report.runId,
+        fields: {
+          ...logFields,
+          ...(report.missing === undefined ? {} : { missing: report.missing.join(",") }),
+        },
+        ...(report.error === undefined ? {} : { error: report.error }),
+      });
+    }
+
     // Sequential advance: exactly one next chunk, and only after a completion.
     // A cancellation or failure is an operator-visible stop, not something to
     // skip past.
@@ -122,14 +156,30 @@ export const scanChunk = inngest.createFunction(
             }),
           });
           const outcome = await chat.refreshChunkChat(chunkId);
-          return outcome.ok
-            ? {
-                ok: true,
+          if (outcome.ok) {
+            log.info({
+              event: "chunk.chat-collected",
+              chunkId,
+              fields: {
                 messageCount: outcome.messageCount,
                 buckets: outcome.buckets.length,
                 stored: outcome.stored,
-              }
-            : { ok: false, code: outcome.code };
+              },
+            });
+            return {
+              ok: true,
+              messageCount: outcome.messageCount,
+              buckets: outcome.buckets.length,
+              stored: outcome.stored,
+            };
+          }
+          // Expected for an upload, a VOD without chat, or a missing Client-ID.
+          log.info({
+            event: "chunk.chat-unavailable",
+            chunkId,
+            fields: { code: outcome.code },
+          });
+          return { ok: false, code: outcome.code };
         } catch (error) {
           return {
             ok: false,
