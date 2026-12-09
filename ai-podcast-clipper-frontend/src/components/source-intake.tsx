@@ -19,10 +19,7 @@ import {
   CheckCircle2,
   FileAudio,
   FileVideo,
-  Link2,
   Loader2,
-  ShieldAlert,
-  ShieldCheck,
   UploadCloud,
   XCircle,
 } from "lucide-react";
@@ -38,10 +35,9 @@ import {
 } from "~/lib/sources/intake-machine";
 import { MAX_UPLOAD_BYTES, formatBytes } from "~/lib/sources/upload-intake";
 
-import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
-import { Input } from "./ui/input";
 import { Label } from "./ui/label";
+import { SourceUrlIntake } from "./source-url-intake";
 
 function putWithProgress(input: {
   url: string;
@@ -443,33 +439,7 @@ export function SourceIntake() {
         </>
       )}
 
-      <div className="border-border bg-surface-2/15 rounded-xl border border-dashed p-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="border-border bg-surface-2 text-muted-foreground flex size-7 items-center justify-center rounded-md border">
-            <Link2 className="size-3.5" aria-hidden="true" />
-          </span>
-          <p className="text-foreground text-sm font-medium">Add from a URL</p>
-          <Badge variant="outline">
-            <ShieldAlert aria-hidden="true" />
-            Unavailable
-          </Badge>
-        </div>
-        <Input
-          disabled
-          className="mt-3"
-          placeholder="https://www.youtube.com/watch?v=… or https://www.twitch.tv/videos/…"
-          aria-label="Source URL (unavailable)"
-        />
-        <p className="text-muted-foreground mt-2 flex items-start gap-1.5 text-xs leading-relaxed">
-          <ShieldCheck
-            className="text-muted-foreground/70 mt-0.5 size-3.5 shrink-0"
-            aria-hidden="true"
-          />
-          YouTube and Twitch ingestion is wired and verified, but stays disabled
-          until activation is explicitly approved. Nothing is fetched from
-          these links today.
-        </p>
-      </div>
+      <SourceUrlIntake />
     </div>
   );
 }

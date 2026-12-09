@@ -43,7 +43,7 @@ export {
   TWITCH_CHAT_UNAVAILABLE_REASON,
   TWITCH_UNAVAILABLE_REASON,
 } from "./twitch.ts";
-export { parseSourceUrl, InvalidSourceUrlError } from "./url.ts";
+export { parseSourceUrl, detectSourceKind, InvalidSourceUrlError } from "./url.ts";
 export * from "./types.ts";
 export {
   RANGE_TOLERANCE_SEC,

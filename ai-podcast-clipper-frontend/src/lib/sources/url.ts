@@ -162,6 +162,31 @@ function parseTwitch(url: URL, raw: string): ParsedSourceUrl {
   };
 }
 
+/**
+ * Infer the provider from the link alone, so a caller that has only the pasted
+ * string (the intake form) does not have to ask the operator to pick a kind
+ * first. Shape only: a null here means "not a supported host", never "private"
+ * or "unavailable" — that is the probe's job.
+ */
+export function detectSourceKind(raw: string): UrlSourceKind | null {
+  let url: URL;
+  try {
+    url = parseUrl(raw);
+  } catch {
+    return null;
+  }
+  const host = normaliseHost(url.hostname);
+  if (
+    host === "youtu.be" ||
+    host === "youtube.com" ||
+    host.endsWith(".youtube.com")
+  ) {
+    return "YOUTUBE";
+  }
+  if (host === "twitch.tv" || host === "clips.twitch.tv") return "TWITCH";
+  return null;
+}
+
 export function parseSourceUrl(kind: SourceKind, raw: string): ParsedSourceUrl {
   if (kind === "UPLOAD") {
     throw new InvalidSourceUrlError(

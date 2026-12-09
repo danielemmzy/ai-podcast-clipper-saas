@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   InvalidSourceUrlError,
+  detectSourceKind,
   parseSourceUrl,
 } from "../../src/lib/sources/index.ts";
 
@@ -115,4 +116,43 @@ test("the wrong provider and non-http schemes are refused", () => {
 
 test("an upload cannot be submitted as a URL", () => {
   rejects("UPLOAD", "https://example.com/video.mp4", "INVALID_URL");
+});
+
+/* ------------------------------------------------- detectSourceKind (T-014) */
+
+test("detectSourceKind recognises the shapes parseSourceUrl accepts", () => {
+  assert.equal(
+    detectSourceKind("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+    "YOUTUBE",
+  );
+  assert.equal(detectSourceKind("https://youtu.be/dQw4w9WgXcQ"), "YOUTUBE");
+  assert.equal(detectSourceKind("https://m.youtube.com/watch?v=dQw4w9WgXcQ"), "YOUTUBE");
+  assert.equal(
+    detectSourceKind("https://www.twitch.tv/videos/2929918154"),
+    "TWITCH",
+  );
+});
+
+test("detectSourceKind reports the host, never the availability", () => {
+  // A clip is a twitch link: the kind is known even though the *source* is
+  // refused later. The form must show the provider, not guess.
+  assert.equal(detectSourceKind("https://clips.twitch.tv/SomeClip"), "TWITCH");
+  // Nothing about a private or DRM video changes its host.
+  assert.equal(
+    detectSourceKind("https://www.youtube.com/watch?v=aaaaaaaaaaa"),
+    "YOUTUBE",
+  );
+});
+
+test("detectSourceKind refuses unknown hosts and non-URLs", () => {
+  for (const input of [
+    "",
+    "   ",
+    "not a url",
+    "ftp://youtube.com/watch?v=dQw4w9WgXcQ",
+    "https://vimeo.com/123456",
+    "https://example.com/watch?v=dQw4w9WgXcQ",
+  ]) {
+    assert.equal(detectSourceKind(input), null, JSON.stringify(input));
+  }
 });
