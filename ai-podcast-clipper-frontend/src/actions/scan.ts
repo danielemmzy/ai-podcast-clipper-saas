@@ -29,6 +29,10 @@ import { revalidatePath } from "next/cache";
 import { inngest } from "~/inngest/client";
 import { DEFAULT_MAX_ATTEMPTS } from "~/lib/pipeline/chunk-state";
 import { planChunkRetry } from "~/lib/pipeline/chunk-retry";
+import {
+  MAX_SOURCE_DURATION_SEC,
+  sourceDurationProblem,
+} from "~/lib/pipeline/layout";
 import { decideScanStart } from "~/lib/pipeline/scan-start";
 import { resolveTool } from "~/lib/pipeline/tools";
 import { auth } from "~/server/auth";
@@ -172,6 +176,19 @@ export async function startSourceScan(
     );
   }
 
+  // A measured source must still fit the seven-hour ceiling. This is the last
+  // cheap place to refuse: past it, the producer would lay out dozens of paid
+  // chunks for a source the product does not accept.
+  const durationProblem = sourceDurationProblem(source.durationSec);
+  if (source.durationSec !== null && durationProblem !== null) {
+    return failure(
+      source.durationSec > MAX_SOURCE_DURATION_SEC
+        ? "SOURCE_TOO_LONG"
+        : "SOURCE_DURATION_UNKNOWN",
+      durationProblem,
+    );
+  }
+
   const originalKey = source.artifacts[0]?.s3Key ?? null;
   const decision = decideScanStart({
     status: source.status,
@@ -205,6 +222,19 @@ export async function startSourceScan(
       const probed = await probeAndPersistDuration(source.id, originalKey);
       if (!probed.ok) {
         return failure(probed.code, probed.message);
+      }
+      // The measurement is persisted, but a freshly probed file over the
+      // ceiling is refused here rather than laid out.
+      if (probed.durationSec > MAX_SOURCE_DURATION_SEC) {
+        await db.source.update({
+          where: { id: source.id },
+          data: { status: "FAILED", lastError: sourceDurationProblem(probed.durationSec) },
+        });
+        return failure(
+          "SOURCE_TOO_LONG",
+          sourceDurationProblem(probed.durationSec) ??
+            "This source is longer than the seven hour limit.",
+        );
       }
       durationSec = probed.durationSec;
     } else {

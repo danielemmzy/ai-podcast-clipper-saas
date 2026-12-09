@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import type { ChatBucket } from "../../src/lib/contracts.ts";
 import { createDraftService } from "../../src/server/draft-service.ts";
 import type { ObjectReader } from "../../src/server/draft-service.ts";
 import {
@@ -127,6 +128,8 @@ function harness(options: {
     dropped?: number;
     code?: string;
   };
+  loadChat?: (chunkId: string) => Promise<readonly ChatBucket[] | null>;
+  onContext?: (context: { observations: unknown }) => void;
 }): Harness {
   const savedSelections: unknown[] = [];
   const audits: unknown[] = [];
@@ -165,6 +168,7 @@ function harness(options: {
     objects: reader,
     resolveDiscovery: () =>
       options.discovery ?? discoveryReturning([oneDraft()]),
+    ...(options.loadChat === undefined ? {} : { loadChat: options.loadChat }),
     saveSelection: async (input) => {
       savedSelections.push(input);
       const result = options.saveResult ?? {
@@ -344,6 +348,57 @@ describe("draft service", () => {
     assert.equal(outcome.ok, false);
     assert.equal(outcome.ok === false && outcome.code, "CONSENT_REQUIRED");
     assert.equal(savedSelections.length, 0);
+  });
+
+  function chatClaimDraft() {
+    return {
+      ...oneDraft(),
+      // A claim the model made about chat reaction. Only measured chat can keep
+      // it above the grounding threshold.
+      signals: { ...oneDraft().signals, chat: 0.9 },
+    };
+  }
+
+  async function savedChatSignal(
+    loadChat: ((chunkId: string) => Promise<readonly ChatBucket[] | null>) | undefined,
+  ): Promise<number | null> {
+    const { service, savedSelections } = harness({
+      ...(loadChat === undefined ? {} : { loadChat }),
+      discovery: discoveryReturning([chatClaimDraft()]),
+    });
+    const outcome = await service.draftChunk("chunk-1");
+    assert.equal(outcome.ok, true);
+    const saved = savedSelections[0] as {
+      selection: { selected: Array<{ signals: { chat: number } }> };
+    };
+    return saved.selection.selected[0]?.signals.chat ?? null;
+  }
+
+  it("keeps a chat signal that stored Twitch evidence supports", async () => {
+    const chat: ChatBucket[] = [{ atSec: CHUNK_START + 70, count: 12 }];
+    const withEvidence = await savedChatSignal(async () => chat);
+    assert.equal(withEvidence, 0.9);
+  });
+
+  it("halves a chat signal when no chat evidence exists", async () => {
+    const without = await savedChatSignal(undefined);
+    assert.equal(without, 0.45);
+  });
+
+  it("drafts unchanged when chat evidence is missing", async () => {
+    const { service } = harness({ loadChat: async () => null });
+    const outcome = await service.draftChunk("chunk-1");
+    assert.equal(outcome.ok, true);
+  });
+
+  it("never fails a draft because chat evidence could not be read", async () => {
+    const { service } = harness({
+      loadChat: async () => {
+        throw new Error("twitch is down");
+      },
+    });
+    const outcome = await service.draftChunk("chunk-1");
+    assert.equal(outcome.ok, true);
   });
 });
 

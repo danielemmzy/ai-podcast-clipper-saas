@@ -21,6 +21,12 @@ import { runScanWorkflow } from "~/lib/pipeline/scan-run";
 import type { StepRunner } from "~/lib/pipeline/scan-run";
 import { db } from "~/server/db";
 import { createPrismaChunkStore } from "~/server/chunk-store";
+import {
+  createChatEvidenceService,
+  createS3ChatEvidenceObjects,
+} from "~/server/chat-evidence";
+import { s3Bucket, s3Client } from "~/server/s3";
+import { createProductionSourceRegistry } from "~/server/source-registry";
 import { resolveWorkerGateway } from "~/server/gateway-factory";
 import { createModalDispatchGate } from "~/server/modal-gate";
 import {
@@ -101,6 +107,39 @@ export const scanChunk = inngest.createFunction(
     // skip past.
     const sourceId = report.sourceId;
     if (report.outcome === "completed" && sourceId !== undefined) {
+      // Chat replay is collected *after* the media, and its failure is never
+      // allowed to fail a scan that has already paid for a GPU run. The service
+      // returns a typed refusal; the step reports it and moves on.
+      await step.run("collect-chat", async () => {
+        try {
+          const { registry } = createProductionSourceRegistry();
+          const chat = createChatEvidenceService({
+            db,
+            registry,
+            objects: createS3ChatEvidenceObjects({
+              client: s3Client,
+              bucket: s3Bucket,
+            }),
+          });
+          const outcome = await chat.refreshChunkChat(chunkId);
+          return outcome.ok
+            ? {
+                ok: true,
+                messageCount: outcome.messageCount,
+                buckets: outcome.buckets.length,
+                stored: outcome.stored,
+              }
+            : { ok: false, code: outcome.code };
+        } catch (error) {
+          return {
+            ok: false,
+            code: "CHAT_UNAVAILABLE",
+            message:
+              error instanceof Error ? error.message : "Unknown chat error.",
+          };
+        }
+      });
+
       // Drafting comes before the advance so a source cannot reach review with
       // a verified chunk that has no candidate rows. The two are separate
       // functions, so a discovery refusal never fails the scan that paid for

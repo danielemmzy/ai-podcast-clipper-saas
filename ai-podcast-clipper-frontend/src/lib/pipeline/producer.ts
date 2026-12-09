@@ -17,7 +17,7 @@
  * `server/producer-store.ts` and by the tests' in-memory store.
  */
 
-import { buildLayout } from "./layout.ts";
+import { buildLayout, sourceDurationProblem } from "./layout.ts";
 import type { Layout } from "./layout.ts";
 
 /** Matches Prisma's `SourceStatus`. Kept as strings so this module stays pure. */
@@ -159,20 +159,21 @@ export async function produceSource(
     };
   }
 
-  if (
-    source.durationSec === null ||
-    !Number.isFinite(source.durationSec) ||
-    source.durationSec <= 0
-  ) {
+  // Defence in depth: intake refuses an over-long source, but a row inserted by
+  // any other path (a fixture, a script, a future API) must not be able to lay
+  // out 42+ chunks of paid work.
+  const durationSec = source.durationSec;
+  const durationProblem = sourceDurationProblem(durationSec);
+  if (durationProblem !== null || durationSec === null) {
     return {
       ...empty,
       outcome: "refused",
-      error: `source ${sourceId} has no usable duration`,
+      error: durationProblem ?? `source ${sourceId} has no usable duration`,
     };
   }
 
   const layout = buildLayout({
-    durationSec: source.durationSec,
+    durationSec,
     sectionSec: source.sectionSec,
     chunkSec: source.chunkSec,
     overlapSec: source.overlapSec,

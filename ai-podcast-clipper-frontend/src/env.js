@@ -97,6 +97,21 @@ export const env = createEnv({
      */
     GEMINI_API_KEY: z.string().min(1).optional(),
     /**
+     * The public Client-ID of a Twitch application, used only for VOD chat
+     * replay (`gql.twitch.tv/gql`). It is not a user token and carries no
+     * scopes. Unset means URLs still work and chat is reported unavailable.
+     */
+    TWITCH_CLIENT_ID: z.string().min(1).optional(),
+    /**
+     * Hard kill switch for URL ingestion. The composition root still requires
+     * the approved yt-dlp binary and the portable FFmpeg pair; this flag only
+     * lets the operator stop even when both are present.
+     */
+    URL_INGESTION_ENABLED: z
+      .enum(["true", "false"])
+      .default("true")
+      .transform((value) => value === "true"),
+    /**
      * The operator's recorded acceptance of `GEMINI_DATA_USE_NOTICE`. Drafting
      * refuses without it: free-tier inputs may train Google's products.
      */
@@ -147,6 +162,8 @@ export const env = createEnv({
     MODAL_PROTECTED_RESERVE_USD: process.env.MODAL_PROTECTED_RESERVE_USD,
     GEMINI_API_KEY: process.env.GEMINI_API_KEY,
     GEMINI_ANALYSIS_CONSENT: process.env.GEMINI_ANALYSIS_CONSENT,
+    TWITCH_CLIENT_ID: process.env.TWITCH_CLIENT_ID,
+    URL_INGESTION_ENABLED: process.env.URL_INGESTION_ENABLED,
     NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY:
       process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY,
     STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY,

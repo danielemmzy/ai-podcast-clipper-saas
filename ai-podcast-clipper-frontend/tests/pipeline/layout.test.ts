@@ -2,10 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  MAX_SOURCE_DURATION_SEC,
   buildLayout,
   formatClock,
   formatRangeLabel,
   normaliseSectionSec,
+  sourceDurationProblem,
   toChunkLocal,
   toGlobal,
 } from "../../src/lib/pipeline/layout.ts";
@@ -142,4 +144,32 @@ test("clock formatting is stable", () => {
     formatRangeLabel({ startSec: 3_600, endSec: 7_200 }),
     "1:00:00–2:00:00",
   );
+});
+
+/* ------------------------------------------------ seven hour source ceiling */
+
+test("the ceiling is exactly seven hours", () => {
+  assert.equal(MAX_SOURCE_DURATION_SEC, 25_200);
+});
+
+test("a source at the ceiling is accepted", () => {
+  assert.equal(sourceDurationProblem(MAX_SOURCE_DURATION_SEC), null);
+  assert.equal(sourceDurationProblem(7_200), null);
+  assert.equal(sourceDurationProblem(60), null);
+});
+
+test("a source one second past the ceiling is refused with the limit named", () => {
+  const problem = sourceDurationProblem(MAX_SOURCE_DURATION_SEC + 1);
+  assert.notEqual(problem, null);
+  assert.match(problem ?? "", /7:00:00/);
+  assert.match(problem ?? "", /7 hours/);
+});
+
+test("an unmeasured or impossible duration is refused", () => {
+  assert.match(sourceDurationProblem(null) ?? "", /no measured duration/);
+  assert.match(sourceDurationProblem(undefined) ?? "", /no measured duration/);
+  assert.match(sourceDurationProblem(Number.NaN) ?? "", /finite/);
+  assert.match(sourceDurationProblem(Number.POSITIVE_INFINITY) ?? "", /finite/);
+  assert.match(sourceDurationProblem(0) ?? "", /zero duration/);
+  assert.match(sourceDurationProblem(-10) ?? "", /zero duration/);
 });

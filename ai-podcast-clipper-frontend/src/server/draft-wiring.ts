@@ -11,6 +11,7 @@ import { GetObjectCommand } from "@aws-sdk/client-s3";
 import type { S3Client } from "@aws-sdk/client-s3";
 import type { PrismaClient, Prisma } from "@prisma/client";
 
+import type { ChatBucket } from "../lib/contracts.ts";
 import { createDiscoveryClient } from "../lib/pipeline/discovery.ts";
 import type {
   DiscoveryClient,
@@ -93,6 +94,8 @@ export function createAppDraftService(options: {
   environment: DiscoveryEnv;
   fetchImpl?: DiscoveryFetch;
   client?: DiscoveryClient;
+  /** Stored Twitch chat evidence, when the caller has a chat service wired. */
+  loadChat?: (chunkId: string) => Promise<readonly ChatBucket[] | null>;
 }): DraftService {
   const client =
     options.client ??
@@ -107,6 +110,7 @@ export function createAppDraftService(options: {
     objects: options.objects,
     resolveDiscovery: () => client,
     saveSelection: (input) => candidateStore.saveSelection(input),
+    ...(options.loadChat === undefined ? {} : { loadChat: options.loadChat }),
     audit: async (event) => {
       await options.db.auditEvent.create({
         data: {

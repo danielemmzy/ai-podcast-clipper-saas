@@ -14,6 +14,8 @@
 import type { PrismaClient } from "@prisma/client";
 
 import { ChunkObservationsSchema } from "../lib/contracts.ts";
+import { withChatEvidence } from "../lib/pipeline/chat-evidence.ts";
+import type { ChatBucket } from "../lib/contracts.ts";
 import {
   ChunkTranscriptSchema,
   type ChunkTranscript,
@@ -76,6 +78,12 @@ export interface DraftServiceDeps {
     action: string;
     detail: Record<string, unknown>;
   }) => Promise<void>;
+  /**
+   * Optional chat evidence for this chunk (Twitch VODs only). Returning null, an
+   * empty array or throwing leaves the observations untouched: chat is a
+   * signal, never a reason a draft fails.
+   */
+  loadChat?: (chunkId: string) => Promise<readonly ChatBucket[] | null>;
 }
 
 const CHUNK_SELECT = {
@@ -239,6 +247,20 @@ export function createDraftService(deps: DraftServiceDeps) {
               `The stored observations belong to ${observations.chunkId}, not ` +
               `${chunkId}.`,
           };
+        }
+      }
+
+      // Stored Twitch chat is merged last: it is authoritative for the chunk
+      // window, and a failure to read it must not remove the audio/visual
+      // evidence the worker already measured.
+      if (observations !== null && deps.loadChat !== undefined) {
+        try {
+          const chat = await deps.loadChat(chunkId);
+          if (chat !== null && chat.length > 0) {
+            observations = withChatEvidence(observations, chat);
+          }
+        } catch {
+          // Ignored by design: see `DraftServiceDeps.loadChat`.
         }
       }
 

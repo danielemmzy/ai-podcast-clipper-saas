@@ -20,6 +20,11 @@
 import { env } from "~/env";
 import { db } from "~/server/db";
 import {
+  createChatEvidenceService,
+  createS3ChatEvidenceObjects,
+} from "~/server/chat-evidence";
+import { createProductionSourceRegistry } from "~/server/source-registry";
+import {
   createAppDraftService,
   createS3ObjectReader,
   DiscoveryUnconfiguredError,
@@ -52,6 +57,18 @@ export const draftChunk = inngest.createFunction(
     return step.run("draft-chunk", async () => {
       let service;
       try {
+        // Chat evidence was collected right after the chunk's media finished.
+        // Reading it here costs no network call and no discovery tokens; a
+        // missing object simply leaves the audio/visual signals as they are.
+        const chat = createChatEvidenceService({
+          db,
+          registry: createProductionSourceRegistry().registry,
+          objects: createS3ChatEvidenceObjects({
+            client: s3Client,
+            bucket: s3Bucket,
+          }),
+        });
+
         service = createAppDraftService({
           db,
           objects: createS3ObjectReader({ client: s3Client, bucket: s3Bucket }),
@@ -59,6 +76,7 @@ export const draftChunk = inngest.createFunction(
             apiKey: env.GEMINI_API_KEY,
             consented: env.GEMINI_ANALYSIS_CONSENT,
           },
+          loadChat: (chunkId) => chat.loadChunkChat(chunkId),
         });
       } catch (error) {
         if (error instanceof DiscoveryUnconfiguredError) {

@@ -34,10 +34,14 @@ import {
   SourceRejectedError,
   UnsupportedCapabilityError,
   UnsupportedSourceKindError,
-  defaultSourceRegistry,
   parseSourceUrl,
   sourceOriginalKey,
 } from "~/lib/sources";
+import {
+  MAX_SOURCE_DURATION_SEC,
+  sourceDurationProblem,
+} from "~/lib/pipeline/layout";
+import { createProductionSourceRegistry } from "~/server/source-registry";
 import {
   UploadValidationError,
   UploadVerificationError,
@@ -280,9 +284,14 @@ export async function createUrlSource(input: {
     return failure("INVALID_URL", "That link could not be parsed.");
   }
 
+  // The composition root injects the approved yt-dlp binary and FFmpeg pair.
+  // When either is missing the registry keeps refusing, but the operator gets
+  // the resolver's reason instead of a generic "unsupported".
+  const composed = createProductionSourceRegistry();
+
   let meta: SourceMeta;
   try {
-    meta = await defaultSourceRegistry().probe({
+    meta = await composed.registry.probe({
       kind: parsed.kind,
       url: parsed.url,
     });
@@ -291,7 +300,10 @@ export async function createUrlSource(input: {
       return failure(error.code, error.detail);
     }
     if (error instanceof UnsupportedCapabilityError) {
-      return failure("UNSUPPORTED", error.message);
+      return failure(
+        "UNSUPPORTED",
+        composed.config.enabled ? error.message : composed.config.reason,
+      );
     }
     if (
       error instanceof UnsupportedSourceKindError ||
@@ -300,6 +312,18 @@ export async function createUrlSource(input: {
       return failure("ADAPTER_ERROR", error.message);
     }
     return failure("PROBE_FAILED", describeError(error));
+  }
+
+  // The seven-hour ceiling is decided here, before a Source row exists: an
+  // over-long link must not become a row that only fails at the first dispatch.
+  const durationProblem = sourceDurationProblem(meta.durationSec);
+  if (durationProblem !== null) {
+    return failure(
+      meta.durationSec > MAX_SOURCE_DURATION_SEC
+        ? "SOURCE_TOO_LONG"
+        : "DURATION_UNKNOWN",
+      durationProblem,
+    );
   }
 
   const existing = await db.source.findFirst({

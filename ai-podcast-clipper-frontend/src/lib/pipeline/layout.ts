@@ -55,6 +55,43 @@ export const DEFAULT_LAYOUT = {
   overlapSec: 30,
 } as const;
 
+/**
+ * The product ceiling: seven hours. Longer than this is not laid out at all.
+ *
+ * The check is separate from `buildLayout` because it has to run *before* a
+ * Source row or any spend exists — at URL intake and at upload confirmation —
+ * and `buildLayout` is also used for the 60 s evidence fixture.
+ */
+export const MAX_SOURCE_DURATION_SEC = 7 * 3_600;
+
+/**
+ * Why this duration cannot be processed, or null when it is acceptable.
+ *
+ * A missing duration is a refusal too: a source nobody can measure cannot be
+ * cut into chunks, and discovering that after the first dispatch wastes an
+ * attempt and a GPU reservation.
+ */
+export function sourceDurationProblem(
+  durationSec: number | null | undefined,
+): string | null {
+  if (durationSec === null || durationSec === undefined) {
+    return "The source has no measured duration, so it cannot be split into chunks.";
+  }
+  if (!Number.isFinite(durationSec)) {
+    return "The source duration is not a finite number, so it cannot be split into chunks.";
+  }
+  if (durationSec <= 0) {
+    return "The source has zero duration, so there is nothing to process.";
+  }
+  if (durationSec > MAX_SOURCE_DURATION_SEC) {
+    return (
+      `This source is ${formatClock(durationSec)} long; the limit is ` +
+      `${formatClock(MAX_SOURCE_DURATION_SEC)} (7 hours) per source.`
+    );
+  }
+  return null;
+}
+
 function assertFinitePositive(name: string, value: number): void {
   if (!Number.isFinite(value) || value <= 0) {
     throw new RangeError(`${name} must be a finite number > 0, got ${value}`);

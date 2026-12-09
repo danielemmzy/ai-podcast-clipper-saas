@@ -261,7 +261,7 @@ test("a source with no usable duration is refused", async () => {
   const report = await produceSource({ store, emit: emitted.emit }, "source-1");
 
   assert.equal(report.outcome, "refused");
-  assert.match(report.error ?? "", /no usable duration/);
+  assert.match(report.error ?? "", /no measured duration/);
   assert.equal(store.chunkCount, 0);
 });
 
@@ -327,4 +327,18 @@ test("advance refuses a chunk that belongs to another source", async () => {
 
   assert.equal(report.outcome, "missing");
   assert.equal(store.sources.get("source-2"), undefined);
+});
+
+test("a source longer than seven hours is refused before any row is written", async () => {
+  const store = new MemoryProducerStore();
+  store.seed({ id: "source-1", durationSec: 25_201 });
+  const emitted = recorder();
+
+  const report = await produceSource({ store, emit: emitted.emit }, "source-1");
+
+  assert.equal(report.outcome, "refused");
+  assert.match(report.error ?? "", /7 hours/);
+  assert.equal(store.chunkCount, 0);
+  assert.equal(store.sectionCount, 0);
+  assert.equal(emitted.events.length, 0);
 });
