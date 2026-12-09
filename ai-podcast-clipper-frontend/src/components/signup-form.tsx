@@ -22,9 +22,13 @@ import { signIn } from "next-auth/react";
 import { useRouter } from "next/navigation";
 
 export function SignupForm({
+  inviteRequired = false,
   className,
   ...props
-}: React.ComponentPropsWithoutRef<"div">) {
+}: React.ComponentPropsWithoutRef<"div"> & {
+  /** True when the installation requires an operator invitation code. */
+  inviteRequired?: boolean;
+}) {
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const router = useRouter();
@@ -124,6 +128,23 @@ export function SignupForm({
                   </p>
                 )}
               </div>
+
+              {inviteRequired && (
+                <div className="grid grid-cols-1 gap-2">
+                  <Label htmlFor="inviteCode">Invitation code</Label>
+                  <Input
+                    id="inviteCode"
+                    type="password"
+                    autoComplete="off"
+                    required
+                    aria-invalid={errors.inviteCode !== undefined}
+                    {...register("inviteCode")}
+                  />
+                  <p className="text-muted-foreground text-[11px]">
+                    This installation is operated by a single account holder.
+                  </p>
+                </div>
+              )}
 
               {error && (
                 <p

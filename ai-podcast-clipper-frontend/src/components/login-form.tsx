@@ -21,9 +21,13 @@ import { signIn } from "next-auth/react";
 import { useRouter } from "next/navigation";
 
 export function LoginForm({
+  signupOpen = false,
   className,
   ...props
-}: React.ComponentPropsWithoutRef<"div">) {
+}: React.ComponentPropsWithoutRef<"div"> & {
+  /** Hidden when this installation does not accept new accounts. */
+  signupOpen?: boolean;
+}) {
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const router = useRouter();
@@ -136,15 +140,21 @@ export function LoginForm({
                 {!isSubmitting && <ArrowRight aria-hidden="true" />}
               </Button>
             </div>
-            <div className="text-muted-foreground mt-5 text-center text-xs">
-              Don&apos;t have an account?{" "}
-              <Link
-                href="/signup"
-                className="text-foreground hover:text-primary font-medium underline underline-offset-4 transition-colors"
-              >
-                Sign up
-              </Link>
-            </div>
+            {signupOpen ? (
+              <div className="text-muted-foreground mt-5 text-center text-xs">
+                Don&apos;t have an account?{" "}
+                <Link
+                  href="/signup"
+                  className="text-foreground hover:text-primary font-medium underline underline-offset-4 transition-colors"
+                >
+                  Sign up
+                </Link>
+              </div>
+            ) : (
+              <p className="text-muted-foreground mt-5 text-center text-xs">
+                This installation is operated by a single account holder.
+              </p>
+            )}
           </form>
         </CardContent>
       </Card>

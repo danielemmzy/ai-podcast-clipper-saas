@@ -119,6 +119,16 @@ export const env = createEnv({
       .enum(["true", "false"])
       .default("false")
       .transform((value) => value === "true"),
+    /**
+     * Operator-only V1. Registration is closed unless an invite code is set or
+     * signup is explicitly opened. See `lib/pipeline/operator-access.ts`.
+     */
+    SIGNUP_ENABLED: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
+    /** Long random string; required for every account created on this install. */
+    OPERATOR_SIGNUP_CODE: z.string().min(8).optional(),
     STRIPE_SECRET_KEY: z.string(),
     STRIPE_SMALL_CREDIT_PACK: z.string(),
     STRIPE_MEDIUM_CREDIT_PACK: z.string(),
@@ -166,6 +176,8 @@ export const env = createEnv({
     URL_INGESTION_ENABLED: process.env.URL_INGESTION_ENABLED,
     NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY:
       process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY,
+    SIGNUP_ENABLED: process.env.SIGNUP_ENABLED,
+    OPERATOR_SIGNUP_CODE: process.env.OPERATOR_SIGNUP_CODE,
     STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY,
     STRIPE_SMALL_CREDIT_PACK: process.env.STRIPE_SMALL_CREDIT_PACK,
     STRIPE_MEDIUM_CREDIT_PACK: process.env.STRIPE_MEDIUM_CREDIT_PACK,
