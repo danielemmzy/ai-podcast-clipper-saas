@@ -5,6 +5,7 @@ import type { PrismaClient } from "@prisma/client";
 
 import {
   MODAL_PROVIDER,
+  createPrismaBudgetLock,
   createPrismaConfirmationStore,
   createPrismaModalLedgerStore,
 } from "../../src/server/modal-store.ts";
@@ -22,6 +23,17 @@ class FakeQuotaLedger {
   findCalls: unknown[] = [];
   upserts: LedgerCall[] = [];
   failWith: unknown = null;
+  /**
+   * A tiny in-memory copy of each provider's `usdSpent`, rounded to the
+   * `Decimal(10,4)` precision of the real column so reserve/release round-trips
+   * behave as they do against Postgres.
+   */
+  stored: Record<string, number> = {};
+  updates: unknown[] = [];
+
+  private round4(value: number): number {
+    return Math.round(value * 10_000) / 10_000;
+  }
 
   async findUnique(call: unknown): Promise<{ usdSpent: unknown } | null> {
     this.findCalls.push(call);
@@ -32,7 +44,32 @@ class FakeQuotaLedger {
   async upsert(call: LedgerCall): Promise<unknown> {
     this.upserts.push(call);
     if (this.failWith !== null) throw this.failWith;
+    const key = call.where.provider_periodStart.provider;
+    const increment = (call.update.usdSpent as { increment?: number } | undefined)
+      ?.increment;
+    const prev = this.stored[key] ?? 0;
+    this.stored[key] = this.round4(
+      increment !== undefined ? prev + increment : (call.create.usdSpent as number),
+    );
     return call;
+  }
+
+  async updateMany(call: {
+    where: {
+      provider: string;
+      periodStart: Date;
+      usdSpent?: { gte?: number };
+    };
+    data: { usdSpent: { decrement: number } };
+  }): Promise<{ count: number }> {
+    this.updates.push(call);
+    if (this.failWith !== null) throw this.failWith;
+    const key = call.where.provider;
+    const gte = call.where.usdSpent?.gte;
+    const prev = this.stored[key] ?? 0;
+    if (gte !== undefined && prev < gte) return { count: 0 };
+    this.stored[key] = this.round4(prev - call.data.usdSpent.decrement);
+    return { count: 1 };
   }
 }
 
@@ -236,6 +273,23 @@ function schemaError(code: string): Error {
   return error;
 }
 
+test("a reservation with a sub-4dp estimate is fully released", async () => {
+  // The estimate is $0.034146, but the column is Decimal(10,4) and stores
+  // $0.0341. If release subtracts the unrounded $0.034146 its `usdSpent >= usd`
+  // guard fails against the $0.0341 hold, matching zero rows and leaking the
+  // reservation. Reserve and release must round to the column precision alike.
+  const { table, store } = ledgerSetup();
+  const estimate = 0.034146;
+  assert.ok(store.reserve !== undefined && store.release !== undefined);
+
+  await store.reserve({ periodStart: PERIOD, usd: estimate });
+  assert.equal(table.stored["modal-reserved"], 0.0341);
+
+  await store.release({ periodStart: PERIOD, usd: estimate });
+  assert.equal(table.stored["modal-reserved"], 0);
+  assert.equal(table.updates.length, 1);
+});
+
 test("a missing QuotaLedger table becomes StoreUnavailableError", async () => {
   const { table, store } = ledgerSetup();
   table.failWith = schemaError("P2021");
@@ -328,4 +382,40 @@ test("a corrupt approval estimate reads back as NaN", async () => {
 
   assert.ok(found !== null);
   assert.ok(Number.isNaN(found.estimatedCostUsd));
+});
+
+test("the budget lock casts the advisory lock to a deserializable type", async () => {
+  // `pg_advisory_xact_lock` returns SQL `void`, which Prisma cannot deserialize
+  // from `$queryRawUnsafe` (P2010). A bare call therefore fails the budget gate
+  // every time. The query must cast the result to a supported type; this guards
+  // against reintroducing the void-deserialization regression.
+  const queries: string[] = [];
+  const order: string[] = [];
+  const fake = {
+    $transaction: async <T>(
+      fn: (tx: {
+        $queryRawUnsafe: (sql: string) => Promise<unknown>;
+      }) => Promise<T>,
+    ): Promise<T> =>
+      fn({
+        $queryRawUnsafe: async (sql: string) => {
+          queries.push(sql);
+          order.push("lock");
+          return [{ lock: "" }];
+        },
+      }),
+  };
+
+  const lock = createPrismaBudgetLock(fake as unknown as PrismaClient);
+  const result = await lock(async () => {
+    order.push("body");
+    return 42;
+  });
+
+  assert.equal(result, 42);
+  assert.equal(order[0], "lock");
+  assert.equal(order[1], "body");
+  assert.equal(queries.length, 1);
+  assert.match(queries[0]!, /pg_advisory_xact_lock/);
+  assert.match(queries[0]!, /::text/);
 });

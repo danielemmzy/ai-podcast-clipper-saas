@@ -26,6 +26,7 @@
 
 import type { PrismaClient } from "@prisma/client";
 
+import { roundUsd4 } from "../lib/pipeline/cost.ts";
 import { EVIDENCE_OPERATION } from "../lib/pipeline/modal-ledger.ts";
 import type {
   ConfirmationLookup,
@@ -169,6 +170,11 @@ export function createPrismaModalLedgerStore(
           `reservation usd must be a finite number > 0, got ${input.usd}`,
         );
       }
+      // Round to the `Decimal(10,4)` precision of the column here, so the hold
+      // stored equals the amount `release` later subtracts. Without this, an
+      // estimate like $0.034146 is stored as $0.0341 but released as $0.034146,
+      // and the release guard (`usdSpent >= usd`) fails, leaking the hold.
+      const usd = roundUsd4(input.usd);
       const key = {
         provider: MODAL_RESERVATION_PROVIDER,
         periodStart: input.periodStart,
@@ -179,11 +185,11 @@ export function createPrismaModalLedgerStore(
           create: {
             ...key,
             gpuSeconds: 0,
-            usdSpent: input.usd,
+            usdSpent: usd,
             requests: 1,
           },
           update: {
-            usdSpent: { increment: input.usd },
+            usdSpent: { increment: usd },
             requests: { increment: 1 },
           },
         }),
@@ -196,6 +202,10 @@ export function createPrismaModalLedgerStore(
           `reservation usd must be a finite number > 0, got ${input.usd}`,
         );
       }
+      // Release the same 4dp amount the column stores (see `reserve`). A guard
+      // on the *unrounded* estimate would never match the rounded hold, so the
+      // decrement would silently affect zero rows and leak the reservation.
+      const usd = roundUsd4(input.usd);
       // Conditional decrement: a double release is a no-op, never a negative
       // hold that would silently create headroom.
       await storeCall("QuotaLedger", () =>
@@ -203,10 +213,10 @@ export function createPrismaModalLedgerStore(
           where: {
             provider: MODAL_RESERVATION_PROVIDER,
             periodStart: input.periodStart,
-            usdSpent: { gte: input.usd },
+            usdSpent: { gte: usd },
           },
           data: {
-            usdSpent: { decrement: input.usd },
+            usdSpent: { decrement: usd },
           },
         }),
       );
@@ -259,6 +269,11 @@ export function createPrismaModalLedgerStore(
  * processes cannot both observe the same headroom and both reserve it. The
  * lock is released on success, failure or timeout; a timeout is a refusal,
  * not an unsafe dispatch.
+ *
+ * The lock function returns SQL `void`, which Prisma cannot deserialize from a
+ * raw query (it fails with `P2010: Failed to deserialize column of type 'void'`).
+ * The result is therefore cast to `text`; the cast changes only the return type,
+ * not the fact that the transaction-scoped lock is taken before `fn` runs.
  */
 export function createPrismaBudgetLock(
   db: PrismaClient,
@@ -267,7 +282,7 @@ export function createPrismaBudgetLock(
     db.$transaction(
       async (tx) => {
         await tx.$queryRawUnsafe(
-          "SELECT pg_advisory_xact_lock(hashtext('modal-budget-gate'))",
+          "SELECT pg_advisory_xact_lock(hashtext('modal-budget-gate'))::text AS lock",
         );
         return fn();
       },
