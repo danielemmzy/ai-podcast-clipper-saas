@@ -199,3 +199,87 @@ export function planRecovery(input: {
   }
   return { action: "fresh", reason: "chunk has never been dispatched" };
 }
+
+/* --------------------------------------------------------------- budget env */
+
+/**
+ * The environment the gate's inputs are read from.
+ *
+ * A plain string map, not a closed interface with three optional keys: the
+ * caller passes `process.env`, and a weak optional-only type is refused at that
+ * call site in TypeScript. `budgetInputFromEnv` in `evidence-budget.ts` makes
+ * the same choice for the same reason.
+ */
+export type DispatchBudgetEnv = Readonly<Record<string, string | undefined>>;
+
+/** Optional gate inputs. An absent field keeps the reviewed default. */
+export interface DispatchBudgetDeps {
+  capUsd?: number;
+  dashboardRemainingUsd?: number;
+  protectedReserveUsd?: number;
+}
+
+export type DispatchBudgetDepsResult =
+  | { ok: true; deps: DispatchBudgetDeps; dashboardRemainingUsd: number | null }
+  | { ok: false; code: "budget-env-invalid"; message: string };
+
+/**
+ * Read the gate's budget inputs from the environment.
+ *
+ * The gate refuses `dashboard-remaining-unset` when it is handed no balance, and
+ * that refusal is correct: `evaluateModalDispatch` cannot enforce the protected
+ * reserve without knowing the workspace has one to protect. The defect this
+ * closes sat on the *other* side of that boundary — the dispatch command never
+ * read `MODAL_DASHBOARD_REMAINING_USD`, so a correct gate refused every run
+ * while the value sat in the environment unused. The balance is therefore
+ * required here, at the composition point, and its absence is a configuration
+ * refusal rather than a mystery budget failure.
+ *
+ * Values are passed through un-coerced (no clamping): `resolveCapUsd` and
+ * `resolveReserveUsd` own the $24 / $6 limits and refuse rather than clamp.
+ */
+export function dispatchBudgetDeps(
+  env: DispatchBudgetEnv,
+): DispatchBudgetDepsResult {
+  const parse = (name: string, raw: string | undefined): number | undefined => {
+    if (raw === undefined || raw.trim() === "") return undefined;
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 0) {
+      throw new RangeError(
+        `${name} must be a number >= 0, got ${JSON.stringify(raw)}`,
+      );
+    }
+    return value;
+  };
+
+  let capUsd: number | undefined;
+  let dashboardRemainingUsd: number | undefined;
+  let protectedReserveUsd: number | undefined;
+  try {
+    capUsd = parse("MODAL_MONTHLY_CAP_USD", env.MODAL_MONTHLY_CAP_USD);
+    dashboardRemainingUsd = parse(
+      "MODAL_DASHBOARD_REMAINING_USD",
+      env.MODAL_DASHBOARD_REMAINING_USD,
+    );
+    protectedReserveUsd = parse(
+      "MODAL_PROTECTED_RESERVE_USD",
+      env.MODAL_PROTECTED_RESERVE_USD,
+    );
+  } catch (error) {
+    return {
+      ok: false,
+      code: "budget-env-invalid",
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+
+  return {
+    ok: true,
+    deps: {
+      ...(capUsd === undefined ? {} : { capUsd }),
+      ...(dashboardRemainingUsd === undefined ? {} : { dashboardRemainingUsd }),
+      ...(protectedReserveUsd === undefined ? {} : { protectedReserveUsd }),
+    },
+    dashboardRemainingUsd: dashboardRemainingUsd ?? null,
+  };
+}

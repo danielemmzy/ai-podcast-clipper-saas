@@ -369,3 +369,43 @@ test("a URL source is not probed in the bucket", async () => {
   assert.equal(probed, 0);
   assert.ok(result.ok === false || result.ok === true);
 });
+
+/**
+ * The balance is not optional for the gate.
+ *
+ * `evaluateModalDispatch` refuses `dashboard-remaining-unset` without a finite
+ * balance, because the protected reserve has nothing to protect without it.
+ * That is the correct behaviour; the bug it exposed lived in the caller that
+ * never supplied the value. These two tests pin the boundary from the side the
+ * gate owns, so a future "fix" cannot silence it by making the balance optional.
+ */
+test("preflight refuses a dispatch with no dashboard balance", async () => {
+  const { db, deps } = setup();
+  const withoutBalance = { ...deps };
+  delete (withoutBalance as { dashboardRemainingUsd?: number })
+    .dashboardRemainingUsd;
+
+  const result = await preflightEvidence(withoutBalance);
+
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.result.code, "budget-refused");
+    assert.match(result.result.message, /dashboard-remaining-unset/);
+    assert.match(result.result.message, /balance is not set/);
+  }
+  assert.equal(db.writes, 0, "a budget refusal must not write");
+});
+
+test("the same preflight passes once the balance is supplied", async () => {
+  const { deps } = setup();
+  const result = await preflightEvidence({ ...deps, dashboardRemainingUsd: 29.97 });
+
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.equal(result.budget.dashboardRemainingUsd, 29.97);
+    // Preflight bounds by cap and reserve only ($29.97 - $6 = $23.97). The $22
+    // project ceiling is applied by the dispatch gate inside runEvidenceOnce,
+    // so the gate is strictly the stricter of the two.
+    assert.equal(result.budget.effectiveCeilingUsd, 23.97);
+  }
+});

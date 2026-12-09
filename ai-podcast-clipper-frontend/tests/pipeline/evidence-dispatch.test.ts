@@ -14,6 +14,7 @@ import { describe, it } from "node:test";
 import {
   DISPATCH_CONFIRM_PREFIX,
   PHASE_LABELS,
+  dispatchBudgetDeps,
   formatPlanSummary,
   parseDispatchConfirmation,
   planRecovery,
@@ -235,6 +236,101 @@ describe("phase vocabulary", () => {
   it("never says 'probably'", () => {
     for (const phrase of Object.values(PHASE_LABELS)) {
       assert.ok(!/probabl|maybe|likely|should be/i.test(phrase), phrase);
+    }
+  });
+});
+
+describe("dispatchBudgetDeps", () => {
+  const READY = {
+    MODAL_CREDIT_PERIOD_START: "2026-12-01T00:00:00Z",
+    MODAL_DASHBOARD_REMAINING_USD: "29.97",
+    MODAL_DASHBOARD_BALANCE_OBSERVED_AT: "2026-12-08T10:55:00Z",
+  };
+
+  it("passes the dashboard balance through to the gate", () => {
+    const result = dispatchBudgetDeps(READY);
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.equal(result.dashboardRemainingUsd, 29.97);
+    assert.equal(result.deps.dashboardRemainingUsd, 29.97);
+  });
+
+  it("omits absent optional limits so the reviewed defaults apply", () => {
+    const result = dispatchBudgetDeps(READY);
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.deepEqual(Object.keys(result.deps), ["dashboardRemainingUsd"]);
+  });
+
+  it("carries a configured cap and reserve without clamping them", () => {
+    const result = dispatchBudgetDeps({
+      ...READY,
+      MODAL_MONTHLY_CAP_USD: "24",
+      MODAL_PROTECTED_RESERVE_USD: "6",
+    });
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.equal(result.deps.capUsd, 24);
+    assert.equal(result.deps.protectedReserveUsd, 6);
+  });
+
+  it("reports an unset balance as null rather than inventing a number", () => {
+    const result = dispatchBudgetDeps({ MODAL_CREDIT_PERIOD_START: READY.MODAL_CREDIT_PERIOD_START });
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.equal(result.dashboardRemainingUsd, null);
+    assert.equal(result.deps.dashboardRemainingUsd, undefined);
+  });
+
+  it("treats an empty string as unset, not as zero", () => {
+    const result = dispatchBudgetDeps({ ...READY, MODAL_DASHBOARD_REMAINING_USD: "   " });
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.equal(result.deps.dashboardRemainingUsd, undefined);
+  });
+
+  it("refuses an unreadable value instead of coercing it", () => {
+    for (const value of ["$29.97", "twenty", "-1"]) {
+      const result = dispatchBudgetDeps({
+        ...READY,
+        MODAL_DASHBOARD_REMAINING_USD: value,
+      });
+      assert.equal(result.ok, false, `${value} should be refused`);
+      if (result.ok) continue;
+      assert.equal(result.code, "budget-env-invalid");
+      assert.match(result.message, /MODAL_DASHBOARD_REMAINING_USD/);
+    }
+  });
+});
+
+/**
+ * The dispatch command is the composition point: the gate cannot enforce the
+ * reserve without a balance, so every call it makes needs one. Before this
+ * guard, `evidence:dispatch` passed `dashboardRemainingUsd: undefined` and the
+ * gate correctly refused every run with `dashboard-remaining-unset`.
+ */
+describe("the dispatch command funds the gate", () => {
+  const source = readFileSync(resolve("scripts/evidence-dispatch.ts"), "utf8");
+
+  it("reads the balance from the environment", () => {
+    assert.ok(source.includes("dispatchBudgetDeps("), "must build the deps");
+    assert.ok(
+      !/dashboardRemainingUsd:\s*undefined/.test(source),
+      "must not pass an explicit undefined balance to the gate",
+    );
+  });
+
+  it("passes them to every preflight and to the run itself", () => {
+    const calls = [
+      ...source.matchAll(/(preflightEvidence|runEvidenceOnce)\(\{/g),
+    ];
+    assert.ok(calls.length >= 3, `expected 3 call sites, saw ${calls.length}`);
+    for (const match of calls) {
+      const body = source.slice(match.index, match.index + 700);
+      assert.ok(
+        body.includes("...budgetDeps"),
+        `${match[1]} call at offset ${match.index} does not spread budgetDeps`,
+      );
     }
   });
 });

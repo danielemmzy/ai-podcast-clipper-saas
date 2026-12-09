@@ -46,6 +46,7 @@ import {
 } from "../src/lib/pipeline/evidence-run.ts";
 import {
   PHASE_LABELS,
+  dispatchBudgetDeps,
   formatPlanSummary,
   parseDispatchConfirmation,
   planRecovery,
@@ -204,6 +205,25 @@ async function main(): Promise<number> {
     return EXIT.budget;
   }
 
+  // The gate prices a dispatch from the workspace balance as well as the cap and
+  // the reserve. Without this the preflight (and the gate itself) refused with
+  // `dashboard-remaining-unset` even with a fresh balance in the environment, so
+  // no run could ever reach the worker.
+  const budgetEnv = dispatchBudgetDeps(process.env);
+  if (!budgetEnv.ok) {
+    console.error(`budget: ${budgetEnv.code}: ${budgetEnv.message}`);
+    return EXIT.config;
+  }
+  const budgetDeps = budgetEnv.deps;
+  if (budgetEnv.dashboardRemainingUsd === null) {
+    console.error(
+      "budget: MODAL_DASHBOARD_REMAINING_USD is unset; the protected reserve " +
+        "cannot be enforced without the workspace balance. Read it from the " +
+        "dashboard (O-01) and set it before dispatching.",
+    );
+    return EXIT.budget;
+  }
+
   const db = new PrismaClient();
   const gateway = createHttpGateway({
     baseUrl: worker.config.baseUrl,
@@ -249,7 +269,7 @@ async function main(): Promise<number> {
       manifest,
       ...(media === null ? {} : { media }),
       anchor: process.env.MODAL_CREDIT_PERIOD_START ?? null,
-      dashboardRemainingUsd: undefined,
+      ...budgetDeps,
       log: (line) => console.log(line),
     });
     if (!preflight.ok) {
@@ -377,6 +397,7 @@ async function main(): Promise<number> {
       manifest,
       ...(media === null ? {} : { media }),
       anchor: process.env.MODAL_CREDIT_PERIOD_START ?? null,
+      ...budgetDeps,
     });
     if (!again.ok) {
       console.log(PHASE_LABELS["preflight-failed"]);
@@ -396,6 +417,7 @@ async function main(): Promise<number> {
       manifest,
       ...(media === null ? {} : { media }),
       anchor: process.env.MODAL_CREDIT_PERIOD_START ?? null,
+      ...budgetDeps,
       log: (line) => console.log(line),
     });
 
