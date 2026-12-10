@@ -3,6 +3,7 @@
 import { redirect } from "next/navigation";
 import { DashboardClient } from "~/components/dashboard-client";
 import { auth } from "~/server/auth";
+import { listFinishedClips } from "~/server/clips-service";
 import { db } from "~/server/db";
 
 export default async function DashboardPage() {
@@ -54,6 +55,14 @@ export default async function DashboardPage() {
     },
   });
 
+  // Rendered clips are read from the pipeline's own record (a verified
+  // `RenderJob`), not from the legacy `Clip` table, so a source render shows up
+  // here the moment it finishes.
+  const finishedClips = await listFinishedClips(
+    { db },
+    { userId: session.user.id },
+  );
+
   const formattedFiles = userData.uploadedFiles.map((file) => ({
     id: file.id,
     s3Key: file.s3Key,
@@ -68,6 +77,7 @@ export default async function DashboardPage() {
       uploadedFiles={formattedFiles}
       sources={userData.sources}
       clips={userData.clips}
+      finishedClips={finishedClips}
     />
   );
 }

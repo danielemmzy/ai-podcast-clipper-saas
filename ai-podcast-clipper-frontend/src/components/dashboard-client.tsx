@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 
 import { ClipDisplay } from "./clip-display";
+import { FinishedClips } from "./finished-clips";
 import { SourceIntake } from "./source-intake";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -41,6 +42,8 @@ import {
   TableRow,
 } from "./ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
+
+import type { FinishedClipRow } from "~/server/clips-service";
 
 interface SourceRow {
   id: string;
@@ -187,6 +190,7 @@ export function DashboardClient({
   uploadedFiles,
   sources,
   clips,
+  finishedClips,
 }: {
   uploadedFiles: {
     id: string;
@@ -198,6 +202,7 @@ export function DashboardClient({
   }[];
   sources: SourceRow[];
   clips: Clip[];
+  finishedClips: FinishedClipRow[];
 }) {
   const [refreshing, setRefreshing] = useState(false);
   const router = useRouter();
@@ -263,7 +268,7 @@ export function DashboardClient({
           <StatCard
             icon={Film}
             label="Clips"
-            value={clips.length}
+            value={clips.length + finishedClips.length}
             hint="Rendered and ready to download"
             accent="success"
           />
@@ -285,7 +290,7 @@ export function DashboardClient({
             <TabsTrigger value="clips">
               Clips
               <span className="numeric bg-surface-3 text-muted-foreground rounded-full px-1.5 py-0.5 text-[10px]">
-                {clips.length}
+                {clips.length + finishedClips.length}
               </span>
             </TabsTrigger>
           </TabsList>
@@ -492,26 +497,44 @@ export function DashboardClient({
         </TabsContent>
 
         <TabsContent value="clips">
-          <Card>
-            <CardHeader>
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <CardTitle>My clips</CardTitle>
-                  <CardDescription>
-                    Rendered clips live in your own storage. Play or download
-                    any of them here.
-                  </CardDescription>
+          <div className="flex flex-col gap-6">
+            <Card>
+              <CardHeader>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <CardTitle>Clips from your sources</CardTitle>
+                    <CardDescription>
+                      Every clip here was approved by you before it rendered.
+                      Playback and download links are signed for one hour.
+                    </CardDescription>
+                  </div>
+                  <Badge variant="outline">
+                    <ArrowUpRight aria-hidden="true" />
+                    9:16 · captioned
+                  </Badge>
                 </div>
-                <Badge variant="outline">
-                  <ArrowUpRight aria-hidden="true" />
-                  9:16 · captioned
-                </Badge>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <ClipDisplay clips={clips} />
-            </CardContent>
-          </Card>
+              </CardHeader>
+              <CardContent>
+                <FinishedClips clips={finishedClips} />
+              </CardContent>
+            </Card>
+
+            {clips.length > 0 && (
+              <Card>
+                <CardHeader>
+                  <CardTitle>Earlier uploads</CardTitle>
+                  <CardDescription>
+                    Clips from the single-shot upload flow that predates source
+                    scanning. They are kept as they are; new clips come from a
+                    reviewed source.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <ClipDisplay clips={clips} />
+                </CardContent>
+              </Card>
+            )}
+          </div>
         </TabsContent>
       </Tabs>
     </div>
