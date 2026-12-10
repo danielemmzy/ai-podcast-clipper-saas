@@ -71,14 +71,33 @@ export interface RenderPlan {
 }
 
 /**
- * FFmpeg's filtergraph parser has its own quoting rules, independent of the
- * shell we are not using. Colons separate options, so a Windows drive letter
- * must be escaped; backslashes are normalised to forward slashes first because
- * an escaped backslash inside a filter value is a frequent source of
- * "No such file" errors.
+ * Quote one filter option value for FFmpeg's filtergraph parser, which has its
+ * own quoting rules independent of the shell we are not using.
+ *
+ * Two passes are required and both are load-bearing. Every character the
+ * filtergraph parser reserves (`:`, `[`, `]`, `,`, `;`) is escaped with a
+ * backslash, and the whole value is then wrapped in single quotes.
+ *
+ * Quoting alone is not enough: `filename='C:/a/b.ass'` is still rejected,
+ * because the parser consumes `C:` as the value and then looks for an option
+ * name in the rest of the path. Escaping the colon without quoting fails the
+ * same way. Only the combination survives a Windows drive letter. This was
+ * verified against the pinned FFmpeg build for ':', ',', '[', ']', ';', '&',
+ * parentheses and spaces.
+ *
+ * A literal `'` cannot be expressed in a filtergraph value passed through
+ * argv, so it is refused rather than emitted as a filter that fails at spawn
+ * time with "Invalid argument".
  */
 export function escapeFilterValue(value: string): string {
-  return value.replace(/\\/g, "/").replace(/([:'\[\],;])/g, "\\$1");
+  if (value.includes("'")) {
+    throw new RenderPlanError(
+      `cannot pass "${value}" to FFmpeg: a filtergraph value cannot contain an apostrophe`,
+    );
+  }
+  const normalised = value.replace(/\\/g, "/");
+  const escaped = normalised.replace(/([:\[\],;])/g, "\\$1");
+  return `'${escaped}'`;
 }
 
 function assertEvenDimension(label: string, value: number): void {

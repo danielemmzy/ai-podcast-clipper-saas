@@ -243,7 +243,10 @@ test("a successful render returns a verified clip and writes its captions", asyn
 
   const filter = scripted.calls[0]!.args[scripted.calls[0]!.args.indexOf("-vf") + 1] ?? "";
   assert.match(filter, /subtitles=filename=/);
-  assert.match(filter, /fontsdir=C\\:\/fonts/);
+  // Escaping the drive colon alone is not enough: the value must also be
+  // quoted, or FFmpeg consumes `C:` and then hunts for an option name in the
+  // rest of the path. Verified against the pinned build.
+  assert.match(filter, /fontsdir='C\\:\/fonts'/);
 });
 
 test("a render whose output fails probing is an error, and the directory is kept", async (t) => {

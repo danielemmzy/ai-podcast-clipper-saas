@@ -95,7 +95,7 @@ test("odd dimensions are refused because yuv420p cannot encode them", () => {
   assert.throws(() => planRender({ ...BASE, height: -2 }), RenderPlanError);
 });
 
-test("a captions file and its font directory are escaped for the filtergraph", () => {
+test("a captions file and its font directory are escaped and quoted", () => {
   const plan = planRender({
     ...BASE,
     captionsPath: "C:\\Users\\Sam\\My Work\\captions.ass",
@@ -103,14 +103,44 @@ test("a captions file and its font directory are escaped for the filtergraph", (
   });
   const filter = plan.args[plan.args.indexOf("-vf") + 1] ?? "";
 
-  assert.match(filter, /subtitles=filename=C\\:\/Users\/Sam\/My Work\/captions\.ass/);
-  assert.match(filter, /fontsdir=C\\:\/Users\/Sam\/My Work\/fonts/);
+  // The drive colon is escaped *and* the value is quoted. Each alone was
+  // verified against the pinned FFmpeg build to fail with "Invalid argument".
+  assert.match(
+    filter,
+    /subtitles=filename='C\\:\/Users\/Sam\/My Work\/captions\.ass'/,
+  );
+  assert.match(filter, /fontsdir='C\\:\/Users\/Sam\/My Work\/fonts'/);
 });
 
-test("escapeFilterValue escapes the characters the filtergraph parser reserves", () => {
-  assert.equal(escapeFilterValue("C:\\a\\b.ass"), "C\\:/a/b.ass");
-  assert.equal(escapeFilterValue("/tmp/a,b;c[d].ass"), "/tmp/a\\,b\\;c\\[d\\].ass");
-  assert.equal(escapeFilterValue("/tmp/it's.ass"), "/tmp/it\\'s.ass");
+test("escapeFilterValue escapes the drive colon before quoting", () => {
+  assert.equal(escapeFilterValue("C:\\a\\b.ass"), "'C\\:/a/b.ass'");
+});
+
+test("escapeFilterValue escapes every character the filtergraph reserves", () => {
+  assert.equal(
+    escapeFilterValue("/tmp/a,b;c[d].ass"),
+    "'/tmp/a\\,b\\;c\\[d\\].ass'",
+  );
+});
+
+test("escapeFilterValue refuses an apostrophe the filtergraph cannot express", () => {
+  assert.throws(
+    () => escapeFilterValue("/tmp/it's.ass"),
+    (error: unknown) => error instanceof RenderPlanError && /apostrophe/.test(error.message),
+  );
+});
+
+test("a caption plan escapes and quotes both filter values", () => {
+  const plan = planRender({
+    ...BASE,
+    captionsPath: "C:\\work\\captions.ass",
+    fontsDir: "C:\\work\\fonts",
+  });
+  const filter = plan.args[plan.args.indexOf("-vf") + 1] ?? "";
+  assert.match(
+    filter,
+    /subtitles=filename='C\\:\/work\/captions\.ass':fontsdir='C\\:\/work\/fonts'/,
+  );
 });
 
 test("shell metacharacters survive untouched in their own argv entry", () => {
