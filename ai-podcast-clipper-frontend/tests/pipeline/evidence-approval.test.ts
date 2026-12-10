@@ -347,3 +347,121 @@ describe("planApprovalCreate", () => {
     assert.equal(plan.ok, true);
   });
 });
+
+/**
+ * `Approval.estimatedCostUsd` is `Decimal(10,4)`, so a row read from the database
+ * arrives as a Decimal object — not a string, not a number. Parsing that with
+ * `usd()` threw `value.trim is not a function`, and the valid O-06 row was
+ * reported `approval-corrupt` on the real database while every unit test (which
+ * used plain strings) passed. These tests pin all three representations of the
+ * same amount, and keep the genuinely unreadable ones refused.
+ */
+describe("evaluateApproval with a database Decimal estimate", () => {
+  /** The shape Prisma returns: `toNumber()`, `toString()`, and a valueOf that is not a number. */
+  function decimalLike(text: string, numeric: number): unknown {
+    return {
+      toNumber: () => numeric,
+      toString: () => text,
+      valueOf: () => text,
+      toJSON: () => text,
+    };
+  }
+
+  it("accepts the Decimal object Prisma actually returns", () => {
+    const verdict = evaluateApproval({
+      approval: approval({ estimatedCostUsd: decimalLike("0.0342", 0.0342) }),
+      expected,
+      now: NOW,
+    });
+    assert.equal(verdict.ok, true);
+    if (!verdict.ok) return;
+    assert.equal(verdict.estimatedCostUsd.micros, 34_200);
+  });
+
+  it("reads string, number and Decimal as the same amount", () => {
+    const representations: Array<[string, unknown]> = [
+      ["string", "0.0342"],
+      ["number", 0.0342],
+      ["Decimal", decimalLike("0.0342", 0.0342)],
+    ];
+    for (const [label, cost] of representations) {
+      const verdict = evaluateApproval({
+        approval: approval({ estimatedCostUsd: cost }),
+        expected,
+        now: NOW,
+      });
+      assert.equal(verdict.ok, true, `${label} should be accepted`);
+      if (!verdict.ok) continue;
+      assert.equal(verdict.estimatedCostUsd.micros, 34_200, label);
+    }
+  });
+
+  it("keeps the too-low comparison working through a Decimal", () => {
+    const verdict = evaluateApproval({
+      approval: approval({ estimatedCostUsd: decimalLike("0.03", 0.03) }),
+      expected,
+      now: NOW,
+    });
+    assert.equal(verdict.ok === false && verdict.code, "approval-estimate-too-low");
+  });
+
+  it("still refuses a missing estimate", () => {
+    for (const cost of [null, undefined]) {
+      const verdict = evaluateApproval({
+        approval: approval({ estimatedCostUsd: cost }),
+        expected,
+        now: NOW,
+      });
+      assert.equal(
+        verdict.ok === false && verdict.code,
+        "approval-corrupt",
+        String(cost),
+      );
+    }
+  });
+
+  it("still refuses an unreadable estimate", () => {
+    for (const cost of [
+      "many",
+      "$0.0342",
+      {},
+      { toString: () => "many" },
+      { toString: () => "" },
+      true,
+    ]) {
+      const verdict = evaluateApproval({
+        approval: approval({ estimatedCostUsd: cost }),
+        expected,
+        now: NOW,
+      });
+      assert.equal(
+        verdict.ok === false && verdict.code,
+        "approval-corrupt",
+        JSON.stringify(cost),
+      );
+    }
+  });
+
+  it("a valid Decimal estimate cannot rescue an out-of-scope row", () => {
+    const cases: Array<[string, Partial<ApprovalLike>]> = [
+      ["wrong source", { sourceId: "source-other" }],
+      ["wrong section", { sectionId: "section-other" }],
+      ["whole-source scope", { sectionId: null }],
+      ["wrong operation", { operation: "modal-render-run" }],
+      ["wrong kind", { kind: "GEMINI_SECTION" }],
+      ["already consumed", { consumedAt: new Date(NOW - 1_000) }],
+      ["expired", { approvedAt: new Date(NOW - APPROVAL_TTL_MS - 1) }],
+    ];
+    for (const [label, overrides] of cases) {
+      const verdict = evaluateApproval({
+        approval: approval({
+          ...overrides,
+          estimatedCostUsd: decimalLike("0.0342", 0.0342),
+        }),
+        expected,
+        now: NOW,
+      });
+      assert.equal(verdict.ok, false, label);
+    }
+  });
+});

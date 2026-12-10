@@ -41,6 +41,150 @@ describe("parseDispatchConfirmation", () => {
     );
   });
 
+  it("accepts the space-separated form the command itself prints", () => {
+    // `npm run evidence:dispatch -- --execute --confirm dispatch:chunk-first60
+    //  --accept-cost-usd:0.034146` is what the CLI tells the operator to run.
+    const result = parseDispatchConfirmation({
+      argv: [
+        "--execute",
+        "--confirm",
+        `${DISPATCH_CONFIRM_PREFIX}:${CHUNK}`,
+        `--accept-cost-usd:${ESTIMATE}`,
+      ],
+      chunkId: CHUNK,
+      estimateUsd: ESTIMATE,
+    });
+    assert.equal(result.ok, true);
+  });
+
+  it("reads all three spellings as the same confirmed value", () => {
+    const spellings = [
+      ["--confirm", `${DISPATCH_CONFIRM_PREFIX}:${CHUNK}`],
+      [`--confirm=${DISPATCH_CONFIRM_PREFIX}:${CHUNK}`],
+      [`--confirm:${DISPATCH_CONFIRM_PREFIX}:${CHUNK}`],
+    ];
+    for (const spelling of spellings) {
+      const result = parseDispatchConfirmation({
+        argv: ["--execute", ...spelling, `--accept-cost-usd:${ESTIMATE}`],
+        chunkId: CHUNK,
+        estimateUsd: ESTIMATE,
+      });
+      assert.equal(result.ok, true, spelling.join(" "));
+    }
+  });
+
+  it("refuses every spelling that names another chunk", () => {
+    const wrong = [
+      ["--confirm", "dispatch:chunk-other"],
+      ["--confirm=dispatch:chunk-other"],
+      ["--confirm:dispatch:chunk-other"],
+      ["--confirm", "chunk-first60"],
+      ["--confirm", `${DISPATCH_CONFIRM_PREFIX}:${CHUNK}:extra`],
+    ];
+    for (const spelling of wrong) {
+      const result = parseDispatchConfirmation({
+        argv: ["--execute", ...spelling, `--accept-cost-usd:${ESTIMATE}`],
+        chunkId: CHUNK,
+        estimateUsd: ESTIMATE,
+      });
+      assert.equal(
+        result.ok === false && result.code,
+        "confirmation-wrong-target",
+        spelling.join(" "),
+      );
+    }
+  });
+
+  it("refuses a --confirm with no value instead of eating the next flag", () => {
+    const result = parseDispatchConfirmation({
+      argv: ["--execute", "--confirm", `--accept-cost-usd:${ESTIMATE}`],
+      chunkId: CHUNK,
+      estimateUsd: ESTIMATE,
+    });
+    assert.equal(result.ok === false && result.code, "confirmation-malformed");
+  });
+
+  it("refuses a --confirm whose value looks like a flag", () => {
+    const result = parseDispatchConfirmation({
+      argv: [
+        "--execute",
+        "--confirm",
+        "--execute",
+        `--accept-cost-usd:${ESTIMATE}`,
+      ],
+      chunkId: CHUNK,
+      estimateUsd: ESTIMATE,
+    });
+    assert.equal(result.ok === false && result.code, "confirmation-malformed");
+  });
+
+  it("refuses an empty --confirm value", () => {
+    for (const spelling of [["--confirm", ""], ["--confirm="], ["--confirm:"]]) {
+      const result = parseDispatchConfirmation({
+        argv: ["--execute", ...spelling, `--accept-cost-usd:${ESTIMATE}`],
+        chunkId: CHUNK,
+        estimateUsd: ESTIMATE,
+      });
+      assert.equal(
+        result.ok === false && result.code,
+        "confirmation-malformed",
+        JSON.stringify(spelling),
+      );
+    }
+  });
+
+  it("refuses an ambiguous second confirmation even when one is correct", () => {
+    const result = parseDispatchConfirmation({
+      argv: [
+        "--execute",
+        "--confirm",
+        `${DISPATCH_CONFIRM_PREFIX}:${CHUNK}`,
+        "--confirm=dispatch:chunk-other",
+        `--accept-cost-usd:${ESTIMATE}`,
+      ],
+      chunkId: CHUNK,
+      estimateUsd: ESTIMATE,
+    });
+    assert.equal(result.ok === false && result.code, "confirmation-malformed");
+    assert.match(
+      result.ok === false ? result.message : "",
+      /given 2 times/,
+    );
+  });
+
+  it("rejects a space-separated confirmation with the wrong cost", () => {
+    const result = parseDispatchConfirmation({
+      argv: [
+        "--execute",
+        "--confirm",
+        `${DISPATCH_CONFIRM_PREFIX}:${CHUNK}`,
+        "--accept-cost-usd:0.0342",
+      ],
+      chunkId: CHUNK,
+      estimateUsd: ESTIMATE,
+    });
+    assert.equal(
+      result.ok === false && result.code,
+      "confirmation-cost-not-accepted",
+    );
+  });
+
+  it("still refuses the space-separated form without --execute", () => {
+    const result = parseDispatchConfirmation({
+      argv: [
+        "--confirm",
+        `${DISPATCH_CONFIRM_PREFIX}:${CHUNK}`,
+        `--accept-cost-usd:${ESTIMATE}`,
+      ],
+      chunkId: CHUNK,
+      estimateUsd: ESTIMATE,
+    });
+    assert.equal(
+      result.ok === false && result.code,
+      "confirmation-execute-not-requested",
+    );
+  });
+
   it("also accepts the `=` form", () => {
     const result = parseDispatchConfirmation({
       argv: [

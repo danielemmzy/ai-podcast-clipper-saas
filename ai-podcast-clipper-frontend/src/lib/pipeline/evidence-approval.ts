@@ -19,7 +19,7 @@
  * the contract and is reported in every diagnostic.
  */
 
-import { compareMoney, formatMoney, usd } from "./money.ts";
+import { compareMoney, formatMoney, usd, usdFromDatabase } from "./money.ts";
 import type { Money } from "./money.ts";
 
 /** An approval older than this has to be re-issued. */
@@ -167,9 +167,15 @@ export function evaluateApproval(input: {
     };
   }
 
+  // `Approval.estimatedCostUsd` is `Decimal(10,4)`, so a row read from Prisma
+  // carries a Decimal object — neither a string nor a number. Parsing it with
+  // `usd()` threw "value.trim is not a function" and every real approval was
+  // reported `approval-corrupt` while the row itself was perfectly valid; a
+  // cast to `string | number` was enough to hide it from the compiler.
+  // `usdFromDatabase` exists for this shape and is what the other readers use.
   let cost: Money;
   try {
-    cost = usd(approval.estimatedCostUsd as string | number);
+    cost = usdFromDatabase(approval.estimatedCostUsd);
   } catch (error) {
     return {
       ok: false,

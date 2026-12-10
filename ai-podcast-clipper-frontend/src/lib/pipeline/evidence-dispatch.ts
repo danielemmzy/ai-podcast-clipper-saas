@@ -14,6 +14,7 @@ export const DISPATCH_CONFIRM_PREFIX = "dispatch";
 
 export type ConfirmationCode =
   | "confirmation-missing"
+  | "confirmation-malformed"
   | "confirmation-wrong-target"
   | "confirmation-cost-not-accepted"
   | "confirmation-execute-not-requested";
@@ -21,6 +22,49 @@ export type ConfirmationCode =
 export type ConfirmationResult =
   | { ok: true }
   | { ok: false; code: ConfirmationCode; message: string };
+
+/**
+ * Resolve every accepted spelling of the confirmation to its bare value.
+ *
+ * `--confirm dispatch:chunk-first60` (the form this command prints),
+ * `--confirm=dispatch:chunk-first60` and `--confirm:dispatch:chunk-first60`
+ * are one authorization written three ways, so they must not be read
+ * differently. They were: the printed hint used the space-separated form and the
+ * parser only understood the other two, so the exact command the tool told the
+ * operator to run was refused as `confirmation-wrong-target` — before any claim,
+ * but also without any way to follow the instructions.
+ *
+ * A `--confirm` with no value, or one whose value is another flag, is reported
+ * as dangling rather than silently consuming the next argument.
+ */
+function collectConfirmations(argv: readonly string[]): {
+  values: string[];
+  dangling: boolean;
+} {
+  const values: string[] = [];
+  let dangling = false;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index]!;
+    if (arg === "--confirm") {
+      const next = argv[index + 1];
+      if (next === undefined || next.startsWith("--")) {
+        dangling = true;
+        continue;
+      }
+      values.push(next);
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("--confirm=")) {
+      values.push(arg.slice("--confirm=".length));
+      continue;
+    }
+    if (arg.startsWith("--confirm:")) {
+      values.push(arg.slice("--confirm:".length));
+    }
+  }
+  return { values, dangling };
+}
 
 /**
  * Require `--execute --confirm dispatch:<chunkId> --accept-cost-usd:<exact>`.
@@ -36,34 +80,62 @@ export function parseDispatchConfirmation(input: {
   estimateUsd: string;
 }): ConfirmationResult {
   const argv = input.argv.map((arg) => arg.trim());
+  const expectedValue = `${DISPATCH_CONFIRM_PREFIX}:${input.chunkId}`;
   if (!argv.includes("--execute")) {
     return {
       ok: false,
       code: "confirmation-execute-not-requested",
       message:
         "no --execute flag. This command only dispatches when asked to, " +
-        `e.g. --execute --confirm ${DISPATCH_CONFIRM_PREFIX}:${input.chunkId} ` +
+        `e.g. --execute --confirm ${expectedValue} ` +
         `--accept-cost-usd:${input.estimateUsd}`,
     };
   }
 
-  const confirm = argv.find((arg) => arg.startsWith("--confirm"));
-  if (confirm === undefined) {
+  const confirmations = collectConfirmations(argv);
+  if (confirmations.dangling) {
+    return {
+      ok: false,
+      code: "confirmation-malformed",
+      message: `--confirm needs a value: --confirm ${expectedValue}`,
+    };
+  }
+  if (confirmations.values.length === 0) {
     return {
       ok: false,
       code: "confirmation-missing",
-      message: `--confirm is required: --confirm ${DISPATCH_CONFIRM_PREFIX}:${input.chunkId}`,
+      message: `--confirm is required: --confirm ${expectedValue}`,
     };
   }
-  const expectedConfirm = `--confirm=${DISPATCH_CONFIRM_PREFIX}:${input.chunkId}`;
-  const normalised = confirm.replace(/^--confirm:/, "--confirm=");
-  if (normalised !== expectedConfirm) {
+  // Two confirmations are two targets until proven otherwise. Refusing an
+  // ambiguous set is the only reading that cannot be talked into a dispatch.
+  if (confirmations.values.length > 1) {
+    return {
+      ok: false,
+      code: "confirmation-malformed",
+      message:
+        `--confirm was given ${confirmations.values.length} times (` +
+        confirmations.values.map((value) => JSON.stringify(value)).join(", ") +
+        `). Pass it once: --confirm ${expectedValue}`,
+    };
+  }
+
+  const value = confirmations.values[0]!;
+  if (value === "") {
+    return {
+      ok: false,
+      code: "confirmation-malformed",
+      message: `--confirm has no value: --confirm ${expectedValue}`,
+    };
+  }
+  if (value !== expectedValue) {
     return {
       ok: false,
       code: "confirmation-wrong-target",
       message:
-        `confirmation ${JSON.stringify(confirm)} does not name chunk ` +
-        `${input.chunkId}. Expected ${expectedConfirm}.`,
+        `confirmation ${JSON.stringify(value)} does not name chunk ` +
+        `${input.chunkId}. Expected ${expectedValue} ` +
+        `(as \`--confirm ${expectedValue}\` or \`--confirm=${expectedValue}\`).`,
     };
   }
 

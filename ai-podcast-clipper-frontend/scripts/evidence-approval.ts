@@ -34,7 +34,7 @@ import {
   FIXTURE_SECTION_ID,
   FIXTURE_SOURCE_ID,
 } from "../src/lib/pipeline/fixture.ts";
-import { formatMoney, usd } from "../src/lib/pipeline/money.ts";
+import { formatMoney, usdFromDatabase } from "../src/lib/pipeline/money.ts";
 import { redactSecrets } from "../src/lib/pipeline/worker-config.ts";
 
 const EXIT_OK = 0;
@@ -93,9 +93,12 @@ const APPROVAL_SELECT = {
 } as const;
 
 function describe(approval: ApprovalLike, now: number): string {
+  // `estimatedCostUsd` is a Prisma `Decimal`, not a string: the same object
+  // `evaluateApproval` now parses, so the description must use the same reader
+  // or it prints "(unreadable)" for a perfectly valid row.
   const cost = (() => {
     try {
-      return formatMoney(usd(approval.estimatedCostUsd as string | number));
+      return formatMoney(usdFromDatabase(approval.estimatedCostUsd));
     } catch {
       return "(unreadable)";
     }

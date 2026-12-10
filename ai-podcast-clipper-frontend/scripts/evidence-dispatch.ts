@@ -142,7 +142,7 @@ async function main(): Promise<number> {
   const argv = process.argv.slice(2);
   if (argv.includes("--help") || argv.includes("-h")) {
     console.log(
-      "evidence:dispatch --execute --confirm:dispatch:<chunkId> --accept-cost-usd:<exact>",
+      "evidence:dispatch --execute --confirm dispatch:<chunkId> --accept-cost-usd:<exact>",
     );
     console.log(
       "  Runs one paid evidence attempt. Preflight is re-run immediately before dispatch.",
