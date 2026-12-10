@@ -141,11 +141,10 @@ export function mergeOverlapWords(
     const key = mergeKey(word.word);
     const candidates = byWord.get(key);
     if (
-      candidates !== undefined &&
-      candidates.some(
+      candidates?.some(
         (existing) =>
           Math.abs(existing.start - word.start) <= OVERLAP_MERGE_TOLERANCE_SEC,
-      )
+      ) === true
     ) {
       return;
     }

@@ -28,6 +28,7 @@ import {
   Clock,
   Film,
   HardDrive,
+  Headphones,
   Layers,
   ListChecks,
   Loader2,
@@ -42,7 +43,7 @@ import {
 } from "lucide-react";
 
 import { retrySourceDrafting } from "~/actions/draft";
-import { getCandidatePlaybackUrl } from "~/actions/playback";
+import { getCandidatePlaybackUrl, getSourcePreviewUrl } from "~/actions/playback";
 import {
   previewRetention,
   runRetention,
@@ -297,6 +298,72 @@ function Evidence({ candidate }: { candidate: ReviewCandidateView }) {
  * expires, so a clip object that has since been removed surfaces as a clear
  * error instead of a silent broken player.
  */
+/**
+ * Play the source around this candidate, before it is rendered.
+ *
+ * The signed URL is minted on click, never on page load: a page with forty
+ * candidates would otherwise create forty signatures nobody uses. Media
+ * fragments (`#t=start,end`) do the seeking, so no second copy is transcoded.
+ */
+function SourcePreview({ candidate }: { candidate: ReviewCandidateView }) {
+  const [pending, startTransition] = useTransition();
+  const [preview, setPreview] = useState<{
+    url: string;
+    startSec: number;
+    endSec: number;
+  } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = () => {
+    startTransition(async () => {
+      const result = await getSourcePreviewUrl(candidate.id);
+      if (!result.ok) {
+        setError(result.message);
+        return;
+      }
+      setError(null);
+      setPreview({
+        url: `${result.url}#t=${result.startSec},${result.endSec}`,
+        startSec: result.startSec,
+        endSec: result.endSec,
+      });
+    });
+  };
+
+  return (
+    <div className="mt-2">
+      {preview === null ? (
+        <Button size="sm" variant="ghost" disabled={pending} onClick={load}>
+          {pending ? (
+            <Loader2 className="animate-spin" aria-hidden="true" />
+          ) : (
+            <Headphones aria-hidden="true" />
+          )}
+          Preview source
+        </Button>
+      ) : (
+        <div className="border-border mt-1 rounded-lg border bg-black/40 p-2">
+          <video
+            src={preview.url}
+            controls
+            autoPlay
+            playsInline
+            preload="metadata"
+            className="w-full max-w-md rounded border border-border"
+          />
+          <p className="text-muted-foreground mt-1 text-[11px]">
+            Source {preview.startSec.toFixed(1)}–{preview.endSec.toFixed(1)} s.
+            Seek within the player; the link expires in an hour.
+          </p>
+        </div>
+      )}
+      {error !== null && (
+        <p className="text-destructive mt-1 text-[11px]">{error}</p>
+      )}
+    </div>
+  );
+}
+
 function ClipPlayback({ candidateId }: { candidateId: string }) {
   const [pending, startTransition] = useTransition();
   const [url, setUrl] = useState<string | null>(null);
@@ -534,6 +601,7 @@ function CandidateCard({
         </p>
       )}
       <Evidence candidate={candidate} />
+      <SourcePreview candidate={candidate} />
       <RenderJobStatus render={render} candidateId={candidate.id} />
 
       {nudging && (
