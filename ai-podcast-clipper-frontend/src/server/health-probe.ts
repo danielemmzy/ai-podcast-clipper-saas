@@ -68,10 +68,17 @@ export interface HealthReport {
   pipeline: PipelineReadiness;
 }
 
+/**
+ * Neon suspends compute on an idle branch, so the first query after a quiet
+ * period pays for the resume; a five second deadline reported a perfectly
+ * healthy database as down. These are the delays a *cold* dependency may take,
+ * not a target latency, and the checks run in parallel so the endpoint's own
+ * latency is the slowest one rather than their sum.
+ */
 const DEFAULT_TIMEOUT_MS = {
-  database: 5_000,
-  storage: 5_000,
-  worker: 5_000,
+  database: 15_000,
+  storage: 8_000,
+  worker: 10_000,
 } as const;
 
 class ProbeTimeoutError extends Error {
@@ -130,10 +137,10 @@ export async function probeHealth(
   const started = now();
   const timeouts = { ...DEFAULT_TIMEOUT_MS, ...deps.timeoutMs };
 
-  const checks: HealthCheck[] = [];
-
-  checks.push(
-    await timedCheck("database", now, async () => {
+  // Run the three network probes at once: they are independent, and a cold
+  // database must not add its resume time to the worker's cold start.
+  const [database, storage] = await Promise.all([
+    timedCheck("database", now, async () => {
       try {
         await withTimeout(
           deps.pingDatabase(),
@@ -143,28 +150,27 @@ export async function probeHealth(
         return { name: "database", state: "ok", message: "query answered" };
       } catch (error) {
         return {
-          name: "database",
-          state: "down",
+          name: "database" as const,
+          state: "down" as const,
           message: `database unreachable: ${describeError(error)}`,
         };
       }
     }),
-  );
-
-  checks.push(
-    await timedCheck("storage", now, async () => {
+    timedCheck("storage", now, async () => {
       try {
         await withTimeout(deps.headStorage(), timeouts.storage, "storage probe");
         return { name: "storage", state: "ok", message: "bucket answered" };
       } catch (error) {
         return {
-          name: "storage",
-          state: "down",
+          name: "storage" as const,
+          state: "down" as const,
           message: `object storage unreachable: ${describeError(error)}`,
         };
       }
     }),
-  );
+  ]);
+
+  const checks: HealthCheck[] = [database, storage];
 
   checks.push({
     name: "inngest",

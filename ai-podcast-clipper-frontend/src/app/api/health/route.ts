@@ -17,7 +17,6 @@
 
 import { HeadBucketCommand } from "@aws-sdk/client-s3";
 
-import { env } from "~/env";
 import {
   workerEnvFromProcess,
   resolveWorkerConfig,
@@ -108,6 +107,14 @@ export async function GET(): Promise<Response> {
           .join(","),
         pipeline: report.pipeline.source,
       },
+      // The message is already redacted by the probe and again by the logger;
+      // without it a "database down" line says nothing actionable.
+      ...(report.checks.find((entry) => entry.state === "down") === undefined
+        ? {}
+        : {
+            error: report.checks.find((entry) => entry.state === "down")!
+              .message,
+          }),
     });
   }
 

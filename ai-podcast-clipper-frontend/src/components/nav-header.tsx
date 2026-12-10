@@ -3,7 +3,13 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { signOut } from "next-auth/react";
-import { Clapperboard, CreditCard, LayoutGrid, Sparkles } from "lucide-react";
+import {
+  Clapperboard,
+  CreditCard,
+  Gauge,
+  LayoutGrid,
+  Sparkles,
+} from "lucide-react";
 
 import { cn } from "~/lib/utils";
 import { Avatar, AvatarFallback } from "./ui/avatar";
@@ -19,6 +25,7 @@ import {
 
 const NAV_LINKS = [
   { href: "/dashboard", label: "Studio", icon: LayoutGrid },
+  { href: "/dashboard/usage", label: "Usage", icon: Gauge },
   { href: "/dashboard/billing", label: "Billing", icon: CreditCard },
 ] as const;
 
@@ -123,6 +130,12 @@ const NavHeader = ({ credits, email }: { credits: number; email: string }) => {
                 <Link href="/dashboard">
                   <LayoutGrid aria-hidden="true" />
                   Studio
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link href="/dashboard/usage">
+                  <Gauge aria-hidden="true" />
+                  Usage
                 </Link>
               </DropdownMenuItem>
               <DropdownMenuItem asChild>

@@ -153,12 +153,30 @@ describe("probeHealth", () => {
   });
 
   it("measures a round trip per check with the injected clock", async () => {
+    // The database and storage probes run in parallel, so the clock is read in
+    // whatever order they start and finish; what must hold is that every check
+    // carries a non-negative measurement and the report carries a timestamp.
     let tick = 0;
-    const report = await probeHealth(
-      deps({ now: () => (tick += 7) }),
-    );
-    const database = check(report, "database");
-    assert.equal(database.latencyMs, 7);
+    const report = await probeHealth(deps({ now: () => (tick += 7) }));
+    for (const entry of report.checks) {
+      if (entry.latencyMs !== undefined) {
+        assert.ok(entry.latencyMs >= 0, `${entry.name} latency`);
+      }
+    }
+    assert.ok(check(report, "database").latencyMs !== undefined);
+    assert.ok(check(report, "storage").latencyMs !== undefined);
     assert.match(report.checkedAt, /^\d{4}-\d{2}-\d{2}T/);
+  });
+
+  it("reports the probes' names in a stable order however they finish", async () => {
+    const report = await probeHealth(
+      deps({
+        pingDatabase: () => new Promise((resolve) => setTimeout(() => resolve(1), 5)),
+      }),
+    );
+    assert.deepEqual(
+      report.checks.map((entry) => entry.name),
+      ["database", "storage", "inngest", "worker", "pipeline"],
+    );
   });
 });
