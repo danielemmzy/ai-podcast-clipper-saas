@@ -174,6 +174,9 @@ test("overlap above fifty percent merges into the higher score", () => {
     id: "b",
     intoId: "a",
     overlap: 0.75,
+    // The reason is part of the audit trail: an operator can tell a time merge
+    // from a seam merge when a clip's window looks wider than what was drafted.
+    reason: "overlap",
   });
 });
 

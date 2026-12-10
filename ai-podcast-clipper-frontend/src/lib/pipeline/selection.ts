@@ -118,6 +118,22 @@ function draftText(draft: CandidateDraft): string {
   return `${draft.hook} ${draft.title} ${draft.description}`;
 }
 
+/**
+ * The words a candidate actually quotes, for text-aware merging.
+ *
+ * The quoted excerpt is the strongest signal that two proposals are the same
+ * moment; the hook and title are the model's summary and may differ between two
+ * runs on the same audio. Falling back to the summary keeps a candidate without
+ * an excerpt mergeable at all.
+ */
+function mergeText(draft: CandidateDraft): string {
+  const excerpt =
+    typeof draft.evidence?.transcript === "string"
+      ? draft.evidence.transcript
+      : "";
+  return `${excerpt.trim()} ${draft.hook} ${draft.title}`.trim();
+}
+
 function outsideChunk(draft: DraftCandidate): boolean {
   const tolerance = 2;
   return (
@@ -227,15 +243,20 @@ export function selectCandidates(
     survivors.push(...kept);
   }
 
-  /* 2. Cross-chunk de-duplication; >50% overlap keeps the better score. */
+  /* 2. Cross-chunk de-duplication.
+   *
+   * Overlap, near-identical text within a few seconds, and abutting windows that
+   * split one sentence are all the same moment. A seam merge widens the survivor
+   * to the union, so the cap it must respect is the product's clip maximum. */
   const deduped = dedupeCandidates(
     survivors.map((entry) => ({
       id: entry.input.id,
       startSec: entry.startSec,
       endSec: entry.endSec,
       score: entry.score,
+      text: mergeText(entry.input.draft),
     })),
-    0.5,
+    { threshold: 0.5, maxMergedDurationSec: context.maxClipSec },
   );
 
   const byId = new Map(survivors.map((entry) => [entry.input.id, entry]));
@@ -248,6 +269,7 @@ export function selectCandidates(
         id: kept.id,
         startSec: kept.startSec,
         endSec: kept.endSec,
+        durationSec: Math.round((kept.endSec - kept.startSec) * 1_000) / 1_000,
         signals: entry.signals,
         text: entry.text,
       },
