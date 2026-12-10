@@ -150,6 +150,54 @@ test("a repeated word at a genuinely different time is kept", () => {
   assert.equal(merged.length, 2);
 });
 
+test("a seam word is not duplicated just because the second decode punctuates it differently", () => {
+  const merged = mergeOverlapWords(
+    [word("world", 600.4, 600.8)],
+    [word("World,", 600.44, 600.83)],
+  );
+  assert.deepEqual(
+    merged.map((w) => w.word),
+    ["world"],
+    "the earlier copy wins and the punctuated duplicate is dropped",
+  );
+});
+
+test("jitter wider than one 50 ms bucket still collapses the same word", () => {
+  // 599.94 vs 600.08: 140 ms apart, which used to straddle bucket boundaries.
+  const merged = mergeOverlapWords(
+    [word("seam", 599.94, 600.2)],
+    [word("seam", 600.08, 600.32)],
+  );
+  assert.equal(merged.length, 1);
+});
+
+test("a word genuinely repeated in quick succession is kept", () => {
+  const merged = mergeOverlapWords(
+    [word("no", 10, 10.2), word("no", 10.25, 10.45)],
+    [],
+  );
+  assert.equal(merged.length, 2, "250 ms apart is two words, not jitter");
+});
+
+test("the seam drops the duplicate but keeps the words only one side heard", () => {
+  const left = [
+    word("so", 595, 595.3),
+    word("that", 596, 596.2),
+    word("is", 597, 597.1),
+  ];
+  const right = [
+    word("Is", 597.06, 597.12),
+    word("the", 598, 598.2),
+    word("point", 599, 599.4),
+  ];
+  const merged = mergeOverlapWords(left, right);
+  assert.deepEqual(
+    merged.map((w) => w.word.toLowerCase()),
+    ["so", "that", "is", "the", "point"],
+  );
+  assert.equal(new Set(merged.map((w) => w.start)).size, merged.length);
+});
+
 /* ------------------------------------------------------------------- reuse */
 
 const BEARING = {

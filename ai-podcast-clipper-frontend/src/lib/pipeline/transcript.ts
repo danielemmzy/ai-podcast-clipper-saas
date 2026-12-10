@@ -100,26 +100,64 @@ export function transcriptHash(transcript: ChunkTranscript): string {
 }
 
 /**
+ * How far apart two copies of the same word may start and still be one word.
+ *
+ * Two decodes of the same audio agree to within a few tens of milliseconds;
+ * 150 ms absorbs that without merging a word genuinely said twice in quick
+ * succession ("no no no" arrives ~250 ms apart).
+ */
+export const OVERLAP_MERGE_TOLERANCE_SEC = 0.15;
+
+/**
+ * Compare words by what was said, not how it was punctuated.
+ *
+ * The same word at a chunk seam can be emitted as `world` by one decode of the
+ * overlap and `World,` by the other. Exact text matching kept both, so the
+ * joined transcript repeated itself at every seam.
+ */
+function mergeKey(word: string): string {
+  const stripped = word.toLowerCase().replace(/[^\p{L}\p{N}']/gu, "");
+  return stripped === "" ? word.toLowerCase() : stripped;
+}
+
+/**
  * Concatenate adjacent chunk transcripts, dropping the words that the overlap
  * duplicated. `left` wins, so the result depends on chunk order, not on which
  * transcript was produced first.
+ *
+ * Matching is by normalised text plus start time within
+ * `OVERLAP_MERGE_TOLERANCE_SEC`, not by a fixed time bucket: a word that lands
+ * 60 ms later in the second decode used to straddle a bucket boundary and
+ * survive as a duplicate.
  */
 export function mergeOverlapWords(
   left: readonly TimedWord[],
   right: readonly TimedWord[],
 ): TimedWord[] {
-  const merged = new Map<string, TimedWord>();
+  const merged: TimedWord[] = [];
+  const byWord = new Map<string, TimedWord[]>();
 
   const add = (word: TimedWord): void => {
-    // 50 ms buckets absorb the jitter between two decodes of the same audio.
-    const key = `${word.word.toLowerCase()}@${Math.round(word.start * 20)}`;
-    if (!merged.has(key)) merged.set(key, word);
+    const key = mergeKey(word.word);
+    const candidates = byWord.get(key);
+    if (
+      candidates !== undefined &&
+      candidates.some(
+        (existing) =>
+          Math.abs(existing.start - word.start) <= OVERLAP_MERGE_TOLERANCE_SEC,
+      )
+    ) {
+      return;
+    }
+    merged.push(word);
+    if (candidates === undefined) byWord.set(key, [word]);
+    else candidates.push(word);
   };
 
   for (const word of left) add(word);
   for (const word of right) add(word);
 
-  return [...merged.values()].sort((a, b) => a.start - b.start);
+  return merged.sort((a, b) => a.start - b.start);
 }
 
 /** The fields a chunk needs before its transcript counts as reusable. */
