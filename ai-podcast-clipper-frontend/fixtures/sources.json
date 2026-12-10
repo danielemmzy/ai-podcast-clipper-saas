@@ -71,7 +71,7 @@
     {
       "id": 9,
       "category": "long-stream",
-      "targetDurationSec": [24000, 26000],
+      "targetDurationSec": [24000, 25200],
       "platform": "twitch",
       "expectChat": true,
       "url": null,

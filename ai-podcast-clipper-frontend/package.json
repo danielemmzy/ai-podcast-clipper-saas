@@ -34,7 +34,8 @@
     "fixture:prepare": "node --env-file-if-exists=.env.local scripts/fixture-prepare.ts --apply",
     "evidence:dispatch": "node --env-file-if-exists=.env.local scripts/evidence-dispatch.ts",
     "evidence:approval": "node --env-file-if-exists=.env.local scripts/evidence-approval.ts",
-    "evidence:budget": "node --env-file-if-exists=.env.local scripts/evidence-budget.ts"
+    "evidence:budget": "node --env-file-if-exists=.env.local scripts/evidence-budget.ts",
+    "eval:report": "node --env-file-if-exists=.env.local scripts/eval-report.ts"
   },
   "dependencies": {
     "@auth/prisma-adapter": "^2.7.2",
