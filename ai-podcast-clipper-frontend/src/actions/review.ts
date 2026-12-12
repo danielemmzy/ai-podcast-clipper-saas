@@ -17,6 +17,7 @@
 
 import { revalidatePath } from "next/cache";
 
+import { candidateEditSchema } from "~/schemas/review";
 import { auth } from "~/server/auth";
 import { createPrismaCandidateStore } from "~/server/candidate-store";
 import { db } from "~/server/db";
@@ -97,6 +98,72 @@ export async function reviewCandidate(input: {
     ...(input.endSec === undefined ? {} : { endSec: input.endSec }),
     ...(input.reason === undefined ? {} : { reason: input.reason }),
     ...(words === undefined ? {} : { words }),
+  });
+
+  if (!result.ok) {
+    return failure(result.code, result.message);
+  }
+
+  revalidatePath(`/dashboard/sources/${candidate.sourceId}`);
+  revalidatePath("/dashboard");
+
+  return {
+    ok: true,
+    candidateId: result.candidateId,
+    status: result.status,
+    noop: result.noop,
+    startSec: result.startSec,
+    endSec: result.endSec,
+  };
+}
+
+/**
+ * Correct a candidate's title or description.
+ *
+ * The browser supplies text and an id, nothing else: the schema rejects any
+ * other field, so a client cannot smuggle a status, a user id or a source id
+ * into the write. Ownership is re-checked against the session, and the store
+ * re-reads the candidate inside its transaction — a candidate owned by another
+ * account reads as `CANDIDATE_NOT_FOUND` rather than "forbidden", which keeps
+ * the action from confirming that an id exists.
+ *
+ * An edit is never an approval. The store resets `APPROVED` to `PROPOSED` when
+ * the text actually changes, and reports a concurrent change as a refusal
+ * rather than overwriting it.
+ */
+export async function editCandidate(input: unknown): Promise<ReviewActionResult> {
+  const parsed = candidateEditSchema.safeParse(input);
+  if (!parsed.success) {
+    return failure(
+      "INVALID_EDIT",
+      parsed.error.issues[0]?.message ?? "That edit is not valid.",
+    );
+  }
+
+  const userId = await currentUserId();
+  if (userId === null) {
+    return failure("UNAUTHORIZED", "Sign in to edit candidates.");
+  }
+
+  const candidate = await db.candidate.findFirst({
+    where: { id: parsed.data.candidateId, source: { userId } },
+    select: { sourceId: true },
+  });
+  if (candidate === null) {
+    return failure(
+      "CANDIDATE_NOT_FOUND",
+      "That candidate does not exist for this account.",
+    );
+  }
+
+  const result = await createPrismaCandidateStore(db).applyReview({
+    userId,
+    candidateId: parsed.data.candidateId,
+    action: "edit",
+    ...(parsed.data.title === undefined ? {} : { title: parsed.data.title }),
+    ...(parsed.data.description === undefined
+      ? {}
+      : { description: parsed.data.description }),
   });
 
   if (!result.ok) {

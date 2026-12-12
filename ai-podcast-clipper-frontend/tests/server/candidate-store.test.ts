@@ -199,14 +199,25 @@ test("an empty selection writes nothing", async () => {
 
 /* --------------------------------------------------------------- applyReview */
 
-function reviewDb(row: {
-  status: string;
-  startSec: number;
-  endSec: number;
-  userStartSec: number | null;
-  userEndSec: number | null;
-}) {
-  const writes: { feedback: unknown[]; updates: unknown[] } = {
+/** The version the store reads and repeats in its compare-and-swap. */
+const UPDATED_AT = new Date("2026-12-10T09:00:00.000Z");
+
+function reviewDb(
+  row: {
+    status: string;
+    startSec: number;
+    endSec: number;
+    userStartSec: number | null;
+    userEndSec: number | null;
+    title?: string;
+    description?: string;
+  },
+  options: { conflict?: boolean } = {},
+) {
+  const writes: {
+    feedback: unknown[];
+    updates: unknown[];
+  } = {
     feedback: [],
     updates: [],
   };
@@ -218,13 +229,18 @@ function reviewDb(row: {
       async findFirst() {
         return {
           id: "candidate-1",
+          title: "Original title",
+          description: "Original description",
+          updatedAt: UPDATED_AT,
           ...row,
           source: { durationSec: 3_600, minClipSec: 20, maxClipSec: 45 },
         };
       },
-      async update(call: unknown) {
+      // The store writes only through a conditional `updateMany`; a plain
+      // `update` is deliberately absent so a regression fails loudly.
+      async updateMany(call: unknown) {
         writes.updates.push(call);
-        return call;
+        return { count: options.conflict === true ? 0 : 1 };
       },
     },
     feedback: {
@@ -258,8 +274,14 @@ test("approving through the store writes feedback and the approved status", asyn
   assert.equal(result.status, "APPROVED");
   assert.equal(result.noop, false);
   assert.equal(writes.feedback.length, 1);
+  // The write is conditional on the state the transaction read, so it cannot
+  // overwrite a decision or render claim that landed in between.
   assert.deepEqual(writes.updates[0], {
-    where: { id: "candidate-1" },
+    where: {
+      id: "candidate-1",
+      status: "PROPOSED",
+      updatedAt: UPDATED_AT,
+    },
     data: { status: "APPROVED", userStartSec: null, userEndSec: null },
   });
 });
@@ -350,6 +372,207 @@ test("a missing source duration blocks review instead of guessing", async () => 
   assert.equal(result.ok, false);
   if (result.ok) return;
   assert.equal(result.code, "SOURCE_DURATION_UNKNOWN");
+});
+
+/* -------------------------------------------------------------------- edit */
+
+test("editing an approved candidate's title resets it to proposed", async () => {
+  const { db, writes } = reviewDb({
+    status: "APPROVED",
+    startSec: 100,
+    endSec: 130,
+    userStartSec: null,
+    userEndSec: null,
+  });
+  const store = createPrismaCandidateStore(db);
+
+  const result = await store.applyReview({
+    userId: "user-1",
+    candidateId: "candidate-1",
+    action: "edit",
+    title: "  Better title  ",
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.status, "PROPOSED");
+  assert.equal(result.noop, false);
+  assert.equal(result.startSec, 100);
+  assert.deepEqual(writes.updates[0], {
+    where: { id: "candidate-1", status: "APPROVED", updatedAt: UPDATED_AT },
+    data: {
+      status: "PROPOSED",
+      title: "Better title",
+      description: "Original description",
+    },
+  });
+  assert.deepEqual(writes.feedback, [
+    {
+      data: {
+        candidateId: "candidate-1",
+        action: "edit",
+        reason: "edited title",
+      },
+    },
+  ]);
+});
+
+test("a description-only edit leaves the title alone", async () => {
+  const { db, writes } = reviewDb({
+    status: "PROPOSED",
+    startSec: 100,
+    endSec: 130,
+    userStartSec: null,
+    userEndSec: null,
+  });
+  const store = createPrismaCandidateStore(db);
+
+  const result = await store.applyReview({
+    userId: "user-1",
+    candidateId: "candidate-1",
+    action: "edit",
+    description: "Corrected description.",
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.status, "PROPOSED");
+  const update = writes.updates[0] as { data: Record<string, unknown> };
+  assert.equal(update.data.title, "Original title");
+  assert.equal(update.data.description, "Corrected description.");
+});
+
+test("a no-op edit writes no row change and keeps the approval", async () => {
+  const { db, writes } = reviewDb({
+    status: "APPROVED",
+    startSec: 100,
+    endSec: 130,
+    userStartSec: null,
+    userEndSec: null,
+  });
+  const store = createPrismaCandidateStore(db);
+
+  const result = await store.applyReview({
+    userId: "user-1",
+    candidateId: "candidate-1",
+    action: "edit",
+    title: "Original title",
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.noop, true);
+  assert.equal(result.status, "APPROVED");
+  assert.equal(writes.updates.length, 0);
+  assert.equal(writes.feedback.length, 0);
+});
+
+test("editing a rendered candidate is refused before any write", async () => {
+  const { db, writes } = reviewDb({
+    status: "RENDERED",
+    startSec: 100,
+    endSec: 130,
+    userStartSec: null,
+    userEndSec: null,
+  });
+  const store = createPrismaCandidateStore(db);
+
+  const result = await store.applyReview({
+    userId: "user-1",
+    candidateId: "candidate-1",
+    action: "edit",
+    title: "New title",
+  });
+
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.code, "REVIEW_REJECTED");
+  assert.match(result.message, /already been rendered/);
+  assert.equal(writes.updates.length, 0);
+  assert.equal(writes.feedback.length, 0);
+});
+
+test("an empty title never reaches the database", async () => {
+  const { db, writes } = reviewDb({
+    status: "PROPOSED",
+    startSec: 100,
+    endSec: 130,
+    userStartSec: null,
+    userEndSec: null,
+  });
+  const store = createPrismaCandidateStore(db);
+
+  const result = await store.applyReview({
+    userId: "user-1",
+    candidateId: "candidate-1",
+    action: "edit",
+    title: "   ",
+  });
+
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.code, "REVIEW_REJECTED");
+  assert.match(result.message, /cannot be empty/);
+  assert.equal(writes.updates.length, 0);
+  assert.equal(writes.feedback.length, 0);
+});
+
+/* ------------------------------------------------- edit vs render claim */
+
+test("an edit cannot overwrite a render claim that landed after its read", async () => {
+  // The transaction read `APPROVED`; a render claim then moved the row to
+  // `RENDERED`. The compare-and-swap matches no row, so the stale write is
+  // refused instead of writing `PROPOSED` over a job that already exists.
+  const { db, writes } = reviewDb(
+    {
+      status: "APPROVED",
+      startSec: 100,
+      endSec: 130,
+      userStartSec: null,
+      userEndSec: null,
+    },
+    { conflict: true },
+  );
+  const store = createPrismaCandidateStore(db);
+
+  const result = await store.applyReview({
+    userId: "user-1",
+    candidateId: "candidate-1",
+    action: "edit",
+    title: "New title",
+  });
+
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.code, "REVIEW_REJECTED");
+  assert.match(result.message, /candidate changed/i);
+  // No feedback row may claim an edit that was never applied.
+  assert.equal(writes.feedback.length, 0);
+});
+
+test("an approval cannot be written over a render claim either", async () => {
+  const { db, writes } = reviewDb(
+    {
+      status: "PROPOSED",
+      startSec: 100,
+      endSec: 130,
+      userStartSec: null,
+      userEndSec: null,
+    },
+    { conflict: true },
+  );
+  const store = createPrismaCandidateStore(db);
+
+  const result = await store.applyReview({
+    userId: "user-1",
+    candidateId: "candidate-1",
+    action: "approve",
+  });
+
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.code, "REVIEW_REJECTED");
+  assert.equal(writes.feedback.length, 0);
 });
 
 /* ----------------------------------------------------------------- listReview */

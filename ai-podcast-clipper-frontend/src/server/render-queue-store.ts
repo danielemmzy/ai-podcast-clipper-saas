@@ -9,6 +9,13 @@
  * `fail` marks the candidate `RENDER_FAILED`; retrying requires a fresh
  * approval, which is the review rule from T-025. The queue never silently
  * retries a failed clip.
+ *
+ * **The claim is the snapshot.** Bounds are read before the conditional
+ * `APPROVED -> RENDERED` update, and that update is what seals them: review
+ * writes are compare-and-swap on the status they read, so once a row is
+ * `RENDERED` no edit or nudge can change its text or its window. A job is
+ * therefore rendered from exactly the candidate the operator approved, never a
+ * mixture of the old and the new one.
  */
 
 import type { PrismaClient } from "@prisma/client";
@@ -169,11 +176,28 @@ export function createPrismaRenderQueueStore(
           data: { status: "RENDERED" },
         });
         if (claimed.count === 0) {
+          // The row moved between the read and the claim. Name the real reason:
+          // a competing render and an approval invalidated by an edit are
+          // different operator mistakes.
+          const current = await tx.candidate.findUnique({
+            where: { id: candidateId },
+            select: { status: true },
+          });
+          if (current?.status === "RENDERED") {
+            return {
+              ok: false as const,
+              code: "ALREADY_CONSUMED" as const,
+              message:
+                "Another request consumed this approval first; nothing was queued.",
+            };
+          }
           return {
             ok: false as const,
-            code: "ALREADY_CONSUMED" as const,
+            code: "NOT_APPROVED" as const,
             message:
-              "Another request consumed this approval first; nothing was queued.",
+              `The candidate is ${current?.status ?? "no longer approved"}; ` +
+              "its approval was invalidated before the queue claimed it. " +
+              "Approve it again to queue a render.",
           };
         }
 

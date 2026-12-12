@@ -30,14 +30,32 @@ export type ReviewStatus =
   | "RENDERED"
   | "RENDER_FAILED";
 
-export type ReviewAction = "approve" | "nudge" | "reject";
+export type ReviewAction = "approve" | "nudge" | "reject" | "edit";
 
 export type ReviewErrorCode =
   | "not-reviewable"
   | "already-consumed"
   | "not-approved"
   | "transcript-unavailable"
-  | "invalid-boundaries";
+  | "invalid-boundaries"
+  | "invalid-edit";
+
+/** Caps that keep an edit a correction, not a rewrite of the model's summary. */
+export const EDIT_TITLE_MAX = 120;
+export const EDIT_DESCRIPTION_MAX = 800;
+
+export interface CandidateEdit {
+  title?: string;
+  description?: string;
+}
+
+export interface EditDecision {
+  status: ReviewStatus;
+  title: string;
+  description: string;
+  feedback: FeedbackWrite | null;
+  noop: boolean;
+}
 
 export class ReviewError extends Error {
   readonly code: ReviewErrorCode;
@@ -56,6 +74,14 @@ export interface ReviewCandidate {
   endSec: number;
   userStartSec: number | null;
   userEndSec: number | null;
+}
+
+/** What an edit needs to see and what it may change. */
+export interface EditableCandidate {
+  id: string;
+  status: ReviewStatus;
+  title: string;
+  description: string;
 }
 
 export interface ReviewContext {
@@ -130,6 +156,99 @@ function assertReviewable(
       `Candidate ${candidate.id} is ${candidate.status}; only a proposed, approved or failed-render clip can be nudged.`,
     );
   }
+}
+
+/**
+ * Edit the candidate's text.
+ *
+ * The AI's title and description are a proposal like the window is, so the
+ * operator may correct them. Two rules keep that honest:
+ *
+ *  - **An edit is not an approval, and it invalidates one.** A candidate that
+ *    was `APPROVED` goes back to `PROPOSED`, because the text the operator
+ *    approved is no longer the text on the card. Approval stays a separate,
+ *    explicit action.
+ *  - **A rendered clip cannot be relabelled into something else.** Once the
+ *    approval is consumed the clip exists; a different title belongs to a new
+ *    candidate, not a silent edit of a finished render.
+ */
+export function planEdit(
+  candidate: EditableCandidate,
+  edit: CandidateEdit,
+): EditDecision {
+  if (candidate.status === "RENDERED") {
+    throw new ReviewError(
+      "already-consumed",
+      `Candidate ${candidate.id} has already been rendered; its text can no longer change.`,
+    );
+  }
+
+  const hasTitle = edit.title !== undefined;
+  const hasDescription = edit.description !== undefined;
+  if (!hasTitle && !hasDescription) {
+    throw new ReviewError(
+      "invalid-edit",
+      "An edit needs a title, a description, or both.",
+    );
+  }
+
+  let title = candidate.title;
+  if (hasTitle) {
+    const trimmed = (edit.title ?? "").trim();
+    if (trimmed === "") {
+      throw new ReviewError("invalid-edit", "A candidate title cannot be empty.");
+    }
+    if (trimmed.length > EDIT_TITLE_MAX) {
+      throw new ReviewError(
+        "invalid-edit",
+        `A candidate title is limited to ${EDIT_TITLE_MAX} characters.`,
+      );
+    }
+    title = trimmed;
+  }
+
+  let description = candidate.description;
+  if (hasDescription) {
+    const trimmed = (edit.description ?? "").trim();
+    if (trimmed.length > EDIT_DESCRIPTION_MAX) {
+      throw new ReviewError(
+        "invalid-edit",
+        `A candidate description is limited to ${EDIT_DESCRIPTION_MAX} characters.`,
+      );
+    }
+    description = trimmed;
+  }
+
+  if (title === candidate.title && description === candidate.description) {
+    return {
+      status: candidate.status,
+      title,
+      description,
+      feedback: null,
+      noop: true,
+    };
+  }
+
+  const changed = [
+    title === candidate.title ? null : "title",
+    description === candidate.description ? null : "description",
+  ].filter((field): field is string => field !== null);
+
+  return {
+    // Text is part of what the operator approved.
+    status: candidate.status === "APPROVED" ? "PROPOSED" : candidate.status,
+    title,
+    description,
+    feedback: {
+      action: "edit",
+      fromStart: null,
+      fromEnd: null,
+      toStart: null,
+      toEnd: null,
+      reason: `edited ${changed.join(" and ")}`,
+    },
+    noop: false,
+  };
 }
 
 /**

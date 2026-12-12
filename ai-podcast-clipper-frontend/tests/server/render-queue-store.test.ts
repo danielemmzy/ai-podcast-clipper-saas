@@ -28,6 +28,8 @@ function queueDb(options: {
   candidate?: Record<string, unknown> | null;
   claimed?: number;
   jobId?: string;
+  /** The status a competing writer left behind when the claim lost. */
+  afterClaimStatus?: string;
 }) {
   const calls = {
     updates: [] as unknown[],
@@ -47,6 +49,10 @@ function queueDb(options: {
       async updateMany(call: unknown) {
         calls.updates.push(call);
         return { count: options.claimed ?? 1 };
+      },
+      async findUnique() {
+        // Only reached when the claim lost; it reports what the winner wrote.
+        return { status: options.afterClaimStatus ?? "RENDERED" };
       },
     },
     renderJob: {
@@ -121,6 +127,24 @@ test("a consumed approval cannot be queued again", async () => {
   assert.equal(result.ok, false);
   if (result.ok) return;
   assert.equal(result.code, "ALREADY_CONSUMED");
+  assert.equal(calls.created.length, 0);
+});
+
+test("an approval invalidated by an edit before the claim is not queued", async () => {
+  // An edit reset the approved row to proposed between the read and the claim.
+  // The refusal names the real cause instead of blaming another render.
+  const { db, calls } = queueDb({ claimed: 0, afterClaimStatus: "PROPOSED" });
+  const store = createPrismaRenderQueueStore(db);
+
+  const result = await store.enqueueApproved({
+    candidateId: "candidate-1",
+    userId: "user-1",
+  });
+
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.code, "NOT_APPROVED");
+  assert.match(result.message, /invalidated/);
   assert.equal(calls.created.length, 0);
 });
 

@@ -2,14 +2,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  EDIT_DESCRIPTION_MAX,
+  EDIT_TITLE_MAX,
   ReviewError,
   assertRenderable,
   consumeApproval,
   decideReview,
   effectiveBounds,
+  planEdit,
   snapNudge,
 } from "../../src/lib/pipeline/review.ts";
 import type {
+  EditableCandidate,
   ReviewCandidate,
   ReviewContext,
 } from "../../src/lib/pipeline/review.ts";
@@ -261,5 +265,145 @@ test("a failed render is still not renderable until it is approved again", () =>
     () => assertRenderable(candidate({ status: "RENDER_FAILED" })),
     (error: unknown) =>
       error instanceof ReviewError && error.code === "not-approved",
+  );
+});
+
+/* ------------------------------------------------------------------ edit */
+
+function editable(
+  overrides: Partial<EditableCandidate> = {},
+): EditableCandidate {
+  return {
+    id: "candidate-1",
+    status: "PROPOSED",
+    title: "The moment we shipped it",
+    description: "A short description of the moment.",
+    ...overrides,
+  };
+}
+
+function editError(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (error) {
+    if (error instanceof ReviewError) return error.code;
+    throw error;
+  }
+  throw new Error("expected the edit to be refused");
+}
+
+test("a title-only edit keeps the description and records what changed", () => {
+  const decision = planEdit(editable(), { title: "  A better title  " });
+
+  assert.equal(decision.status, "PROPOSED");
+  assert.equal(decision.title, "A better title");
+  assert.equal(decision.description, "A short description of the moment.");
+  assert.equal(decision.noop, false);
+  assert.deepEqual(decision.feedback, {
+    action: "edit",
+    fromStart: null,
+    fromEnd: null,
+    toStart: null,
+    toEnd: null,
+    reason: "edited title",
+  });
+});
+
+test("a description-only edit keeps the title", () => {
+  const decision = planEdit(editable(), { description: "Corrected text." });
+
+  assert.equal(decision.title, "The moment we shipped it");
+  assert.equal(decision.description, "Corrected text.");
+  assert.equal(decision.feedback?.reason, "edited description");
+});
+
+test("editing both fields records both, in a stable order", () => {
+  const decision = planEdit(editable(), {
+    description: "New description.",
+    title: "New title",
+  });
+
+  assert.equal(decision.feedback?.reason, "edited title and description");
+  assert.equal(decision.title, "New title");
+  assert.equal(decision.description, "New description.");
+});
+
+test("an empty or whitespace-only title is refused", () => {
+  assert.equal(editError(() => planEdit(editable(), { title: "" })), "invalid-edit");
+  assert.equal(
+    editError(() => planEdit(editable(), { title: "   \n  " })),
+    "invalid-edit",
+  );
+});
+
+test("an edit with no fields at all is refused", () => {
+  assert.equal(editError(() => planEdit(editable(), {})), "invalid-edit");
+});
+
+test("the title and description limits are enforced exactly", () => {
+  const atLimit = "x".repeat(EDIT_TITLE_MAX);
+  assert.equal(planEdit(editable(), { title: atLimit }).title, atLimit);
+  assert.equal(
+    editError(() => planEdit(editable(), { title: atLimit + "x" })),
+    "invalid-edit",
+  );
+
+  const descriptionAtLimit = "y".repeat(EDIT_DESCRIPTION_MAX);
+  assert.equal(
+    planEdit(editable(), { description: descriptionAtLimit }).description,
+    descriptionAtLimit,
+  );
+  assert.equal(
+    editError(() =>
+      planEdit(editable(), { description: descriptionAtLimit + "y" }),
+    ),
+    "invalid-edit",
+  );
+});
+
+test("a description may be cleared, because it is optional", () => {
+  const decision = planEdit(editable(), { description: "" });
+
+  assert.equal(decision.description, "");
+  assert.equal(decision.noop, false);
+  assert.equal(decision.feedback?.reason, "edited description");
+});
+
+test("a no-op edit preserves status and approval and writes no feedback", () => {
+  const approved = editable({ status: "APPROVED" });
+  const decision = planEdit(approved, {
+    // Whitespace is trimmed before comparison, so this is the same text.
+    title: `  ${approved.title}  `,
+    description: approved.description,
+  });
+
+  assert.equal(decision.noop, true);
+  assert.equal(decision.status, "APPROVED");
+  assert.equal(decision.feedback, null);
+});
+
+test("a meaningful edit invalidates an approval", () => {
+  const decision = planEdit(editable({ status: "APPROVED" }), {
+    title: "Different wording",
+  });
+
+  assert.equal(decision.status, "PROPOSED");
+  assert.equal(decision.noop, false);
+});
+
+test("editing a proposed or failed-render candidate keeps its status", () => {
+  const proposed = planEdit(editable(), { title: "New" });
+  assert.equal(proposed.status, "PROPOSED");
+
+  const failed = planEdit(editable({ status: "RENDER_FAILED" }), {
+    title: "New",
+  });
+  assert.equal(failed.status, "RENDER_FAILED");
+});
+
+test("a rendered clip's text cannot be changed", () => {
+  assert.equal(
+    editError(() => planEdit(editable({ status: "RENDERED" }), { title: "New" })),
+    "already-consumed",
   );
 });

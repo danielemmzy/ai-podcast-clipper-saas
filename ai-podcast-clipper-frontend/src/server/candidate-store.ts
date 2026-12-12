@@ -12,6 +12,13 @@
  *  3. **Approval is consumed once.** `claimForRender` is a single conditional
  *     `updateMany` from `APPROVED` to `RENDERED`, so two requests have one
  *     winner.
+ *  4. **A review write never lands on a state it did not read.** Every review
+ *     decision and edit is a compare-and-swap on `(id, status, updatedAt)`.
+ *     A render claim moves the row to `RENDERED`, so a concurrent edit or
+ *     nudge loses the swap instead of writing an earlier status back over a
+ *     job that already exists. Because `RENDERED` is also immutable to review,
+ *     the bounds and text a render job snapshots at enqueue cannot change
+ *     underneath it.
  *
  * `listReview` derives every count from real rows. There is no percentage and
  * no optimistic progress: a section is complete only when its chunks say so.
@@ -28,6 +35,7 @@ import {
   ReviewError,
   decideReview,
   effectiveBounds,
+  planEdit,
 } from "../lib/pipeline/review.ts";
 import type {
   ReviewAction,
@@ -189,6 +197,9 @@ export interface CandidateStore {
     startSec?: number;
     endSec?: number;
     reason?: string;
+    /** `edit` only: the corrected text. An edit never approves a candidate. */
+    title?: string;
+    description?: string;
     words?: readonly TimedWord[];
   }): Promise<StoreResult<ApplyReviewResult>>;
   claimForRender(input: {
@@ -595,6 +606,10 @@ export function createPrismaCandidateStore(db: PrismaClient): CandidateStore {
             endSec: true,
             userStartSec: true,
             userEndSec: true,
+            title: true,
+            description: true,
+            // The optimistic version: Prisma bumps it on every write.
+            updatedAt: true,
             source: {
               select: { durationSec: true, minClipSec: true, maxClipSec: true },
             },
@@ -613,6 +628,108 @@ export function createPrismaCandidateStore(db: PrismaClient): CandidateStore {
             code: "SOURCE_DURATION_UNKNOWN" as const,
             message:
               "The source has no verified duration, so a clip cannot be validated for review.",
+          };
+        }
+
+        // Every write below is a compare-and-swap against the row this
+        // transaction read. Checking `status` and `updatedAt` means a
+        // concurrent decision, edit or render claim makes the write fail
+        // instead of overwriting the newer state with an earlier one.
+        const commit = async (
+          data: Prisma.CandidateUpdateManyMutationInput,
+        ): Promise<boolean> => {
+          const result = await tx.candidate.updateMany({
+            where: {
+              id: row.id,
+              status: row.status,
+              ...(row.updatedAt instanceof Date
+                ? { updatedAt: row.updatedAt }
+                : {}),
+            },
+            data,
+          });
+          return result.count === 1;
+        };
+
+        const conflict = {
+          ok: false as const,
+          code: "REVIEW_REJECTED" as const,
+          message:
+            "The candidate changed while this review was being saved (it may " +
+            "have been approved, edited or claimed for rendering). Reload the " +
+            "review page and try again.",
+        };
+
+        // A text edit is its own decision: it changes the label, never the
+        // approval state, and an approved candidate goes back to PROPOSED.
+        if (input.action === "edit") {
+          let edit;
+          try {
+            edit = planEdit(
+              {
+                id: row.id,
+                status: row.status,
+                title: row.title,
+                description: row.description,
+              },
+              {
+                ...(input.title === undefined ? {} : { title: input.title }),
+                ...(input.description === undefined
+                  ? {}
+                  : { description: input.description }),
+              },
+            );
+          } catch (error) {
+            if (error instanceof ReviewError) {
+              return {
+                ok: false as const,
+                code: "REVIEW_REJECTED" as const,
+                message: error.message,
+              };
+            }
+            throw error;
+          }
+
+          if (edit.noop) {
+            const unchanged = effectiveBounds(row);
+            return {
+              ok: true as const,
+              candidateId: row.id,
+              status: edit.status,
+              noop: true,
+              startSec: unchanged.startSec,
+              endSec: unchanged.endSec,
+            };
+          }
+
+          // The text write comes first: if the row moved on, nothing is
+          // recorded, so a rejected edit leaves no feedback claiming it applied.
+          const applied = await commit({
+            status: edit.status,
+            title: edit.title,
+            description: edit.description,
+          });
+          if (!applied) return conflict;
+
+          if (edit.feedback !== null) {
+            await tx.feedback.create({
+              data: {
+                candidateId: row.id,
+                action: edit.feedback.action,
+                reason: edit.feedback.reason,
+              },
+            });
+          }
+
+          const edited = effectiveBounds(row);
+
+          return {
+            ok: true as const,
+            candidateId: row.id,
+            status: edit.status,
+            noop: edit.noop,
+            startSec: edited.startSec,
+            endSec: edited.endSec,
           };
         }
 
@@ -655,6 +772,15 @@ export function createPrismaCandidateStore(db: PrismaClient): CandidateStore {
           throw error;
         }
 
+        if (!decision.noop) {
+          const applied = await commit({
+            status: decision.status,
+            userStartSec: decision.userStartSec,
+            userEndSec: decision.userEndSec,
+          });
+          if (!applied) return conflict;
+        }
+
         if (decision.feedback !== null) {
           await tx.feedback.create({
             data: {
@@ -665,17 +791,6 @@ export function createPrismaCandidateStore(db: PrismaClient): CandidateStore {
               toStart: decision.feedback.toStart,
               toEnd: decision.feedback.toEnd,
               reason: decision.feedback.reason,
-            },
-          });
-        }
-
-        if (!decision.noop) {
-          await tx.candidate.update({
-            where: { id: row.id },
-            data: {
-              status: decision.status,
-              userStartSec: decision.userStartSec,
-              userEndSec: decision.userEndSec,
             },
           });
         }
