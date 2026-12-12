@@ -21,6 +21,7 @@
     "db:migrate:status": "prisma migrate status",
     "evidence:dry-run": "node --env-file-if-exists=.env.local scripts/evidence-run.ts --dry-run",
     "worker:health": "node --env-file-if-exists=.env.local scripts/worker-health.ts",
+    "simulate:operator": "node --env-file-if-exists=.env.local scripts/operator-simulation.ts",
     "fixture:first60": "node --env-file-if-exists=.env.local --env-file-if-exists=../ai-podcast-clipper-backend/.env.modal.local scripts/fixture-first60.ts",
     "format:check": "prettier --check \"**/*.{ts,tsx,js,jsx,mdx}\" --cache",
     "format:write": "prettier --write \"**/*.{ts,tsx,js,jsx,mdx}\" --cache",
