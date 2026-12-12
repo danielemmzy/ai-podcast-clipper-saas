@@ -572,14 +572,11 @@ export function createDiscoveryClient(
         );
       }
 
-      const parsed = parseDiscoveryText(
-        extractModelText(responseBody),
-        context,
-      );
-
-      // Usage is recorded before the outcome is returned and before any later
-      // refusal (an empty proposal is still a paid request). A recorder failure
-      // is swallowed: the call already happened and the draft must not fail.
+      // Usage is recorded as soon as the provider answered — before the text is
+      // validated, because a response that fails the contract still consumed
+      // tokens and a retry would spend them again. A recorder failure is
+      // swallowed: the call already happened and accounting must never fail a
+      // draft.
       const tokens = readUsageMetadata(responseBody);
       const usage: DiscoveryUsage | undefined =
         tokens === null
@@ -598,6 +595,11 @@ export function createDiscoveryClient(
           // Accounting is observable, never load-bearing.
         }
       }
+
+      const parsed = parseDiscoveryText(
+        extractModelText(responseBody),
+        context,
+      );
 
       return {
         chunkId: context.chunkId,

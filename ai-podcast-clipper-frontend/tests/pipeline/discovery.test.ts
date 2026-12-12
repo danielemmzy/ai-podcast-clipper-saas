@@ -503,6 +503,39 @@ test("a recorder that throws never fails a successful call", async () => {
   assert.equal(outcome.candidates.length, 1);
 });
 
+test("a billed response that fails validation is still recorded once", async () => {
+  // The provider answered and billed tokens; the text did not match the
+  // contract. The request happened, so the ledger must keep it even though the
+  // draft is refused — otherwise a retry silently doubles real consumption.
+  const fake = harness([
+    {
+      body: envelopeWithUsage("this is not the JSON contract", {
+        promptTokenCount: 700,
+        candidatesTokenCount: 40,
+        totalTokenCount: 740,
+      }),
+    },
+  ]);
+  const seen: unknown[] = [];
+  const client = createDiscoveryClient({
+    apiKey: "test-key",
+    fetchImpl: fake.fetchImpl,
+    onUsage: (usage) => {
+      seen.push(usage);
+    },
+  });
+
+  await assert.rejects(() => client.discover(CONTEXT), DiscoveryValidationError);
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0], {
+    model: "gemini-2.5-flash",
+    chunkId: "chunk-1",
+    promptTokens: 700,
+    candidateTokens: 40,
+    totalTokens: 740,
+  });
+});
+
 test("a quota refusal records no usage: the call was not billed", async () => {
   const fake = harness([
     { status: 429, body: "quota", headers: { "retry-after": "9" } },
