@@ -9,6 +9,60 @@ Read this first, then run the sequence in section J.
 
 ---
 
+## 0. Session update — local implementation after the first review session
+
+This section supersedes nothing above; it records what changed after the review
+edit work landed. Production was not touched.
+
+**Local commits (all unpushed, branch `main`):**
+
+| Commit | Purpose |
+|---|---|
+| `69c9cc4` | candidate title/description edit; review writes became a compare-and-swap on `(id, status, updatedAt)`; queue names why its claim lost |
+| `e0bc5a2` | Edit affordance in the review card, with limits, counters and approval-invalidation messaging |
+| `f464860` | Gemini usage is recorded for a billed reply even when its JSON fails validation |
+| `4fb6376` | removed two dead, unsafe server actions: an unauthenticated `processVideo` (it could start processing any uploaded file id) and `actions/s3.ts`'s unvalidated presigned-upload action. Uploads already go through `src/lib/sources/upload-intake.ts`, which validates name, type and size. |
+| `9297e0c` | explicit, recorded caption-font fallback (see below) |
+| `9abdf15` | deterministic end-to-end operator simulation, CLI + e2e test |
+
+**Caption font.** Anton is still not installed (O-03). The renderer still
+refuses rather than substituting silently, but there is now one sanctioned,
+explicit substitute: set **both** `CAPTION_FONT_FALLBACK_FAMILY` (e.g. `Impact`)
+and `CAPTION_FONT_FALLBACK_DIR` (e.g. `C:\Windows\Fonts`) and the resolved face
+is reported as `fallback: true`. `renderClip` returns `captionFont`, and
+`actions/render.ts` logs `render.captions-font` with the family, the file and
+whether it was a fallback. Half a configuration is an error, and Anton always
+wins when present.
+
+**End-to-end simulation.** `npm run simulate:operator` runs layout → scripted
+Gemini (no network) → grounding/ranking/dedupe → candidate rows → edit (approval
+invalidated) → approval → render-queue enqueue → **real FFmpeg render of a
+synthesised 45 s fixture** → upload fake → playback URL → usage → retry
+idempotency, and prints a JSON report. The same flow is asserted in
+`tests/e2e/operator-simulation.test.ts` with a scripted encoder. To run the real
+one today:
+
+```
+CAPTION_FONT_FALLBACK_FAMILY=Impact CAPTION_FONT_FALLBACK_DIR=C:/Windows/Fonts \
+  npm run simulate:operator
+```
+
+It writes no database row, no B2 object and makes no provider call. A run without
+the two font variables refuses with the O-03 instructions.
+
+**Still blocked externally (unchanged):** the exact UTC Modal billing-period
+anchor, a fresh dashboard balance, the O-06 approval and any GPU dispatch; real
+Gemini (`GEMINI_API_KEY`/`GEMINI_ANALYSIS_CONSENT` unset); real Twitch
+(`TWITCH_CLIENT_ID` unset); the eight reviewed evaluation URLs; and therefore a
+production end-to-end run. None of these may be inferred from a passing mock.
+
+**Resume safely:** verify HEAD is `9abdf15` or later with the dirty `asd`
+gitlink present, run `npm test`, `npx tsc --noEmit`, `npm run lint` and
+`npm run build`, then `npm run simulate:operator` as above. Then continue from
+section G.
+
+---
+
 ## A. Project overview
 
 **What it does.** An operator-only SaaS that takes a long recording, analyses it
