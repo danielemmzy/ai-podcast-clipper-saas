@@ -244,6 +244,8 @@ test("a real encoder burns the generated captions and keeps both streams", async
         family: face.family,
         path: facePath,
         dir: fontsDir,
+        // A system face standing in for the missing Anton font.
+        fallback: true,
       }),
     },
   );

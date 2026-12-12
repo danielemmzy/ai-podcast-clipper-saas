@@ -184,7 +184,23 @@ const renderService = createRenderQueueService({
     );
   },
 
-  render: (input) => renderClip(input, { projectRoot: PROJECT_ROOT }),
+  async render(input) {
+    const outcome = await renderClip(input, { projectRoot: PROJECT_ROOT });
+    // The face is recorded from the renderer's own resolution, so a clip can
+    // never claim Anton while libass burned something else.
+    if (outcome.captionFont !== null) {
+      log.info({
+        event: "render.captions-font",
+        fields: {
+          candidateId: input.request.candidateId,
+          family: outcome.captionFont.family,
+          fallback: outcome.captionFont.fallback,
+          file: outcome.captionFont.file,
+        },
+      });
+    }
+    return outcome;
+  },
 
   async upload(input) {
     // The real output size is only known now. Refuse before the PUT so an

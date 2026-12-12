@@ -117,6 +117,12 @@ export interface RenderOutcome {
   outputPath: string;
   renderDir: string;
   captionsPath: string | null;
+  /**
+   * The caption face this clip was actually burned with, or null when the clip
+   * has no burned captions. `fallback` is true only for the explicitly
+   * configured substitute, never for a silent substitution.
+   */
+  captionFont: { family: string; fallback: boolean; file: string } | null;
   plan: RenderPlan;
   probe: MediaProbe;
   bytes: number;
@@ -154,6 +160,7 @@ export async function renderClip(
 
     let captionsPath: string | null = null;
     let fontsDir: string | null = null;
+    let captionFont: RenderOutcome["captionFont"] = null;
 
     if (input.captionsPath !== undefined && input.captionsPath !== null) {
       captionsPath = input.captionsPath;
@@ -163,6 +170,11 @@ export async function renderClip(
         projectRoot: deps.projectRoot,
       });
       fontsDir = font.dir;
+      captionFont = {
+        family: font.family,
+        fallback: font.fallback,
+        file: path.basename(font.path),
+      };
       captionsPath = path.join(renderDir, "captions.ass");
       mkdirSync(path.dirname(captionsPath), { recursive: true });
       writeFileSync(
@@ -236,6 +248,7 @@ export async function renderClip(
       outputPath,
       renderDir,
       captionsPath,
+      captionFont,
       plan,
       probe,
       bytes,

@@ -228,6 +228,7 @@ function harness(store: SharedStore, uploadError?: Error) {
         outputPath: "C:/tmp/clip.mp4",
         renderDir: "C:/tmp",
         captionsPath: "C:/tmp/captions.ass",
+        captionFont: null,
         plan: { args: [], durationSec: 30, width: 1080, height: 1920 },
         probe: {
           formatName: "mp4",

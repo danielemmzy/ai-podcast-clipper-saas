@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import {
+  CAPTION_FONT_FALLBACK_DIR_ENV,
+  CAPTION_FONT_FALLBACK_FAMILY_ENV,
   CAPTION_FONT_FAMILY,
   FontMissingError,
   resolveCaptionFont,
@@ -90,6 +92,127 @@ test("CAPTION_FONT_DIR with the font resolves to that directory", (t) => {
 
   const font = resolveCaptionFont({ projectRoot: root, env: { CAPTION_FONT_DIR: dir } });
   assert.equal(font.dir, dir);
+});
+
+test("the resolved Anton font is never marked as a fallback", (t) => {
+  const root = project();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, "assets", "fonts");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "Anton-Regular.ttf"), "not a real font");
+
+  const font = resolveCaptionFont({ projectRoot: root, env: {} });
+  assert.equal(font.fallback, false);
+});
+
+/* ------------------------------------------------- explicit fallback face */
+
+function fallbackDir(root: string, fileName: string): string {
+  const dir = path.join(root, "system-fonts");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, fileName), "not a real font");
+  return dir;
+}
+
+test("an explicitly configured fallback face is used and reported", (t) => {
+  const root = project();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = fallbackDir(root, "impact.ttf");
+
+  const font = resolveCaptionFont({
+    projectRoot: root,
+    env: {
+      [CAPTION_FONT_FALLBACK_FAMILY_ENV]: "Impact",
+      [CAPTION_FONT_FALLBACK_DIR_ENV]: dir,
+    },
+  });
+
+  assert.equal(font.family, "Impact");
+  assert.equal(font.fallback, true);
+  assert.equal(font.dir, dir);
+  assert.equal(path.basename(font.path), "impact.ttf");
+});
+
+test("Anton still wins when it exists, fallback configured or not", (t) => {
+  const root = project();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const antonDir = path.join(root, "assets", "fonts");
+  mkdirSync(antonDir, { recursive: true });
+  writeFileSync(path.join(antonDir, "Anton-Regular.ttf"), "not a real font");
+  const dir = fallbackDir(root, "impact.ttf");
+
+  const font = resolveCaptionFont({
+    projectRoot: root,
+    env: {
+      [CAPTION_FONT_FALLBACK_FAMILY_ENV]: "Impact",
+      [CAPTION_FONT_FALLBACK_DIR_ENV]: dir,
+    },
+  });
+
+  assert.equal(font.family, CAPTION_FONT_FAMILY);
+  assert.equal(font.fallback, false);
+});
+
+test("half a fallback configuration is an error, not a silent choice", (t) => {
+  const root = project();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = fallbackDir(root, "impact.ttf");
+
+  assert.throws(
+    () =>
+      resolveCaptionFont({
+        projectRoot: root,
+        env: { [CAPTION_FONT_FALLBACK_FAMILY_ENV]: "Impact" },
+      }),
+    (error: unknown) =>
+      error instanceof FontMissingError &&
+      /both/.test(error.message) &&
+      /no face is chosen/.test(error.message),
+  );
+  assert.throws(
+    () =>
+      resolveCaptionFont({
+        projectRoot: root,
+        env: { [CAPTION_FONT_FALLBACK_DIR_ENV]: dir },
+      }),
+    (error: unknown) => error instanceof FontMissingError,
+  );
+});
+
+test("a fallback family with no matching file is refused", (t) => {
+  const root = project();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = fallbackDir(root, "impact.ttf");
+
+  assert.throws(
+    () =>
+      resolveCaptionFont({
+        projectRoot: root,
+        env: {
+          [CAPTION_FONT_FALLBACK_FAMILY_ENV]: "Comic Sans",
+          [CAPTION_FONT_FALLBACK_DIR_ENV]: dir,
+        },
+      }),
+    (error: unknown) =>
+      error instanceof FontMissingError && /no matching/.test(error.message),
+  );
+});
+
+test("an unknown family matches its file by a squashed stem", (t) => {
+  const root = project();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = fallbackDir(root, "Some Bold-Face.ttf");
+
+  const font = resolveCaptionFont({
+    projectRoot: root,
+    env: {
+      [CAPTION_FONT_FALLBACK_FAMILY_ENV]: "some bold face",
+      [CAPTION_FONT_FALLBACK_DIR_ENV]: dir,
+    },
+  });
+
+  assert.equal(font.fallback, true);
+  assert.equal(path.basename(font.path), "Some Bold-Face.ttf");
 });
 
 test("the non-throwing form returns the error instead of raising", (t) => {

@@ -188,6 +188,7 @@ function harness(options: HarnessOptions = {}) {
         outputPath: "C:/tmp/render/job-1/clip.mp4",
         renderDir: "C:/tmp/render/job-1",
         captionsPath: "C:/tmp/render/job-1/captions.ass",
+        captionFont: null,
         plan: { args: [], durationSec: 30, width: 1080, height: 1920 },
         probe: {
           formatName: "mp4",

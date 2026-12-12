@@ -221,6 +221,7 @@ test("a successful render returns a verified clip and writes its captions", asyn
         family: "Anton",
         path: "C:\\fonts\\Anton-Regular.ttf",
         dir: "C:\\fonts",
+        fallback: false,
       }),
       slot: new RenderSlot(),
     },
@@ -235,6 +236,12 @@ test("a successful render returns a verified clip and writes its captions", asyn
 
   const ass = readFileSync(outcome.captionsPath!, "utf8");
   assert.match(ass, /Dialogue: 0,0:00:00\.00,0:00:02\.00/);
+  // The face is part of the outcome, so a clip can be described truthfully.
+  assert.deepEqual(outcome.captionFont, {
+    family: "Anton",
+    fallback: false,
+    file: "Anton-Regular.ttf",
+  });
 
   // ffmpeg then ffprobe, in that order.
   assert.equal(scripted.calls.length, 2);
@@ -247,6 +254,44 @@ test("a successful render returns a verified clip and writes its captions", asyn
   // quoted, or FFmpeg consumes `C:` and then hunts for an option name in the
   // rest of the path. Verified against the pinned build.
   assert.match(filter, /fontsdir='C\\:\/fonts'/);
+});
+
+test("an explicitly configured fallback face is burned and reported as a fallback", async (t) => {
+  const { root } = fixture(t);
+  const scripted = successScript(4_096, 30);
+
+  const outcome = await renderClip(
+    {
+      renderId: "job-fallback",
+      request: request({
+        captions: [{ text: "a fallback face", startSec: 100, endSec: 102 }],
+      }),
+      sourcePath: "C:\\media\\source.mp4",
+    },
+    {
+      projectRoot: root,
+      freeBytes: () => 4 * 1024 ** 3,
+      ffmpeg: FFMPEG,
+      ffprobe: FFPROBE,
+      spawnFn: scripted.spawn,
+      env: {},
+      resolveFont: () => ({
+        family: "Impact",
+        path: "C:\\Windows\\Fonts\\impact.ttf",
+        dir: "C:\\Windows\\Fonts",
+        fallback: true,
+      }),
+      slot: new RenderSlot(),
+    },
+  );
+
+  assert.deepEqual(outcome.captionFont, {
+    family: "Impact",
+    fallback: true,
+    file: "impact.ttf",
+  });
+  const ass = readFileSync(outcome.captionsPath!, "utf8");
+  assert.match(ass, /Impact/);
 });
 
 test("a render whose output fails probing is an error, and the directory is kept", async (t) => {

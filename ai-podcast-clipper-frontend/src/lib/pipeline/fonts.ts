@@ -2,9 +2,17 @@
  * Caption font resolution.
  *
  * The requirement is not "use a bold font", it is "use Anton, or fail". A
- * silent fallback to a system face changes the look of every clip and hides a
- * broken install, so this module never substitutes: if Anton is missing, the
- * caller gets an error naming the file, the directory and the licence.
+ * *silent* fallback to a system face changes the look of every clip and hides a
+ * broken install, so this module never substitutes on its own: if Anton is
+ * missing, the caller gets an error naming the file, the directory and the
+ * licence.
+ *
+ * The one sanctioned substitute is explicit and recorded. Setting both
+ * `CAPTION_FONT_FALLBACK_FAMILY` and `CAPTION_FONT_FALLBACK_DIR` says "if Anton
+ * is absent, burn this named face instead". The resolved font then reports
+ * `fallback: true`, and the renderer records the family and file it actually
+ * used, so a clip can never silently claim Anton while using something else.
+ * Half a configuration is an error, not a fallback.
  *
  * The font itself is part of O-03 in `TICKETS.md` — one ~150 KB OFL file.
  */
@@ -21,6 +29,19 @@ export const CAPTION_FONT_FILES = [
 /** Where the operator can drop the file without touching configuration. */
 export const FONT_SEARCH_DIRS = ["assets/fonts", "tools/fonts"] as const;
 
+/** Opt-in, explicit substitute face; both must be set together. */
+export const CAPTION_FONT_FALLBACK_DIR_ENV = "CAPTION_FONT_FALLBACK_DIR";
+export const CAPTION_FONT_FALLBACK_FAMILY_ENV = "CAPTION_FONT_FALLBACK_FAMILY";
+
+/** Known family -> file names, so a common system face needs no guessing. */
+const FALLBACK_FILE_ALIASES: Record<string, readonly string[]> = {
+  impact: ["impact.ttf"],
+  arial: ["arial.ttf"],
+  "arial bold": ["arialbd.ttf"],
+  "segoe ui": ["segoeui.ttf"],
+  "dejavu sans": ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf"],
+};
+
 export class FontMissingError extends Error {
   readonly searchedDirs: string[];
   readonly expectedFiles: readonly string[];
@@ -30,8 +51,10 @@ export class FontMissingError extends Error {
     super(
       `Caption font "${CAPTION_FONT_FAMILY}" is missing: expected ${files} in ` +
         `${searchedDirs.join(" | ") || "(no directory searched)"}. ` +
-        `Download it from the google/fonts OFL directory (see TICKETS.md O-03) — ` +
-        `the renderer refuses to substitute another face.` +
+                  `Download it from the google/fonts OFL directory (see TICKETS.md O-03) — ` +
+        `the renderer refuses to substitute another face unless ` +
+        `${CAPTION_FONT_FALLBACK_FAMILY_ENV} and ${CAPTION_FONT_FALLBACK_DIR_ENV} ` +
+        `name one explicitly.` +
         (detail === undefined ? "" : ` ${detail}`),
     );
     this.name = "FontMissingError";
@@ -46,6 +69,11 @@ export interface ResolvedFont {
   path: string;
   /** Directory passed to FFmpeg's `subtitles` filter. */
   dir: string;
+  /**
+   * True when this is the configured substitute face rather than Anton. The
+   * renderer records it so a clip never silently claims the intended face.
+   */
+  fallback: boolean;
 }
 
 export interface ResolveFontOptions {
@@ -63,6 +91,42 @@ function findFontIn(dir: string): string | null {
   const wanted = new Set(CAPTION_FONT_FILES.map((name) => name.toLowerCase()));
   for (const entry of readdirSync(dir)) {
     if (wanted.has(entry.toLowerCase())) return path.join(dir, entry);
+  }
+  return null;
+}
+
+/**
+ * Find the explicit substitute face inside its configured directory.
+ *
+ * Known families map to their usual file name; anything else is matched by
+ * case-insensitive stem (`MyFont` -> `myfont.ttf`). No directory is searched
+ * implicitly, so a typo in the family is an error rather than a surprise face.
+ */
+function findFallbackIn(dir: string, family: string): string | null {
+  if (!existsSync(dir)) return null;
+
+  const normalised = family.trim().toLowerCase();
+  const wanted = new Set(
+    [
+      ...(FALLBACK_FILE_ALIASES[normalised] ?? []),
+      `${normalised}.ttf`,
+      `${normalised}.otf`,
+    ].map((name) => name.toLowerCase()),
+  );
+
+  const entries = readdirSync(dir);
+  for (const entry of entries) {
+    if (wanted.has(entry.toLowerCase())) return path.join(dir, entry);
+  }
+
+  // `Arial Bold` -> `arialbold.ttf` when the file is not one of the aliases.
+  const squashed = normalised.replace(/[^a-z0-9]/g, "");
+  for (const entry of entries) {
+    const stem = entry
+      .replace(/\.(ttf|otf)$/i, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, "");
+    if (stem === squashed) return path.join(dir, entry);
   }
   return null;
 }
@@ -86,7 +150,7 @@ export function resolveCaptionFont(
         "CAPTION_FONT_DIR is set but contains no matching file.",
       );
     }
-    return { family: CAPTION_FONT_FAMILY, path: found, dir };
+    return { family: CAPTION_FONT_FAMILY, path: found, dir, fallback: false };
   }
 
   for (const relative of FONT_SEARCH_DIRS) {
@@ -94,8 +158,32 @@ export function resolveCaptionFont(
     searched.push(dir);
     const found = findFontIn(dir);
     if (found !== null) {
-      return { family: CAPTION_FONT_FAMILY, path: found, dir };
+      return { family: CAPTION_FONT_FAMILY, path: found, dir, fallback: false };
     }
+  }
+
+  // The sanctioned substitute: explicit, and reported as a fallback.
+  const fallbackDir = env[CAPTION_FONT_FALLBACK_DIR_ENV]?.trim() ?? "";
+  const fallbackFamily = env[CAPTION_FONT_FALLBACK_FAMILY_ENV]?.trim() ?? "";
+  if (fallbackDir !== "" || fallbackFamily !== "") {
+    if (fallbackDir === "" || fallbackFamily === "") {
+      throw new FontMissingError(
+        searched,
+        `A fallback needs both ${CAPTION_FONT_FALLBACK_FAMILY_ENV} and ` +
+          `${CAPTION_FONT_FALLBACK_DIR_ENV}; only one is set, so no face is ` +
+          "chosen.",
+      );
+    }
+    const dir = path.resolve(fallbackDir);
+    const found = findFallbackIn(dir, fallbackFamily);
+    if (found === null) {
+      throw new FontMissingError(
+        [dir],
+        `The configured fallback face "${fallbackFamily}" has no matching ` +
+          `file in ${dir}. Nothing was substituted.`,
+      );
+    }
+    return { family: fallbackFamily, path: found, dir, fallback: true };
   }
 
   throw new FontMissingError(searched);
