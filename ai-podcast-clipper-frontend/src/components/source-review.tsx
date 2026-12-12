@@ -33,6 +33,7 @@ import {
   ListChecks,
   Loader2,
   PauseCircle,
+  Pencil,
   Play,
   RefreshCw,
   Scissors,
@@ -50,10 +51,14 @@ import {
   type RetentionPreviewActionResult,
 } from "~/actions/retention";
 import { enqueueRender, runRenderQueue } from "~/actions/render";
-import { reviewCandidate } from "~/actions/review";
+import { editCandidate, reviewCandidate } from "~/actions/review";
 import { retryFailedChunks, startSourceScan } from "~/actions/scan";
 import { rerankFromStoredEvidence } from "~/actions/second-pass";
 import { formatBytes } from "~/lib/pipeline/disk";
+import {
+  EDIT_DESCRIPTION_MAX,
+  EDIT_TITLE_MAX,
+} from "~/lib/pipeline/review";
 import { cn } from "~/lib/utils";
 import type {
   ReviewCandidateView,
@@ -75,8 +80,12 @@ import {
 } from "./ui/card";
 import { EmptyState } from "./ui/empty-state";
 import { Input } from "./ui/input";
+import { Textarea } from "./ui/textarea";
 
 type CandidateAction = "approve" | "nudge" | "reject";
+
+/** A partial text correction; only changed fields are sent. */
+type CandidateEdit = { title?: string; description?: string };
 
 /** The card-local handler: the candidate id is already bound by the caller. */
 type CardActionHandler = (
@@ -92,6 +101,8 @@ type CandidateActionHandler = (
   bounds?: { startSec: number; endSec: number },
   reason?: string,
 ) => void;
+
+type CandidateEditHandler = (candidateId: string, edit: CandidateEdit) => void;
 
 function formatClock(seconds: number | null): string {
   if (seconds === null || !Number.isFinite(seconds)) return "—";
@@ -483,16 +494,21 @@ function CandidateCard({
   candidate,
   pending,
   onAction,
+  onEdit,
   onRender,
 }: {
   candidate: ReviewCandidateView;
   pending: boolean;
   onAction: CardActionHandler;
+  onEdit: (edit: CandidateEdit) => void;
   onRender: (candidateId: string) => void;
 }) {
   const [nudging, setNudging] = useState(false);
   const [rejecting, setRejecting] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [reason, setReason] = useState("");
+  const [editTitle, setEditTitle] = useState(candidate.title);
+  const [editDescription, setEditDescription] = useState(candidate.description);
   const [startSec, setStartSec] = useState(String(candidate.effectiveStartSec));
   const [endSec, setEndSec] = useState(String(candidate.effectiveEndSec));
 
@@ -508,8 +524,32 @@ function CandidateCard({
     candidate.status === "RENDER_FAILED";
   const canApprove = canReview && candidate.status !== "APPROVED";
   const canReject = canReview && candidate.status !== "REJECTED";
+  // Once the approval is claimed the clip exists; a different title belongs to
+  // a new candidate, not a silent relabel of a finished render.
+  const canEdit = canReview;
   const canRender = candidate.status === "APPROVED" && !pending;
   const render = candidate.render;
+
+  const openEditor = () => {
+    setEditTitle(candidate.title);
+    setEditDescription(candidate.description);
+    setEditing((open) => !open);
+  };
+
+  const submitEdit = () => {
+    const title = editTitle.trim();
+    const description = editDescription.trim();
+    setEditing(false);
+    // Nothing changed: close the form rather than asking the server to write a
+    // no-op edit.
+    if (title === candidate.title && description === candidate.description) {
+      return;
+    }
+    onEdit({
+      ...(title === candidate.title ? {} : { title }),
+      ...(description === candidate.description ? {} : { description }),
+    });
+  };
 
   const submitNudge = () => {
     const start = Number(startSec);
@@ -579,6 +619,15 @@ function CandidateCard({
           <Button
             size="sm"
             variant="outline"
+            disabled={pending || !canEdit}
+            onClick={openEditor}
+          >
+            <Pencil aria-hidden="true" />
+            Edit
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
             className="text-destructive hover:bg-destructive/10 hover:text-destructive"
             disabled={pending || !canReject}
             onClick={() => setRejecting((open) => !open)}
@@ -636,6 +685,69 @@ function CandidateCard({
           <p className="text-muted-foreground mt-2 text-[11px] leading-relaxed">
             Boundaries snap to the nearest stored word. A nudge resets approval,
             because the clip is no longer the one that was approved.
+          </p>
+        </div>
+      )}
+
+      {editing && (
+        <div className="animate-scale-in border-border mt-3 rounded-lg border bg-[oklch(0_0_0/0.18)] p-3">
+          <div className="space-y-2">
+            <label className="text-muted-foreground block text-[11px] font-medium">
+              <span className="flex items-center justify-between gap-2">
+                Title
+                <span className="numeric font-normal">
+                  {editTitle.length}/{EDIT_TITLE_MAX}
+                </span>
+              </span>
+              <Input
+                className="mt-1 h-8"
+                type="text"
+                maxLength={EDIT_TITLE_MAX}
+                value={editTitle}
+                aria-invalid={editTitle.trim() === ""}
+                onChange={(event) => setEditTitle(event.target.value)}
+              />
+            </label>
+            <label className="text-muted-foreground block text-[11px] font-medium">
+              <span className="flex items-center justify-between gap-2">
+                Description (optional)
+                <span className="numeric font-normal">
+                  {editDescription.length}/{EDIT_DESCRIPTION_MAX}
+                </span>
+              </span>
+              <Textarea
+                className="mt-1"
+                maxLength={EDIT_DESCRIPTION_MAX}
+                value={editDescription}
+                onChange={(event) => setEditDescription(event.target.value)}
+              />
+            </label>
+          </div>
+          <div className="mt-2 flex items-center gap-2">
+            <Button
+              size="sm"
+              disabled={pending || editTitle.trim() === ""}
+              onClick={submitEdit}
+            >
+              <Check aria-hidden="true" />
+              Save
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={pending}
+              onClick={() => {
+                setEditing(false);
+                setEditTitle(candidate.title);
+                setEditDescription(candidate.description);
+              }}
+            >
+              Cancel
+            </Button>
+          </div>
+          <p className="text-muted-foreground mt-2 text-[11px] leading-relaxed">
+            Editing the text of an approved clip resets it to proposed: the
+            approval described the old wording. Re-approve it to render.
           </p>
         </div>
       )}
@@ -703,11 +815,13 @@ function ChunkRow({
   chunk,
   pending,
   onAction,
+  onEdit,
   onRender,
 }: {
   chunk: ReviewChunkView;
   pending: boolean;
   onAction: CandidateActionHandler;
+  onEdit: CandidateEditHandler;
   onRender: (candidateId: string) => void;
 }) {
   return (
@@ -768,6 +882,7 @@ function ChunkRow({
               onAction={(action, bounds, reason) =>
                 onAction(candidate.id, action, bounds, reason)
               }
+              onEdit={(edit) => onEdit(candidate.id, edit)}
               onRender={onRender}
             />
           ))
@@ -781,11 +896,13 @@ function SectionCard({
   section,
   pending,
   onAction,
+  onEdit,
   onRender,
 }: {
   section: ReviewSectionView;
   pending: boolean;
   onAction: CandidateActionHandler;
+  onEdit: CandidateEditHandler;
   onRender: (candidateId: string) => void;
 }) {
   const pct =
@@ -839,6 +956,7 @@ function SectionCard({
               chunk={chunk}
               pending={pending}
               onAction={onAction}
+              onEdit={onEdit}
               onRender={onRender}
             />
           ))
@@ -1417,6 +1535,30 @@ export function SourceReview({
     });
   };
 
+  const onEdit: CandidateEditHandler = (candidateId, edit) => {
+    // Read before the request: after it, the refreshed data no longer says what
+    // the status was when the operator pressed Save.
+    const wasApproved =
+      candidates.find((candidate) => candidate.id === candidateId)?.status ===
+      "APPROVED";
+    startTransition(async () => {
+      const result = await editCandidate({ candidateId, ...edit });
+      if (!result.ok) {
+        setMessage({ kind: "error", text: result.message });
+        return;
+      }
+      setMessage({
+        kind: "ok",
+        text: result.noop
+          ? "No change."
+          : wasApproved
+            ? "Saved. The previous approval was reset — re-approve the clip to render it."
+            : "Saved.",
+      });
+      router.refresh();
+    });
+  };
+
   const onRender = (candidateId: string) => {
     startTransition(async () => {
       const result = await enqueueRender(candidateId);
@@ -1778,6 +1920,7 @@ export function SourceReview({
               section={section}
               pending={pending}
               onAction={onAction}
+              onEdit={onEdit}
               onRender={onRender}
             />
           ))}
