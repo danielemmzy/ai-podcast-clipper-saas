@@ -1,5 +1,87 @@
 # AI Podcast Clipper — next-session handoff
 
+## 0A. Implementation and verification session — 2026-12-15 (continued)
+
+Started at HEAD `72ff56bb5343ec0d706f1205b7239fd8c5abff88` on `main` with the
+pre-existing dirty `ai-podcast-clipper-backend/asd` gitlink untouched. The
+implementation is in commit `e928599`; the handoff file is committed separately
+immediately after it. Nothing was pushed, deployed, dispatched, or written to
+production, and no GPU or paid provider call was made.
+
+**Implemented in `e928599`:**
+
+- **Real PostgreSQL concurrency and integration tests** (`tests/integration/postgres.test.ts`,
+  `npm run test:postgres`). A disposable `postgres:16-alpine` Docker container
+  on loopback port `55432` was seeded with the Prisma schema via `prisma db push`.
+  The 12 sub-tests pass against real PostgreSQL and cover: candidate save cap and
+  approval preservation; edit approval invalidation and feedback; approve/reject;
+  concurrent render claims (one winner); concurrent edit versus render claim;
+  concurrent render enqueue (one job); queue claim, completion proof, failure,
+  stale recovery; chunk claim CAS, commit replay refusal and stale requeue;
+  Modal reserve/release/record atomicity; one-shot approval consumption; the
+  budget advisory lock; and duplicate Stripe checkout idempotency. The Phase 0
+  baseline migration `0001` assumes pre-existing base tables, so an empty DB was
+  bootstrapped with `prisma db push`; `prisma migrate deploy` on an empty DB was
+  not used and production migrations were not touched.
+- **Stripe webhook replay fix** (`src/server/stripe-webhook.ts`,
+  `src/app/api/webhooks/stripe/route.ts`). Credits are now applied in one
+  transaction using a deterministic `AuditEvent` id `stripe:<eventId>` with
+  `createMany({ skipDuplicates: true })` as the idempotency claim. A repeated or
+  concurrent `checkout.session.completed` event adds credits once; unpaid
+  sessions and unknown prices add nothing. Verified with 3 unit tests and a
+  concurrent real-PostgreSQL test (credits increase from 10 to 160 once).
+- **Upload confirmation hardening** (`src/actions/sources.ts`,
+  `src/lib/sources/upload-intake.ts`). Re-confirming an upload can no longer
+  move a source in `SCANNING`, `REVIEW`, `DONE`, etc. back to `READY`; the status
+  is re-checked inside the write transaction. Duplicate URL submissions now
+  return the existing source before probing again, and a concurrent unique-key
+  race adopts the winning row instead of returning a database error.
+- **Pre-hydration credential leak fix** (`src/components/login-form.tsx`,
+  `src/components/signup-form.tsx`). Found during browser QA: submitting before
+  React hydration used the browser default GET and put `email`/`password` in the
+  query string. Both forms now declare `method="post"`.
+- **Authenticated browser QA helpers** (`scripts/seed-local-qa.mjs`,
+  `scripts/browser-auth-qa.mjs`, `npm run qa:seed`). The seed script refuses
+  non-loopback database hosts and reads `QA_PASSWORD` from the environment.
+
+**Verified in this session:**
+
+- `npm test` with `TEST_DATABASE_URL` pointing at the disposable container:
+  **1,442 passed, 0 failed, 0 skipped** (77 suites; includes the 12 integration
+  sub-tests).
+- `npx tsc --noEmit`: exit 0. `npx next lint`: exit 0 with the same 3 pre-existing
+  warnings (`generation.ts`, `inngest/functions.ts`, `server/render.ts`).
+- `npm run build`: exit 0. `npm run eval:report`: exit 0, `sheet valid: true`,
+  0 runnable/0 deferred, operator approval false (read-only, no score claims).
+- `CAPTION_FONT_FALLBACK_FAMILY=Impact CAPTION_FONT_FALLBACK_DIR=C:/Windows/Fonts
+  npm run simulate:operator`: exit 0, 2 candidates, real FFmpeg clip 1080×1920,
+  30.5 s, explicit Impact fallback (`fallback: true`, not Anton), playback URL
+  signed without leaking the key, duplicate enqueue rejected with
+  `ALREADY_CONSUMED`.
+- **Authenticated Chrome QA** at 390×844 against a local seeded database on
+  `127.0.0.1:3101` with dummy non-production credentials/S3/worker env:
+  login → dashboard (source and finished clip visible); source review; no-op
+  edit closed the form with **0 POST requests**; Cancel restored the original
+  title; empty title disabled Save; a real edit saved; approval showed the
+  expected message and Approved state; rejection with a reason saved; usage page
+  showed anchor `2026-12-01T00:00:00Z`, measured/reserved/committed split and
+  blocked reasons including `dashboard-balance-stale`. 0 horizontal overflow,
+  0 uncaught console errors, 0 failed requests, 0 unlabelled controls on source
+  review and usage. Dashboard reported 1 unlabelled hidden file input from the
+  third-party `shadcn-dropzone` render.
+- **Public Chrome smoke** (`scripts/browser-smoke.mjs`): `/login`,
+  `/no-such-page`, `/api/health`, `/dashboard` (signed-out redirect to `/login`)
+  all had 0 horizontal overflow, 0 console errors, 0 failed requests and 0
+  unlabelled controls.
+
+**Still not verified or blocked:** real Gemini, real Twitch, real Modal balance
+and GPU dispatch, Anton font, eight reviewed evaluation URLs, production
+deployment, and a production-schema migration rehearsal (Phase 0 baseline
+assumes existing base tables). Broad Workstreams D/E/G/H/J/L audits were only
+partially covered; no claim of production readiness is made.
+
+---
+
 ## 0. Hardening session — 2026-12-15
 
 Started at HEAD `056bf29de79ee959b3e7e7c346d5ddb25d3551e9` on `main`, with the
