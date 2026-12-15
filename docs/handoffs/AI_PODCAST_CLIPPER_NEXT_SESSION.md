@@ -1,5 +1,77 @@
 # AI Podcast Clipper — next-session handoff
 
+## 0B. Release-candidate hardening session — 2026-12-15 (continued)
+
+Started at HEAD `83b613805d642c242ec2da392615fa34e8639bd1` on `main`. The
+pre-existing dirty `ai-podcast-clipper-backend/asd` gitlink was left untouched.
+Nothing was pushed, deployed, dispatched, or written to production. No paid
+provider call, Stripe transaction, GPU run, or real Twitch request was made.
+
+**Implemented in this session:**
+
+- **Reproducible base migration** (`prisma/migrations/0000_base_schema/migration.sql`).
+  The migration adds the seven original tables before Phase 0. On disposable
+  PostgreSQL 16, a fresh empty database applied `0000` then `0001` with
+  `prisma migrate deploy`; a second deploy was a no-op and `migrate diff`
+  reported no difference. An existing-baseline database was also verified:
+  apply both SQL files, `migrate resolve --applied 0000_base_schema` and
+  `--applied 0001_phase0_pipeline`, then deploy (no pending migrations) and
+  diff (no difference). The exact production baseline step is in
+  `prisma/migrations/README.md`: resolve `0000_base_schema` as applied before
+  the next production deploy because the base tables already exist there.
+- **Upload confirmation core** (`src/server/upload-confirmation.ts`). Auth.js
+  and S3 HEAD stay in the server action; ownership, READY transition, artifact
+  creation and the transaction now live in a testable server function. Fixed a
+  concurrent-confirmation race found during testing by locking the `Source` row
+  before the update, so two simultaneous confirmations create one artifact.
+- **Direct upload-confirmation tests** (`tests/integration/postgres.test.ts`).
+  Real PostgreSQL tests cover unauthenticated caller, wrong owner, unknown
+  upload, missing object, size mismatch, storage error, concurrent confirmation
+  (two winners, one artifact), duplicate confirmation, and refusal to reset a
+  `REVIEW` source with no storage HEAD. The suite grew from 12 to 15 subtests.
+- **Direct Stripe webhook tests** (`src/server/stripe-webhook-route.ts`,
+  `tests/server/stripe-webhook-route.test.ts`). The route logic is now a
+  dependency-injected handler. Tests use the official Stripe SDK test signature
+  helper and no network call. They cover valid paid event, invalid/missing
+  signature, unpaid session, unrelated event, missing customer, unknown price,
+  database/apply failure (500), retrieval failure, and duplicate delivery with
+  a stable event id. A real PostgreSQL subtest proves a failed credit update
+  rolls back its idempotency row and a later retry applies credits once.
+- **Accessibility** (`src/components/source-intake.tsx`, `package.json`).
+  Replaced the `shadcn-dropzone` wrapper with `useDropzone` from the existing
+  `react-dropzone` library. The drag/drop area is a labelled `role="button"`
+  with keyboard focus and focus-visible styling; the file input has an
+  `aria-label` and is described by the format hint. `react-dropzone` is now a
+  direct dependency (`^14.4.1`).
+- **Authenticated Chrome QA** repeated at 390×844 against a disposable migrated
+  PostgreSQL database on `127.0.0.1:3101`. Login, dashboard, source review,
+  no-op edit (0 POST), cancel restore, empty-title validation, save edit,
+  approve, reject, and usage all passed with 0 horizontal overflow, 0 console
+  errors, 0 failed requests, and **0 unlabelled controls on every page**
+  (previously 1 on the dashboard).
+
+**Verified in this session:**
+
+- Full `npm test` with real PostgreSQL (`TEST_DATABASE_URL`): **1,453 passed,
+  0 failed, 0 skipped** (77 suites, 15 integration subtests).
+- `npx tsc --noEmit`: exit 0. `npx next lint`: exit 0 with the same 3
+  pre-existing warnings. `npm run build`: exit 0.
+- `npm run simulate:operator` with explicit Impact fallback: exit 0, 2
+  candidates, 1080×1920, 30.5 s clip, explicit fallback (not Anton).
+- `npm run eval:report`: exit 0, `sheet valid: true`, 0 runnable/0 deferred,
+  operator approval false; no quality score claimed.
+- Migration testing: fresh empty database and existing baseline both no-drift on
+  disposable PostgreSQL 16. The disposable container was removed after testing.
+
+**Still blocked or unverified:** real Gemini, real Twitch, fresh Modal balance
+and GPU dispatch, Anton font, eight reviewed evaluation URLs, production
+deployment, and a production-schema migration rehearsal against an actual
+backup/branch. Broad Workstreams D/E/G/H/J/L audits are still partial; the
+budget policy ($30 credits, $24 cap, $6 reserve, $22 ceiling, anchor
+`2026-12-01T00:00:00Z`) is unchanged. No claim of production readiness is made.
+
+---
+
 ## 0A. Implementation and verification session — 2026-12-15 (continued)
 
 Started at HEAD `72ff56bb5343ec0d706f1205b7239fd8c5abff88` on `main` with the

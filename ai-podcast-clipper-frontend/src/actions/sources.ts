@@ -42,13 +42,11 @@ import {
   sourceDurationProblem,
 } from "~/lib/pipeline/layout";
 import { createProductionSourceRegistry } from "~/server/source-registry";
+import { confirmUpload } from "~/server/upload-confirmation";
 import {
   UploadValidationError,
-  UploadVerificationError,
   assertRightsConfirmed,
-  canConfirmUploadStatus,
   validateUploadCandidate,
-  verifyUploadedObject,
   type BeginUploadResult,
   type ConfirmUploadResult,
   type CreateUrlSourceResult,
@@ -56,7 +54,6 @@ import {
 } from "~/lib/sources/upload-intake";
 
 const SIGNED_URL_EXPIRES_SEC = 600;
-const SOURCE_ORIGINAL_KIND = "source-original";
 
 /* --------------------------------------------------------------- helpers */
 
@@ -163,110 +160,28 @@ export async function beginSourceUpload(input: {
 export async function confirmSourceUpload(
   sourceId: string,
 ): Promise<ConfirmUploadResult> {
-  const userId = await currentUserId();
-  if (userId === null)
-    return failure("UNAUTHORIZED", "Sign in to confirm an upload.");
-
-  const source = await db.source.findFirst({
-    where: { id: sourceId, userId, kind: "UPLOAD" },
-    select: { id: true, sizeBytes: true, status: true },
+  const result = await confirmUpload({
+    db,
+    userId: await currentUserId(),
+    sourceId,
+    headObject: async (key): Promise<RemoteHead | null> => {
+      try {
+        const response = await s3Client.send(
+          new HeadObjectCommand({ Bucket: s3Bucket, Key: key }),
+        );
+        return {
+          bytes: Number(response.ContentLength ?? 0),
+          contentType: response.ContentType ?? null,
+        };
+      } catch (error) {
+        if (isNotFound(error)) return null;
+        throw error;
+      }
+    },
   });
-  if (source === null) {
-    return failure(
-      "SOURCE_NOT_FOUND",
-      "That upload does not exist for this account.",
-    );
-  }
-  if (source.sizeBytes === null) {
-    return failure(
-      "SIZE_UNKNOWN",
-      "The upload has no recorded size, so it cannot be verified. Start the upload again.",
-    );
-  }
-  if (!canConfirmUploadStatus(source.status)) {
-    return failure(
-      "SOURCE_NOT_UPLOADABLE",
-      `This source is already ${source.status}; upload confirmation cannot move it backwards.`,
-    );
-  }
 
-  const key = sourceOriginalKey(source.id);
-  const expectedSize = Number(source.sizeBytes);
-
-  let head: RemoteHead | null;
-  try {
-    const response = await s3Client.send(
-      new HeadObjectCommand({ Bucket: s3Bucket, Key: key }),
-    );
-    head = {
-      bytes: Number(response.ContentLength ?? 0),
-      contentType: response.ContentType ?? null,
-    };
-  } catch (error) {
-    if (isNotFound(error)) {
-      head = null;
-    } else {
-      return failure("STORAGE_ERROR", describeError(error));
-    }
-  }
-
-  try {
-    // The content type is not persisted on Source, so only size is compared.
-    // The presigned PUT already bound the type; bytes are the proof we keep.
-    verifyUploadedObject({ size: expectedSize, contentType: "" }, head);
-  } catch (error) {
-    if (error instanceof UploadVerificationError) {
-      return failure(error.code, error.message);
-    }
-    return failure("VERIFICATION_FAILED", describeError(error));
-  }
-
-  const verifiedBytes = BigInt(head?.bytes ?? expectedSize);
-
-  const applied = await db.$transaction(async (tx) => {
-    // Re-check the status in the same write that marks the upload ready. A
-    // concurrent scan or review transition must not be overwritten with READY.
-    const updated = await tx.source.updateMany({
-      where: {
-        id: source.id,
-        userId,
-        kind: "UPLOAD",
-        status: { in: ["CREATED", "READY"] },
-      },
-      data: {
-        status: "READY",
-        sizeBytes: verifiedBytes,
-        lastError: null,
-      },
-    });
-    if (updated.count === 0) return false;
-
-    const existing = await tx.artifact.findFirst({
-      where: { sourceId: source.id, kind: SOURCE_ORIGINAL_KIND },
-      select: { id: true },
-    });
-    if (existing === null) {
-      await tx.artifact.create({
-        data: {
-          sourceId: source.id,
-          kind: SOURCE_ORIGINAL_KIND,
-          s3Key: key,
-          bytes: verifiedBytes,
-          sha256: null,
-        },
-      });
-    }
-    return true;
-  });
-  if (!applied) {
-    return failure(
-      "SOURCE_NOT_UPLOADABLE",
-      "This source changed state while the upload was being confirmed; it was not reset to READY.",
-    );
-  }
-
-  revalidatePath("/dashboard");
-  return { ok: true, sourceId: source.id };
+  if (result.ok) revalidatePath("/dashboard");
+  return result;
 }
 
 export async function createUrlSource(input: {

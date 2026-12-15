@@ -1,8 +1,31 @@
 # Prisma migrations
 
-This project had **no `prisma/migrations` history** until Phase 0. Production
-(`br-tiny-breeze-bbu61plm`) has only the seven original tables and none of the
-pipeline tables, so `prisma migrate deploy` currently has nothing to apply.
+There are two migrations:
+
+| Migration | Contents |
+|---|---|
+| `0000_base_schema` | The seven original Auth.js/app tables (`User`, `Account`, `Session`, `Post`, `UploadedFile`, `Clip`, `VerificationToken`). Generated from the original schema. |
+| `0001_phase0_pipeline` | The Phase 0 pipeline tables, enums, indexes, foreign keys and nullable `Clip.candidateId`. |
+
+## Baseline for an existing production database
+
+Production already has the seven base tables and has `0001_phase0_pipeline`
+recorded as applied. When `0000_base_schema` is added, production must record it
+as already applied **before** the next `prisma migrate deploy`:
+
+```bash
+cd ai-podcast-clipper-frontend
+# Run only after confirming the seven base tables already exist.
+npx prisma migrate resolve --applied 0000_base_schema
+npx prisma migrate status
+npm run db:migrate:deploy
+```
+
+Do not let `migrate deploy` run `0000_base_schema` on a database that already has
+those tables; it would fail on the existing objects. For a **new empty
+database**, `npm run db:migrate:deploy` applies `0000` then `0001` in order, and
+a second run is a no-op. Both paths were verified against disposable PostgreSQL
+16 with no schema drift.
 
 ## Rules
 
@@ -102,3 +125,13 @@ ran `prisma migrate dev`, which was a footgun.
 `prisma migrate dev` against a database that already has the Phase 0 tables but
 no `_prisma_migrations` row will see drift. That is why step 7 uses
 `migrate resolve --applied` to create the baseline rather than `migrate dev`.
+
+For a database with the base tables but no migration history, resolve both
+baselines only after verifying the objects exist:
+
+```bash
+npx prisma migrate resolve --applied 0000_base_schema
+npx prisma migrate resolve --applied 0001_phase0_pipeline
+npx prisma migrate deploy
+npx prisma migrate diff --from-url "$DATABASE_URL_UNPOOLED" --to-schema-datamodel prisma/schema.prisma --exit-code
+```

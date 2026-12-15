@@ -14,7 +14,7 @@
 
 import { useReducer, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import Dropzone, { type DropzoneState } from "shadcn-dropzone";
+import { useDropzone } from "react-dropzone";
 import {
   CheckCircle2,
   FileAudio,
@@ -87,6 +87,33 @@ export function SourceIntake() {
   const busy = state.status === "uploading" || state.status === "confirming";
   const ready = isReady(state);
   const mode = retryMode(state);
+
+  const { getRootProps, getInputProps, isDragActive } = useDropzone({
+    onDrop: (files) => {
+      const file = files[0];
+      if (file === undefined) return;
+      fileRef.current = file;
+      dispatch({
+        type: "SELECT_FILE",
+        file: {
+          name: file.name,
+          size: file.size,
+          contentType: file.type,
+        },
+      });
+    },
+    accept: {
+      "video/mp4": [".mp4"],
+      "video/quicktime": [".mov"],
+      "audio/mpeg": [".mp3"],
+      "audio/mp4": [".m4a"],
+      "audio/wav": [".wav"],
+    },
+    maxSize: MAX_UPLOAD_BYTES,
+    disabled: busy,
+    maxFiles: 1,
+    multiple: false,
+  });
 
   const runConfirm = async (sourceId: string) => {
     try {
@@ -229,58 +256,49 @@ export function SourceIntake() {
         </div>
       ) : (
         <>
-          <Dropzone
-            onDrop={(files) => {
-              const file = files[0];
-              if (file === undefined) return;
-              fileRef.current = file;
-              dispatch({
-                type: "SELECT_FILE",
-                file: {
-                  name: file.name,
-                  size: file.size,
-                  contentType: file.type,
-                },
-              });
-            }}
-            accept={{
-              "video/mp4": [".mp4"],
-              "video/quicktime": [".mov"],
-              "audio/mpeg": [".mp3"],
-              "audio/mp4": [".m4a"],
-              "audio/wav": [".wav"],
-            }}
-            maxSize={MAX_UPLOAD_BYTES}
-            disabled={busy}
-            maxFiles={1}
-            showFilesList={false}
-            containerClassName="w-full"
-            dropZoneClassName="h-auto min-h-[200px] w-full flex-col rounded-xl border-2 border-dashed border-border-strong bg-surface-2/25 transition-[border-color,background-color] duration-200 hover:border-primary/45 hover:bg-surface-2/50 data-[disabled=true]:cursor-not-allowed data-[disabled=true]:opacity-60"
+          <div
+            {...getRootProps({
+              role: "button",
+              "aria-label": "Choose a recording file to upload",
+              "aria-describedby": "source-upload-hint",
+              "aria-disabled": busy ? "true" : undefined,
+              className: `flex min-h-[200px] w-full cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed bg-surface-2/25 px-6 py-8 text-center transition-[border-color,background-color] duration-200 hover:border-primary/45 hover:bg-surface-2/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background ${
+                isDragActive
+                  ? "border-primary bg-primary/10"
+                  : "border-border-strong"
+              } ${busy ? "cursor-not-allowed opacity-60" : ""}`,
+            })}
           >
-            {(_dropzone: DropzoneState) => (
-              <div className="flex flex-col items-center justify-center gap-4 px-6 py-8 text-center">
-                <span className="border-primary/25 bg-primary-soft text-primary relative flex size-14 items-center justify-center rounded-2xl border shadow-[0_1px_0_0_oklch(1_0_0/0.08)_inset,0_12px_32px_-18px_oklch(0.8_0.135_78/0.8)]">
-                  <UploadCloud className="size-6" aria-hidden="true" />
-                  <span
-                    aria-hidden="true"
-                    className="absolute inset-0 rounded-2xl ring-1 ring-white/5 ring-inset"
-                  />
-                </span>
-                <div className="space-y-1">
-                  <p className="text-foreground text-sm font-medium">
-                    Drag and drop your recording
-                  </p>
-                  <p className="text-muted-foreground text-xs">
-                    MP4, MOV, MP3, M4A or WAV · up to{" "}
-                    {formatBytes(MAX_UPLOAD_BYTES)}
-                  </p>
-                </div>
-                <span className="border-border bg-surface-2 text-foreground inline-flex h-8 items-center rounded-md border px-3 text-[13px] font-medium shadow-[inset_0_1px_0_0_oklch(1_0_0/0.05)]">
-                  Browse files
-                </span>
+            <input
+              {...getInputProps({
+                "aria-label": "Recording file",
+              })}
+            />
+            <div className="flex flex-col items-center justify-center gap-4">
+              <span className="border-primary/25 bg-primary-soft text-primary relative flex size-14 items-center justify-center rounded-2xl border shadow-[0_1px_0_0_oklch(1_0_0/0.08)_inset,0_12px_32px_-18px_oklch(0.8_0.135_78/0.8)]">
+                <UploadCloud className="size-6" aria-hidden="true" />
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-0 rounded-2xl ring-1 ring-white/5 ring-inset"
+                />
+              </span>
+              <div className="space-y-1">
+                <p className="text-foreground text-sm font-medium">
+                  Drag and drop your recording
+                </p>
+                <p
+                  id="source-upload-hint"
+                  className="text-muted-foreground text-xs"
+                >
+                  MP4, MOV, MP3, M4A or WAV · up to{" "}
+                  {formatBytes(MAX_UPLOAD_BYTES)}
+                </p>
               </div>
-            )}
-          </Dropzone>
+              <span className="border-border bg-surface-2 text-foreground inline-flex h-8 items-center rounded-md border px-3 text-[13px] font-medium shadow-[inset_0_1px_0_0_oklch(1_0_0/0.05)]">
+                Browse files
+              </span>
+            </div>
+          </div>
 
           {state.file !== null && (
             <div className="well flex items-center gap-3 rounded-xl p-3">

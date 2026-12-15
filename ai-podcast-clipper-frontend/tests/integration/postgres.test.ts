@@ -27,6 +27,8 @@ import {
 } from "../../src/server/modal-store.ts";
 import { createPrismaRenderQueueStore } from "../../src/server/render-queue-store.ts";
 import { applyCheckoutCredit } from "../../src/server/stripe-webhook.ts";
+import { confirmUpload } from "../../src/server/upload-confirmation.ts";
+import { sourceOriginalKey } from "../../src/lib/sources/index.ts";
 import type { SelectedCandidate } from "../../src/lib/pipeline/selection.ts";
 import type { ChunkRecord } from "../../src/lib/pipeline/chunk-state.ts";
 
@@ -193,6 +195,7 @@ test(
           periodStart: new Date("2042-01-01T00:00:00.000Z"),
         },
       });
+      await db.auditEvent.deleteMany({ where: { actor: "stripe" } });
       await db.$disconnect();
     });
 
@@ -742,6 +745,179 @@ test(
         select: { credits: true },
       });
       assert.equal(still.credits, 160);
+    });
+
+    await t.test("a failed credit update rolls back its idempotency claim and can retry", async () => {
+      const owner = await user();
+      const customerId = unique("cus-missing");
+      const eventId = unique("evt-retry");
+      const packPrices = {
+        small: "price_small_test",
+        medium: "price_medium_test",
+        large: "price_large_test",
+      };
+      const input = {
+        eventId,
+        sessionId: unique("cs-retry"),
+        customerId,
+        priceId: packPrices.small,
+        packs: packPrices,
+      };
+
+      // No user owns this customer id yet, so the credit update throws after
+      // the transaction inserted the idempotency row. Both must roll back.
+      await assert.rejects(() => applyCheckoutCredit(db, input));
+      assert.equal(
+        await db.auditEvent.count({ where: { id: `stripe:${eventId}` } }),
+        0,
+      );
+
+      // Once the customer exists, Stripe's retry applies the credits once.
+      await db.user.update({
+        where: { id: owner },
+        data: { stripeCustomerId: customerId, credits: 10 },
+      });
+      const applied = await applyCheckoutCredit(db, input);
+      assert.equal(applied.applied, true);
+      const retried = await applyCheckoutCredit(db, input);
+      assert.equal(retried.duplicate, true);
+      const row = await db.user.findUniqueOrThrow({
+        where: { id: owner },
+        select: { credits: true },
+      });
+      assert.equal(row.credits, 60);
+    });
+
+    await t.test("upload confirmation enforces ownership, status and one artifact", async () => {
+      const owner = await user();
+      const stranger = await user();
+      const source = await db.source.create({
+        data: {
+          userId: owner,
+          kind: "UPLOAD",
+          storageMode: "PERSISTED_UPLOAD",
+          status: "CREATED",
+          title: unique("upload"),
+          sizeBytes: 100n,
+        },
+        select: { id: true },
+      });
+      const key = sourceOriginalKey(source.id);
+      const matchingHead = async (requested: string) => {
+        assert.equal(requested, key);
+        return { bytes: 100, contentType: "video/mp4" };
+      };
+
+      const anonymous = await confirmUpload({
+        db,
+        userId: null,
+        sourceId: source.id,
+        headObject: matchingHead,
+      });
+      assert.equal(anonymous.ok, false);
+      if (!anonymous.ok) assert.equal(anonymous.code, "UNAUTHORIZED");
+
+      const foreign = await confirmUpload({
+        db,
+        userId: stranger,
+        sourceId: source.id,
+        headObject: matchingHead,
+      });
+      assert.equal(foreign.ok, false);
+      if (!foreign.ok) assert.equal(foreign.code, "SOURCE_NOT_FOUND");
+
+      const unknown = await confirmUpload({
+        db,
+        userId: owner,
+        sourceId: unique("missing"),
+        headObject: matchingHead,
+      });
+      assert.equal(unknown.ok, false);
+      if (!unknown.ok) assert.equal(unknown.code, "SOURCE_NOT_FOUND");
+
+      const absent = await confirmUpload({
+        db,
+        userId: owner,
+        sourceId: source.id,
+        headObject: async () => null,
+      });
+      assert.equal(absent.ok, false);
+      if (!absent.ok) assert.equal(absent.code, "NOT_UPLOADED");
+
+      const wrongSize = await confirmUpload({
+        db,
+        userId: owner,
+        sourceId: source.id,
+        headObject: async () => ({ bytes: 99, contentType: "video/mp4" }),
+      });
+      assert.equal(wrongSize.ok, false);
+      if (!wrongSize.ok) assert.equal(wrongSize.code, "SIZE_MISMATCH");
+
+      const storageError = await confirmUpload({
+        db,
+        userId: owner,
+        sourceId: source.id,
+        headObject: async () => {
+          throw new Error("storage unavailable");
+        },
+      });
+      assert.equal(storageError.ok, false);
+      if (!storageError.ok) assert.equal(storageError.code, "STORAGE_ERROR");
+
+      // Two concurrent confirmations must create one artifact, not two.
+      const [first, second] = await Promise.all([
+        confirmUpload({ db, userId: owner, sourceId: source.id, headObject: matchingHead }),
+        confirmUpload({ db, userId: owner, sourceId: source.id, headObject: matchingHead }),
+      ]);
+      assert.equal(first.ok, true);
+      assert.equal(second.ok, true);
+      const ready = await db.source.findUniqueOrThrow({
+        where: { id: source.id },
+        select: { status: true, sizeBytes: true },
+      });
+      assert.equal(ready.status, "READY");
+      assert.equal(ready.sizeBytes, 100n);
+      assert.equal(
+        await db.artifact.count({ where: { sourceId: source.id, kind: "source-original" } }),
+        1,
+      );
+
+      // A later duplicate confirmation is still idempotent.
+      const duplicate = await confirmUpload({
+        db,
+        userId: owner,
+        sourceId: source.id,
+        headObject: matchingHead,
+      });
+      assert.equal(duplicate.ok, true);
+      assert.equal(
+        await db.artifact.count({ where: { sourceId: source.id, kind: "source-original" } }),
+        1,
+      );
+
+      // Once processing moved the source forward, confirmation cannot reset it.
+      await db.source.update({
+        where: { id: source.id },
+        data: { status: "REVIEW" },
+      });
+      let headCalls = 0;
+      const afterProcessing = await confirmUpload({
+        db,
+        userId: owner,
+        sourceId: source.id,
+        headObject: async (requested) => {
+          headCalls += 1;
+          return matchingHead(requested);
+        },
+      });
+      assert.equal(afterProcessing.ok, false);
+      if (!afterProcessing.ok) assert.equal(afterProcessing.code, "SOURCE_NOT_UPLOADABLE");
+      assert.equal(headCalls, 0);
+      const stillReview = await db.source.findUniqueOrThrow({
+        where: { id: source.id },
+        select: { status: true },
+      });
+      assert.equal(stillReview.status, "REVIEW");
     });
 
     await t.test("the budget advisory lock serializes concurrent transactions", async () => {
