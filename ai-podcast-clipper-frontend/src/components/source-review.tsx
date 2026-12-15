@@ -102,7 +102,10 @@ type CandidateActionHandler = (
   reason?: string,
 ) => void;
 
-type CandidateEditHandler = (candidateId: string, edit: CandidateEdit) => void;
+type CandidateEditHandler = (
+  candidateId: string,
+  edit: CandidateEdit,
+) => Promise<boolean>;
 
 function formatClock(seconds: number | null): string {
   if (seconds === null || !Number.isFinite(seconds)) return "—";
@@ -500,7 +503,7 @@ function CandidateCard({
   candidate: ReviewCandidateView;
   pending: boolean;
   onAction: CardActionHandler;
-  onEdit: (edit: CandidateEdit) => void;
+  onEdit: (edit: CandidateEdit) => Promise<boolean>;
   onRender: (candidateId: string) => void;
 }) {
   const [nudging, setNudging] = useState(false);
@@ -536,19 +539,22 @@ function CandidateCard({
     setEditing((open) => !open);
   };
 
-  const submitEdit = () => {
+  const submitEdit = async () => {
     const title = editTitle.trim();
     const description = editDescription.trim();
-    setEditing(false);
     // Nothing changed: close the form rather than asking the server to write a
     // no-op edit.
     if (title === candidate.title && description === candidate.description) {
+      setEditing(false);
       return;
     }
-    onEdit({
+    // Keep the form open with the typed text until the server confirms. A
+    // refused edit (for example a conflict) must not make the operator retype.
+    const saved = await onEdit({
       ...(title === candidate.title ? {} : { title }),
       ...(description === candidate.description ? {} : { description }),
     });
+    if (saved) setEditing(false);
   };
 
   const submitNudge = () => {
@@ -1541,21 +1547,25 @@ export function SourceReview({
     const wasApproved =
       candidates.find((candidate) => candidate.id === candidateId)?.status ===
       "APPROVED";
-    startTransition(async () => {
-      const result = await editCandidate({ candidateId, ...edit });
-      if (!result.ok) {
-        setMessage({ kind: "error", text: result.message });
-        return;
-      }
-      setMessage({
-        kind: "ok",
-        text: result.noop
-          ? "No change."
-          : wasApproved
-            ? "Saved. The previous approval was reset — re-approve the clip to render it."
-            : "Saved.",
+    return new Promise<boolean>((resolve) => {
+      startTransition(async () => {
+        const result = await editCandidate({ candidateId, ...edit });
+        if (!result.ok) {
+          setMessage({ kind: "error", text: result.message });
+          resolve(false);
+          return;
+        }
+        setMessage({
+          kind: "ok",
+          text: result.noop
+            ? "No change."
+            : wasApproved
+              ? "Saved. The previous approval was reset — re-approve the clip to render it."
+              : "Saved.",
+        });
+        router.refresh();
+        resolve(true);
       });
-      router.refresh();
     });
   };
 

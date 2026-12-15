@@ -1,5 +1,57 @@
 # AI Podcast Clipper — next-session handoff
 
+## 0. Hardening session — 2026-12-15
+
+Started at HEAD `056bf29de79ee959b3e7e7c346d5ddb25d3551e9` on `main`, with the
+pre-existing dirty `ai-podcast-clipper-backend/asd` gitlink preserved and never
+staged. Nothing was pushed, deployed, dispatched, or written to production.
+
+**Local changes in this session:**
+
+- **Usage dashboard (`/dashboard/usage`)**: now shows the configured billing
+  anchor, the balance observation instant, measured vs reserved vs committed
+  spend separately, and a **Dispatch is blocked** card listing the exact gate
+  reasons (`anchor-unset`, `dashboard-balance-unset`,
+  `dashboard-balance-unobserved`, `dashboard-balance-stale`, `over-ceiling`).
+  The `$24` cap, `$6` reserve and `$22` project ceiling are unchanged. The
+  configured `MODAL_CREDIT_PERIOD_START` was confirmed to still equal the
+  approved `2026-12-01T00:00:00Z` value without printing `.env.local`.
+- **Evaluation harness (T-030)**: slots can now carry `reviewedHighlights`
+  (title, window, optional acceptable start/end ranges). New pure functions
+  compute recall, precision, missed labels, false positives, duplicates,
+  invalid model outputs, score-rank of each matched label, and per-category
+  averages. `scripts/eval-report.ts` prints them when labels exist and says
+  "no labels recorded" otherwise. Synthetic fixtures live in
+  `tests/fixtures/eval-synthetic.json` and are clearly marked synthetic. The
+  eight real reviewed URLs remain unset; no real quality claim is made.
+- **Review edit form**: an edit that the server refuses now leaves the form open
+  with the typed text, so a conflict does not force retyping. Cancel still
+  restores the prior text; a no-op edit still closes without a request.
+- **Stripe action**: `createCheckoutSession` now refuses an unauthenticated
+  caller and an unknown credit-pack key before touching Stripe or the database.
+- **Browser smoke helper**: `scripts/browser-smoke.mjs` drives an installed
+  Chrome over CDP (no new npm dependency) to check public pages at a mobile
+  viewport. Local result: `/login` and `/no-such-page` render with 0 horizontal
+  overflow, 0 console errors, 0 failed requests and 0 unlabelled controls;
+  `/dashboard` signed-out redirects to `/login`; `/api/health` with a dead DB
+  returns 503 and the public `{status,ready,checkedAt}` shape only.
+
+**Verification in this session:** full suite **1,425 passed, 0 failed**, `tsc`
+clean, `next lint` exit 0 with the same 3 pre-existing warnings, `next build`
+passed, and `npm run simulate:operator` passed with the real FFmpeg fixture and
+the explicit Impact fallback (1080×1920, 30.5 s clip, `fallback: true`).
+
+**Not verified (still external or blocked):** no local PostgreSQL exists, so
+Prisma concurrency/transaction behaviour remains untested against a real
+PostgreSQL; authenticated browser screens (`/dashboard`, source review, usage)
+were not opened in a browser because no seeded local database is available and
+production records must not be used; real Gemini, real Twitch, Modal balance,
+GPU dispatch, Anton, eight reviewed eval URLs and production deployment remain
+for external validation. The earlier handoff sections below are kept for
+history; section A–H still describes the architecture and operator gates.
+
+---
+
 Written at the end of the session that closed at commit `0653ef3`.
 Every value below was verified against the repository or a live system during
 that session; anything remembered from an earlier report is labelled as such.

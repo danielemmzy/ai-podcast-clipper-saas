@@ -24,6 +24,7 @@ import { PrismaClient } from "@prisma/client";
 
 import {
   EvalSheetSchema,
+  evaluateReviewedCandidates,
   evaluateSourceAcceptance,
   planEvalRun,
   summariseEvalRun,
@@ -167,6 +168,14 @@ async function scoreSlots(
         weaknesses: ["the source has not been submitted yet"],
         counts: { chunks: 0, failedChunks: 0, candidates: 0, reviewable: 0 },
         spentUsd: 0,
+        reviewed:
+          slot.reviewedHighlights !== undefined &&
+          slot.reviewedHighlights.length > 0
+            ? evaluateReviewedCandidates({
+                candidates: [],
+                reviewedHighlights: slot.reviewedHighlights,
+              })
+            : null,
       });
       continue;
     }
@@ -188,6 +197,10 @@ async function scoreSlots(
           score: candidate.score,
         }),
       ),
+      ...(slot.reviewedHighlights === undefined
+        ? {}
+        : { reviewedHighlights: slot.reviewedHighlights }),
+      category: slot.category,
     };
     results.push(evaluateSourceAcceptance(facts));
   }
@@ -272,6 +285,23 @@ async function main(): Promise<number> {
         for (const failure of result.failures) console.log(`  fail: ${failure}`);
         for (const weakness of result.weaknesses)
           console.log(`  weak: ${weakness}`);
+        if (result.reviewed !== null) {
+          const r = result.reviewed;
+          console.log(
+            `  reviewed: recall ${
+              r.recall === null ? "n/a" : `${Math.round(r.recall * 100)}%`
+            } (${r.matched.length}/${r.labelCount}) · precision ${
+              r.precision === null ? "n/a" : `${Math.round(r.precision * 100)}%`
+            } · false positives ${r.falsePositiveIds.length} · duplicates ${r.duplicates.length} · invalid ${r.invalidOutputs.length}`,
+          );
+          for (const entry of r.ranking) {
+            console.log(
+              `  rank: ${entry.labelTitle} -> ${entry.candidateId} (#${entry.rank})`,
+            );
+          }
+        } else {
+          console.log("  reviewed: no labels recorded; quality is not scored");
+        }
       }
       if (summary.reasons.length > 0) {
         console.log("\nrun verdict: FAIL");

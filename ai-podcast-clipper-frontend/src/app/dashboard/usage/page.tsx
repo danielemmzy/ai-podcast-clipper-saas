@@ -67,6 +67,8 @@ export default async function UsagePage() {
     dashboardRemainingUsd: env.MODAL_DASHBOARD_REMAINING_USD ?? null,
     balanceObservedAt: process.env.MODAL_DASHBOARD_BALANCE_OBSERVED_AT ?? null,
     committedUsd: committed?.committedUsd ?? "0",
+    measuredUsd: committed?.measuredUsd ?? "0",
+    reservedUsd: committed?.reservedUsd ?? "0",
   });
 
   const sources = await db.source.findMany({
@@ -115,7 +117,7 @@ export default async function UsagePage() {
             </CardTitle>
           </CardHeader>
           <CardContent className="text-muted-foreground text-xs">
-            measured spend plus live reservations
+            measured {usage.display.measured} + reserved {usage.display.reserved}
           </CardContent>
         </Card>
         <Card>
@@ -137,10 +139,17 @@ export default async function UsagePage() {
               {usage.periodLabel ?? "unresolved"}
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-muted-foreground text-xs">
-            {usage.periodStartIso === null
-              ? "the anchor is not set"
-              : `UTC · ${committed?.rows ?? 0} ledger row(s)`}
+          <CardContent className="text-muted-foreground space-y-0.5 text-xs">
+            <p>
+              {usage.anchorIso === null
+                ? "anchor not configured"
+                : `anchor ${usage.anchorIso}`}
+            </p>
+            <p>
+              {usage.periodStartIso === null
+                ? "the ledger is paused"
+                : `UTC · ${committed?.rows ?? 0} ledger row(s)`}
+            </p>
           </CardContent>
         </Card>
         <Card>
@@ -150,19 +159,56 @@ export default async function UsagePage() {
               {usage.display.dashboardRemaining ?? "—"}
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-muted-foreground flex items-center gap-1.5 text-xs">
-            <Clock3 className="size-3" aria-hidden="true" />
-            {usage.balanceAgeMinutes === null
-              ? "never recorded"
-              : `read ${usage.balanceAgeMinutes} min ago`}
-            {usage.balanceStale && (
-              <Badge variant="warning" className="ml-1">
-                stale
-              </Badge>
-            )}
+          <CardContent className="text-muted-foreground space-y-0.5 text-xs">
+            <p className="flex items-center gap-1.5">
+              <Clock3 className="size-3" aria-hidden="true" />
+              {usage.balanceAgeMinutes === null
+                ? "never recorded"
+                : `read ${usage.balanceAgeMinutes} min ago`}
+              {usage.balanceStale && (
+                <Badge variant="warning" className="ml-1">
+                  stale
+                </Badge>
+              )}
+            </p>
+            <p>
+              {usage.balanceObservedAtIso === null
+                ? "no observation time"
+                : `observed ${usage.balanceObservedAtIso}`}
+            </p>
           </CardContent>
         </Card>
       </div>
+
+      {usage.blockedReasons.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <TriangleAlert
+                className="text-warning size-4"
+                aria-hidden="true"
+              />
+              Dispatch is blocked
+            </CardTitle>
+            <CardDescription>
+              No paid GPU work can be dispatched until every item below is
+              resolved. Stored work is kept.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <ul className="space-y-1.5 text-sm">
+              {usage.blockedReasons.map((reason) => (
+                <li key={reason.code} className="flex gap-2">
+                  <span className="text-warning font-mono text-xs">
+                    {reason.code}
+                  </span>
+                  <span className="text-muted-foreground">{reason.message}</span>
+                </li>
+              ))}
+            </ul>
+          </CardContent>
+        </Card>
+      )}
 
       {usage.paused !== null && (
         <Card>

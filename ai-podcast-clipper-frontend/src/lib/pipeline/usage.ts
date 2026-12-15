@@ -56,15 +56,25 @@ export interface UsageSnapshot {
   periodStartIso: string | null;
   periodEndIso: string | null;
   periodLabel: string | null;
+  /** The configured billing-period anchor as stored (ISO string), or null. */
+  anchorIso: string | null;
   paused: { reason: string; message: string } | null;
+  /** Why a dispatch would be refused right now. Empty when none applies. */
+  blockedReasons: { code: string; message: string }[];
   capUsd: string;
   reserveUsd: string;
   /** `min(cap, dashboard − reserve)`; the wall the gate actually enforces. */
   ceilingUsd: string;
   committedUsd: string;
+  /** Measured GPU spend from the ledger. */
+  measuredUsd: string;
+  /** Live reservation holds from the ledger. */
+  reservedUsd: string;
   headroomUsd: string;
   overCeiling: boolean;
   dashboardRemainingUsd: string | null;
+  /** When the operator read the dashboard balance, or null. */
+  balanceObservedAtIso: string | null;
   balanceAgeMinutes: number | null;
   /** True when the balance is old enough that a dispatch would be refused. */
   balanceStale: boolean;
@@ -74,6 +84,8 @@ export interface UsageSnapshot {
     reserve: string;
     ceiling: string;
     committed: string;
+    measured: string;
+    reserved: string;
     headroom: string;
     dashboardRemaining: string | null;
   };
@@ -119,6 +131,9 @@ export interface UsageInput {
   balanceObservedAt: string | number | Date | null | undefined;
   /** Month-to-date measured plus reserved, as a bare decimal. */
   committedUsd: string | number;
+  /** Optional split, when the caller read the two ledger rows separately. */
+  measuredUsd?: string | number;
+  reservedUsd?: string | number;
 }
 
 function toMoney(value: string | number | null | undefined): Money | null {
@@ -134,8 +149,16 @@ export function buildUsageSnapshot(input: UsageInput): UsageSnapshot {
   const cap = usd(resolveCapUsd(input.capUsd));
   const reserve = usd(resolveReserveUsd(input.reserveUsd));
   const committed = toMoney(input.committedUsd) ?? usd(0);
+  const measuredToMoney = toMoney(input.measuredUsd);
+  const reservedToMoney = toMoney(input.reservedUsd);
+  const measured = measuredToMoney ?? usd(0);
+  const reserved = reservedToMoney ?? usd(0);
   const dashboard = toMoney(input.dashboardRemainingUsd);
 
+  const rawAnchor =
+    typeof input.anchor === "string" && input.anchor.trim() !== ""
+      ? input.anchor.trim()
+      : null;
   const period = resolveCreditPeriod({
     now: input.now,
     anchor: input.anchor ?? null,
@@ -161,10 +184,13 @@ export function buildUsageSnapshot(input: UsageInput): UsageSnapshot {
   const headroom = maxMoney({ micros: 0 }, subMoney(ceiling, committed));
 
   let balanceAgeMinutes: number | null = null;
+  let balanceObservedAtIso: string | null = null;
   if (input.balanceObservedAt !== null && input.balanceObservedAt !== undefined) {
-    const observed = new Date(input.balanceObservedAt).getTime();
+    const observedDate = new Date(input.balanceObservedAt);
+    const observed = observedDate.getTime();
     if (!Number.isNaN(observed)) {
       balanceAgeMinutes = Math.max(0, Math.round((input.now - observed) / 60_000));
+      balanceObservedAtIso = observedDate.toISOString();
     }
   }
 
@@ -172,6 +198,40 @@ export function buildUsageSnapshot(input: UsageInput): UsageSnapshot {
     period.ok === true
       ? null
       : { reason: period.reason, message: period.message };
+
+  const balanceStale =
+    balanceAgeMinutes === null || balanceAgeMinutes * 60_000 > BALANCE_MAX_AGE_MS;
+  const overCeiling = committed.micros > ceiling.micros;
+
+  // The same blockers the dispatch gate enforces, summarised for the page.
+  // They stop a paid dispatch; they do not cancel stored work.
+  const blockedReasons: { code: string; message: string }[] = [];
+  if (paused !== null) blockedReasons.push({ code: paused.reason, message: paused.message });
+  if (dashboard === null) {
+    blockedReasons.push({
+      code: "dashboard-balance-unset",
+      message:
+        "The Modal dashboard balance is not recorded, so the protected reserve cannot be enforced.",
+    });
+  } else if (balanceObservedAtIso === null) {
+    blockedReasons.push({
+      code: "dashboard-balance-unobserved",
+      message:
+        "The dashboard balance has no observation time, so it cannot be judged fresh.",
+    });
+  } else if (balanceStale) {
+    blockedReasons.push({
+      code: "dashboard-balance-stale",
+      message:
+        `The dashboard balance was read ${balanceAgeMinutes} min ago; a dispatch needs a reading under 30 min old.`,
+    });
+  }
+  if (overCeiling) {
+    blockedReasons.push({
+      code: "over-ceiling",
+      message: "Committed spend is above the effective project ceiling.",
+    });
+  }
 
   const periodStartIso = period.ok ? period.periodStart.toISOString() : null;
   const periodEndIso = period.ok
@@ -185,22 +245,28 @@ export function buildUsageSnapshot(input: UsageInput): UsageSnapshot {
       periodStartIso !== null && periodEndIso !== null
         ? periodLabel(periodStartIso, periodEndIso)
         : null,
+    anchorIso: rawAnchor,
     paused,
+    blockedReasons,
     capUsd: formatDecimal(cap),
     reserveUsd: formatDecimal(reserve),
     ceilingUsd: formatDecimal(ceiling),
     committedUsd: formatDecimal(committed),
+    measuredUsd: formatDecimal(measured),
+    reservedUsd: formatDecimal(reserved),
     headroomUsd: formatDecimal(headroom),
-    overCeiling: committed.micros > ceiling.micros,
+    overCeiling,
     dashboardRemainingUsd: dashboard === null ? null : formatDecimal(dashboard),
+    balanceObservedAtIso,
     balanceAgeMinutes,
-    balanceStale:
-      balanceAgeMinutes === null || balanceAgeMinutes * 60_000 > BALANCE_MAX_AGE_MS,
+    balanceStale,
     display: {
       cap: moneyLabel(cap),
       reserve: moneyLabel(reserve),
       ceiling: moneyLabel(ceiling),
       committed: moneyLabel(committed),
+      measured: moneyLabel(measured),
+      reserved: moneyLabel(reserved),
       headroom: moneyLabel(headroom),
       dashboardRemaining: dashboard === null ? null : moneyLabel(dashboard),
     },

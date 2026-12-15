@@ -20,10 +20,16 @@ const PRICE_IDS: Record<PriceId, string> = {
 
 export async function createCheckoutSession(priceId: PriceId) {
   const serverSession = await auth();
+  if (!serverSession?.user?.id) {
+    throw new Error("Unauthorized");
+  }
+  if (!Object.prototype.hasOwnProperty.call(PRICE_IDS, priceId)) {
+    throw new Error("Unknown credit pack");
+  }
 
   const user = await db.user.findUniqueOrThrow({
     where: {
-      id: serverSession?.user.id,
+      id: serverSession.user.id,
     },
     select: { stripeCustomerId: true },
   });

@@ -1,0 +1,35 @@
+{
+  "synthetic": true,
+  "note": "SYNTHETIC ONLY. Not a real reviewed evaluation. Used by deterministic tests of the label-matching maths; never report these numbers as content quality.",
+  "slot": {
+    "id": 8,
+    "category": "synthetic-control",
+    "targetDurationSec": [60, 300],
+    "platform": "youtube",
+    "url": null,
+    "approved": false,
+    "reviewedHighlights": [
+      {
+        "id": "h1",
+        "title": "Opening hook",
+        "startSec": 100,
+        "endSec": 130,
+        "acceptableStartRange": [98, 106],
+        "acceptableEndRange": [127, 133]
+      },
+      {
+        "id": "h2",
+        "title": "Punchline",
+        "startSec": 300,
+        "endSec": 325
+      }
+    ]
+  },
+  "candidates": [
+    { "id": "c1", "chunkId": "chunk-1", "startSec": 300, "endSec": 325, "status": "PROPOSED", "score": 0.91 },
+    { "id": "c2", "chunkId": "chunk-1", "startSec": 99, "endSec": 129, "status": "PROPOSED", "score": 0.8 },
+    { "id": "c3", "chunkId": "chunk-1", "startSec": 99.5, "endSec": 129.5, "status": "PROPOSED", "score": 0.7 },
+    { "id": "c4", "chunkId": "chunk-1", "startSec": 400, "endSec": 420, "status": "REJECTED", "score": 0.4 },
+    { "id": "bad", "chunkId": "chunk-1", "startSec": 500, "endSec": 490, "status": "PROPOSED", "score": 0 }
+  ]
+}

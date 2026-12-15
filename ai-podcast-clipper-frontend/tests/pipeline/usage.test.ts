@@ -88,4 +88,56 @@ describe("buildUsageSnapshot", () => {
     const usage = snapshot({ committedUsd: "0.0039" });
     assert.equal(usage.committedUsd, "0.003900");
   });
+
+  it("reports the configured anchor and the balance observation instant", () => {
+    const usage = snapshot();
+    assert.equal(usage.anchorIso, "2026-12-01T00:00:00Z");
+    assert.equal(
+      usage.balanceObservedAtIso,
+      new Date(NOW - 5 * 60_000).toISOString(),
+    );
+    assert.deepEqual(usage.blockedReasons, []);
+  });
+
+  it("separates measured spend from reserved holds", () => {
+    const usage = snapshot({
+      measuredUsd: "0.25",
+      reservedUsd: "0.05",
+      committedUsd: "0.30",
+    });
+    assert.equal(usage.display.measured, "$0.25");
+    assert.equal(usage.display.reserved, "$0.05");
+    assert.equal(usage.display.committed, "$0.30");
+  });
+
+  it("lists every reason that would block a dispatch", () => {
+    const unsetAnchor = snapshot({ anchor: null });
+    assert.equal(
+      unsetAnchor.blockedReasons.some((r) => r.code === "anchor-unset"),
+      true,
+    );
+
+    const noBalance = snapshot({
+      dashboardRemainingUsd: null,
+      balanceObservedAt: null,
+    });
+    assert.equal(
+      noBalance.blockedReasons.some((r) => r.code === "dashboard-balance-unset"),
+      true,
+    );
+
+    const stale = snapshot({
+      balanceObservedAt: new Date(NOW - BALANCE_MAX_AGE_MS - 60_000).toISOString(),
+    });
+    assert.equal(
+      stale.blockedReasons.some((r) => r.code === "dashboard-balance-stale"),
+      true,
+    );
+
+    const over = snapshot({ committedUsd: "25" });
+    assert.equal(
+      over.blockedReasons.some((r) => r.code === "over-ceiling"),
+      true,
+    );
+  });
 });
