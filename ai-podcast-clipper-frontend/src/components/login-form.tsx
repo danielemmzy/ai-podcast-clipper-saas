@@ -79,7 +79,7 @@ export function LoginForm({
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit(onSubmit)} noValidate>
+          <form method="post" onSubmit={handleSubmit(onSubmit)} noValidate>
             <div className="flex flex-col gap-5">
               <div className="grid grid-cols-1 gap-2">
                 <Label htmlFor="email">Email</Label>

@@ -113,6 +113,15 @@ function normaliseContentType(value: string): string {
   return CONTENT_TYPE_ALIASES[base] ?? base;
 }
 
+/**
+ * Only an upload still waiting for confirmation (or already confirmed) may be
+ * marked READY. Re-confirming a source that has moved into scanning, review or
+ * a finished state must never move it backwards to READY.
+ */
+export function canConfirmUploadStatus(status: string): boolean {
+  return status === "CREATED" || status === "READY";
+}
+
 export function isUploadContentType(value: string): value is UploadContentType {
   return (UPLOAD_CONTENT_TYPES as readonly string[]).includes(
     normaliseContentType(value),

@@ -13,6 +13,8 @@
     "test": "node --test \"tests/**/*.test.ts\"",
     "test:pipeline": "node --test \"tests/pipeline/*.test.ts\"",
     "test:evidence": "node --test \"tests/pipeline/evidence-run.test.ts\" \"tests/server/evidence-run.test.ts\"",
+    "test:postgres": "node --test tests/integration/postgres.test.ts",
+    "qa:seed": "node scripts/seed-local-qa.mjs",
     "db:generate": "prisma generate",
     "db:rehearse:phase0": "node --env-file-if-exists=.env.local scripts/rehearse-phase0.ts",
     "db:migrate": "prisma migrate deploy",

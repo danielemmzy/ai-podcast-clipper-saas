@@ -46,6 +46,7 @@ import {
   UploadValidationError,
   UploadVerificationError,
   assertRightsConfirmed,
+  canConfirmUploadStatus,
   validateUploadCandidate,
   verifyUploadedObject,
   type BeginUploadResult,
@@ -182,6 +183,12 @@ export async function confirmSourceUpload(
       "The upload has no recorded size, so it cannot be verified. Start the upload again.",
     );
   }
+  if (!canConfirmUploadStatus(source.status)) {
+    return failure(
+      "SOURCE_NOT_UPLOADABLE",
+      `This source is already ${source.status}; upload confirmation cannot move it backwards.`,
+    );
+  }
 
   const key = sourceOriginalKey(source.id);
   const expectedSize = Number(source.sizeBytes);
@@ -216,7 +223,24 @@ export async function confirmSourceUpload(
 
   const verifiedBytes = BigInt(head?.bytes ?? expectedSize);
 
-  await db.$transaction(async (tx) => {
+  const applied = await db.$transaction(async (tx) => {
+    // Re-check the status in the same write that marks the upload ready. A
+    // concurrent scan or review transition must not be overwritten with READY.
+    const updated = await tx.source.updateMany({
+      where: {
+        id: source.id,
+        userId,
+        kind: "UPLOAD",
+        status: { in: ["CREATED", "READY"] },
+      },
+      data: {
+        status: "READY",
+        sizeBytes: verifiedBytes,
+        lastError: null,
+      },
+    });
+    if (updated.count === 0) return false;
+
     const existing = await tx.artifact.findFirst({
       where: { sourceId: source.id, kind: SOURCE_ORIGINAL_KIND },
       select: { id: true },
@@ -232,15 +256,14 @@ export async function confirmSourceUpload(
         },
       });
     }
-    await tx.source.update({
-      where: { id: source.id },
-      data: {
-        status: "READY",
-        sizeBytes: verifiedBytes,
-        lastError: null,
-      },
-    });
+    return true;
   });
+  if (!applied) {
+    return failure(
+      "SOURCE_NOT_UPLOADABLE",
+      "This source changed state while the upload was being confirmed; it was not reset to READY.",
+    );
+  }
 
   revalidatePath("/dashboard");
   return { ok: true, sourceId: source.id };
@@ -282,6 +305,19 @@ export async function createUrlSource(input: {
       return failure(error.code, error.message);
     }
     return failure("INVALID_URL", "That link could not be parsed.");
+  }
+
+  // A repeated submission must not probe the remote service again.
+  const already = await db.source.findFirst({
+    where: {
+      userId,
+      kind: parsed.kind,
+      providerId: parsed.providerId,
+    },
+    select: { id: true },
+  });
+  if (already !== null) {
+    return { ok: true, sourceId: already.id };
   }
 
   // The composition root injects the approved yt-dlp binary and FFmpeg pair.
@@ -326,38 +362,42 @@ export async function createUrlSource(input: {
     );
   }
 
-  const existing = await db.source.findFirst({
-    where: {
-      userId,
-      kind: parsed.kind,
-      providerId: parsed.providerId,
-    },
-    select: { id: true },
-  });
-  if (existing !== null) {
-    return { ok: true, sourceId: existing.id };
+  let created: { id: string };
+  try {
+    created = await db.source.create({
+      data: {
+        userId,
+        kind: parsed.kind,
+        storageMode: "EPHEMERAL_URL",
+        status: "READY",
+        url: parsed.url,
+        providerId: parsed.providerId,
+        title: meta.title,
+        durationSec: Math.round(meta.durationSec),
+        width: meta.width ?? null,
+        height: meta.height ?? null,
+        fps: meta.fps ?? null,
+        sizeBytes: meta.sizeBytes === undefined ? null : BigInt(meta.sizeBytes),
+        thumbnailUrl: meta.thumbnailUrl ?? null,
+        language: meta.language ?? null,
+        rightsConfirmedAt: new Date(),
+      },
+      select: { id: true },
+    });
+  } catch (error) {
+    // A concurrent submission of the same link won the unique key. Adopt its
+    // row instead of surfacing a database error or creating duplicate work.
+    const winner = await db.source.findFirst({
+      where: {
+        userId,
+        kind: parsed.kind,
+        providerId: parsed.providerId,
+      },
+      select: { id: true },
+    });
+    if (winner === null) throw error;
+    return { ok: true, sourceId: winner.id };
   }
-
-  const created = await db.source.create({
-    data: {
-      userId,
-      kind: parsed.kind,
-      storageMode: "EPHEMERAL_URL",
-      status: "READY",
-      url: parsed.url,
-      providerId: parsed.providerId,
-      title: meta.title,
-      durationSec: Math.round(meta.durationSec),
-      width: meta.width ?? null,
-      height: meta.height ?? null,
-      fps: meta.fps ?? null,
-      sizeBytes: meta.sizeBytes === undefined ? null : BigInt(meta.sizeBytes),
-      thumbnailUrl: meta.thumbnailUrl ?? null,
-      language: meta.language ?? null,
-      rightsConfirmedAt: new Date(),
-    },
-    select: { id: true },
-  });
 
   revalidatePath("/dashboard");
   return { ok: true, sourceId: created.id };

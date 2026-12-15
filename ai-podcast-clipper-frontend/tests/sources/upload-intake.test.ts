@@ -328,3 +328,22 @@ test("byte sizes render compactly", () => {
   assert.equal(formatBytes(-1), "—");
   assert.equal(formatBytes(Number.NaN), "—");
 });
+
+test("only a CREATED or READY upload can be confirmed again", async () => {
+  const { canConfirmUploadStatus } = await import(
+    "../../src/lib/sources/upload-intake.ts"
+  );
+  assert.equal(canConfirmUploadStatus("CREATED"), true);
+  assert.equal(canConfirmUploadStatus("READY"), true);
+  for (const status of [
+    "SCANNING",
+    "PAUSED_QUOTA",
+    "PAUSED_APPROVAL",
+    "REVIEW",
+    "RENDERING",
+    "DONE",
+    "FAILED",
+  ]) {
+    assert.equal(canConfirmUploadStatus(status), false, status);
+  }
+});
