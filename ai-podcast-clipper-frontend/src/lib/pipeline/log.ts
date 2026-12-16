@@ -51,7 +51,12 @@ export interface LogRecord {
 
 /** Query strings, which is where a presigned URL keeps its signature. */
 const QUERY_STRING = /\?[^\s"'<>]+/g;
-/** `Authorization: Bearer …`, `x-goog-api-key: …`, `Client-ID: …`, `token=…`. */
+/** `Authorization: Bearer …` or `Authorization: Basic …` headers. */
+const AUTH_HEADER =
+  /\b(authorization)\s*[:=]\s*(?:(?:bearer|basic)\s+)?[^\s,"'&}]+/gi;
+/** A bare `Bearer <token>` fragment without a header name. */
+const BEARER_TOKEN = /\b(bearer)\s+(?!\[redacted\])[^\s,"'&}]+/gi;
+/** `x-goog-api-key: …`, `Client-ID: …`, `token=…`, `password=…`. */
 const SECRET_PARAM =
   /\b(bearer|token|api[_-]?key|secret|password|signature|authorization|client-id|x-goog-api-key)\b\s*[:=]\s*[^\s,"'&}]+/gi;
 /** Postgres/MySQL/Redis URLs with credentials. */
@@ -79,6 +84,11 @@ export function redactText(input: string): string {
     return `${match.slice(0, schemeEnd)}${REDACTED}`;
   });
   text = text.replace(QUERY_STRING, `?${REDACTED}`);
+  text = text.replace(AUTH_HEADER, (match) => {
+    const separator = match.includes("=") ? "=" : ":";
+    return `${match.split(/[:=]/)[0] ?? "authorization"}${separator}${REDACTED}`;
+  });
+  text = text.replace(BEARER_TOKEN, `Bearer ${REDACTED}`);
   text = text.replace(SECRET_PARAM, (match) => {
     const separator = match.includes("=") ? "=" : ":";
     const head = match.split(/[:=]/)[0] ?? "secret";

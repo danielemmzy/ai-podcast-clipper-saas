@@ -7,6 +7,7 @@ import path from "node:path";
 
 import { createRenderDir } from "../../src/lib/pipeline/temp.ts";
 import {
+  UploadOverwriteError,
   UploadVerificationError,
   etagMatchesMd5,
   hashFile,
@@ -36,11 +37,15 @@ interface Harness {
   objects: ObjectStore;
   artifacts: ArtifactRow[];
   artifactStore: { create(row: ArtifactRow): Promise<{ id: string }> };
+  state: { failArtifact: boolean };
 }
 
 function harness(
   t: TestContext,
   options: {
+    /** What HEAD returns before PUT (an object left by an earlier attempt). */
+    existingRemote?: RemoteObject | null;
+    /** What HEAD returns after PUT (the verification read). */
     remote?: RemoteObject | null;
     failArtifact?: boolean;
   } = {},
@@ -58,26 +63,39 @@ function harness(
     options.remote === undefined
       ? { bytes: CONTENT.length, etag: `"${md5Of(CONTENT)}"` }
       : options.remote;
+  let putHappened = false;
 
   const objects: ObjectStore = {
     async put({ key, contentType }) {
       puts.push({ key, contentType, bytesOnDisk: CONTENT.length });
+      putHappened = true;
     },
     async head() {
-      return remote;
+      if (putHappened) return remote;
+      return options.existingRemote ?? null;
     },
   };
 
+  const state = { failArtifact: options.failArtifact === true };
   const artifacts: ArtifactRow[] = [];
   const artifactStore = {
     async create(row: ArtifactRow) {
-      if (options.failArtifact === true) throw new Error("database unavailable");
+      if (state.failArtifact) throw new Error("database unavailable");
       artifacts.push(row);
       return { id: "artifact-1" };
     },
   };
 
-  return { root, filePath, puts, objects, artifacts, artifactStore, renderId };
+  return {
+    root,
+    filePath,
+    puts,
+    objects,
+    artifacts,
+    artifactStore,
+    state,
+    renderId,
+  };
 }
 
 test("hashFile reports both digests and the byte count in one pass", async (t) => {
@@ -196,6 +214,70 @@ test("a database failure after a good upload keeps the file instead of deleting 
   );
 
   assert.ok(existsSync(h.filePath), "the render directory must stay when the row is missing");
+});
+
+test("a retry reuses an identical existing object without overwriting it", async (t) => {
+  const h = harness(t, {
+    existingRemote: { bytes: CONTENT.length, etag: `"${md5Of(CONTENT)}"` },
+  });
+
+  const result = await uploadRenderedClip(
+    { renderId: h.renderId, filePath: h.filePath, key: "clips/job-upload-1.mp4", sourceId: "source-1" },
+    { projectRoot: h.root, objects: h.objects, artifacts: h.artifactStore },
+  );
+
+  assert.equal(result.key, "clips/job-upload-1.mp4");
+  assert.equal(result.bytes, CONTENT.length);
+  assert.equal(h.puts.length, 0, "an existing identical object must not be PUT again");
+  assert.equal(h.artifacts.length, 1);
+});
+
+test("a different object at the same key is never overwritten", async (t) => {
+  const h = harness(t, {
+    existingRemote: {
+      bytes: CONTENT.length,
+      etag: `"${"f".repeat(32)}"`,
+    },
+  });
+
+  await assert.rejects(
+    () =>
+      uploadRenderedClip(
+        { renderId: h.renderId, filePath: h.filePath, key: "clips/job-upload-1.mp4", sourceId: "source-1" },
+        { projectRoot: h.root, objects: h.objects, artifacts: h.artifactStore },
+      ),
+    (error: unknown) =>
+      error instanceof UploadOverwriteError &&
+      /Refusing to overwrite existing object/.test(error.message),
+  );
+
+  assert.equal(h.puts.length, 0);
+  assert.equal(h.artifacts.length, 0);
+  assert.ok(existsSync(h.filePath), "the render directory must stay for inspection");
+});
+
+test("a database failure after upload is retried without a second PUT", async (t) => {
+  const h = harness(t, { failArtifact: true });
+  const input = {
+    renderId: h.renderId,
+    filePath: h.filePath,
+    key: "clips/job-upload-1.mp4",
+    sourceId: "source-1",
+  };
+  const deps = {
+    projectRoot: h.root,
+    objects: h.objects,
+    artifacts: h.artifactStore,
+  };
+
+  await assert.rejects(() => uploadRenderedClip(input, deps), /database unavailable/);
+  assert.equal(h.puts.length, 1);
+
+  h.state.failArtifact = false;
+  const retry = await uploadRenderedClip(input, deps);
+  assert.equal(retry.bytes, CONTENT.length);
+  assert.equal(h.puts.length, 1, "the retry must find and reuse the uploaded object");
+  assert.equal(h.artifacts.length, 1);
 });
 
 test("an empty file is refused before any network call", async (t) => {

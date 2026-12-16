@@ -107,6 +107,11 @@ type CandidateEditHandler = (
   edit: CandidateEdit,
 ) => Promise<boolean>;
 
+function formatUtc(iso: string | null): string {
+  if (iso === null) return "—";
+  return `${iso.slice(0, 16).replace("T", " ")} UTC`;
+}
+
 function formatClock(seconds: number | null): string {
   if (seconds === null || !Number.isFinite(seconds)) return "—";
   const total = Math.max(0, Math.round(seconds));
@@ -841,10 +846,11 @@ function ChunkRow({
             {formatClock(chunk.startSec)} – {formatClock(chunk.endSec)}
           </span>
           <ChunkStatusBadge status={chunk.status} />
-          {chunk.attempts > 0 && (
-            <span className="numeric text-muted-foreground text-[11px]">
-              attempt {chunk.attempts}
-            </span>
+          <span className="numeric text-muted-foreground text-[11px]">
+            attempt {chunk.attempts}/{chunk.maxAttempts}
+          </span>
+          {chunk.isExhausted && (
+            <Badge variant="destructive">Retry exhausted</Badge>
           )}
         </div>
         <span className="text-muted-foreground text-[11px]">
@@ -854,10 +860,26 @@ function ChunkRow({
       </div>
 
       <div className="space-y-2.5 p-3">
-        {chunk.lastError !== null && (
-          <p className="border-destructive/25 bg-destructive/8 text-destructive rounded-md border px-2.5 py-1.5 text-[11px]">
-            {chunk.lastError}
+        {(chunk.lastAttemptAt !== null || chunk.completedAt !== null) && (
+          <p className="text-muted-foreground numeric text-[11px]">
+            {chunk.lastAttemptAt !== null
+              ? `Last attempt ${formatUtc(chunk.lastAttemptAt)}`
+              : "No attempt recorded"}
+            {chunk.completedAt !== null
+              ? ` · Completed ${formatUtc(chunk.completedAt)}`
+              : ""}
           </p>
+        )}
+        {chunk.lastError !== null && (
+          <div className="border-destructive/25 bg-destructive/8 text-destructive rounded-md border px-2.5 py-1.5 text-[11px]">
+            <p>{chunk.lastError}</p>
+            {chunk.isExhausted && (
+              <p className="mt-1">
+                Terminal failure: all automatic retries are used. Use Retry
+                failed chunks to reset the attempts and queue it again.
+              </p>
+            )}
+          </div>
         )}
 
         {chunk.draftError !== null ? (

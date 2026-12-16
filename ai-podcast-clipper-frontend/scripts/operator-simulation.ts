@@ -130,6 +130,12 @@ async function main(): Promise<void> {
           ? " (explicit fallback, not Anton)"
           : ""),
     );
+    console.log(
+      "simulate:operator: resilience — " +
+        Object.entries(report.resilience)
+          .map(([name, passed]) => `${name}=${passed ? "ok" : "FAIL"}`)
+          .join(", "),
+    );
     if (report.playback.keyLeaked) {
       console.error("simulate:operator: the private object key leaked into a URL");
       process.exit(1);

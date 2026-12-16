@@ -30,6 +30,7 @@ import {
   planCandidateWrites,
   rewrittenChunkIds,
 } from "../lib/pipeline/candidates.ts";
+import { DEFAULT_MAX_ATTEMPTS } from "../lib/pipeline/chunk-state.ts";
 import type { SelectionResult } from "../lib/pipeline/selection.ts";
 import {
   ReviewError,
@@ -92,6 +93,12 @@ export interface ReviewChunkView {
   endSec: number;
   status: string;
   attempts: number;
+  maxAttempts: number;
+  /** True when a FAILED chunk has no attempts left until the operator retries. */
+  isExhausted: boolean;
+  /** When the latest attempt began, if it did. */
+  lastAttemptAt: string | null;
+  completedAt: string | null;
   lastError: string | null;
   /** When the scan verified evidence for this chunk, if it did. */
   verifiedAt: string | null;
@@ -277,6 +284,11 @@ interface ChunkRow {
   status: string;
   attempts: number;
   lastError: string | null;
+  startedAt?: Date | null;
+  completedAt?: Date | null;
+  verifiedAt?: Date | null;
+  draftedAt?: Date | null;
+  draftError?: string | null;
   candidates: CandidateRow[];
 }
 
@@ -496,6 +508,8 @@ export function createPrismaCandidateStore(db: PrismaClient): CandidateStore {
                   status: true,
                   attempts: true,
                   lastError: true,
+                  startedAt: true,
+                  completedAt: true,
                   verifiedAt: true,
                   draftedAt: true,
                   draftError: true,
@@ -519,9 +533,17 @@ export function createPrismaCandidateStore(db: PrismaClient): CandidateStore {
           endSec: chunk.endSec,
           status: chunk.status,
           attempts: chunk.attempts,
+          maxAttempts: DEFAULT_MAX_ATTEMPTS,
+          isExhausted:
+            chunk.status === "FAILED" &&
+            chunk.attempts >= DEFAULT_MAX_ATTEMPTS,
+          lastAttemptAt:
+            chunk.startedAt == null ? null : chunk.startedAt.toISOString(),
+          completedAt:
+            chunk.completedAt == null ? null : chunk.completedAt.toISOString(),
           lastError: chunk.lastError,
           verifiedAt:
-            chunk.verifiedAt === null ? null : chunk.verifiedAt.toISOString(),
+            chunk.verifiedAt == null ? null : chunk.verifiedAt.toISOString(),
           draftedAt:
             chunk.draftedAt === null ? null : chunk.draftedAt.toISOString(),
           draftError: chunk.draftError,

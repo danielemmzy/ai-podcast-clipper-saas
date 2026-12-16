@@ -169,6 +169,21 @@ test("the operator simulation walks source → draft → edit → approve → re
   // The retry issued one new provider request. That is the real call it made,
   // not a second record of the first response — one response is charged once.
   assert.equal(report.idempotency.retryProviderRequests, 1);
+
+  // Failure and recovery: every deterministic scenario must pass.
+  assert.deepEqual(report.resilience, {
+    workerFailureRecorded: true,
+    workerRetryRequeued: true,
+    retryBackoffRespected: true,
+    staleClaimRecovered: true,
+    exhaustedChunkReported: true,
+    operatorChunkRetryPlanned: true,
+    draftRetryPlanned: true,
+    renderFailureRecorded: true,
+    renderRetrySucceeded: true,
+    uploadFailureRecorded: true,
+    uploadFailureProducedNoOutput: true,
+  });
 });
 
 test("the same simulation run twice produces the same candidate rows", async () => {

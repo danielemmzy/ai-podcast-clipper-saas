@@ -51,7 +51,7 @@ describe("redactText: credentials", () => {
     ]) {
       const redacted = redactText(line);
       assert.ok(redacted.includes(REDACTED), line);
-      assert.doesNotMatch(redacted, /supersecret|hunter2|AIzaSy/, line);
+      assert.doesNotMatch(redacted, /supersecret|hunter2|AIzaSy|abcdef123456/, line);
     }
   });
 

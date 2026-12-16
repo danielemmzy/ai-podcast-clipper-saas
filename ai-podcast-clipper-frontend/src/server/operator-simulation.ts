@@ -20,6 +20,17 @@
 
 import type { CandidateDraft } from "../lib/contracts.ts";
 import { buildLayout } from "../lib/pipeline/layout.ts";
+import {
+  DEFAULT_STALE_MS,
+  claimForScan,
+  idempotencyKey,
+  reconcile,
+  retryDelayMs,
+  withStage,
+} from "../lib/pipeline/chunk-state.ts";
+import type { ChunkRecord } from "../lib/pipeline/chunk-state.ts";
+import { planChunkRetry } from "../lib/pipeline/chunk-retry.ts";
+import { planDraftRetry } from "../lib/pipeline/draft-retry.ts";
 import { planDrafting } from "../lib/pipeline/drafting.ts";
 import type { DiscoveryClient, DiscoveryOutcome } from "../lib/pipeline/discovery.ts";
 import {
@@ -347,6 +358,20 @@ export interface SimulationReport {
      * duplicate record of the first response. */
     retryProviderRequests: number;
   };
+  /** Deterministic failure and recovery checks; no real job is harmed. */
+  resilience: {
+    workerFailureRecorded: boolean;
+    workerRetryRequeued: boolean;
+    retryBackoffRespected: boolean;
+    staleClaimRecovered: boolean;
+    exhaustedChunkReported: boolean;
+    operatorChunkRetryPlanned: boolean;
+    draftRetryPlanned: boolean;
+    renderFailureRecorded: boolean;
+    renderRetrySucceeded: boolean;
+    uploadFailureRecorded: boolean;
+    uploadFailureProducedNoOutput: boolean;
+  };
 }
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -511,50 +536,59 @@ export async function runOperatorSimulation(
     outcome: RenderOutcome | null;
     request: RenderClipInput["request"] | null;
   } = { outcome: null, request: null };
-  const service = createRenderQueueService({
-    store: memory.store,
-    async loadCandidate(candidateId: string) {
-      const row = memory.candidates.get(candidateId);
-      if (row === undefined) return null;
-      return {
-        id: row.id,
-        sourceId: row.sourceId,
-        chunkId: row.chunkId,
-        status: row.status,
-        startSec: row.startSec,
-        endSec: row.endSec,
-        userStartSec: row.userStartSec,
-        userEndSec: row.userEndSec,
-      };
-    },
-    async loadSource() {
-      return {
-        kind: "UPLOAD",
-        storageMode: "PERSISTED_UPLOAD",
-        originalKey: "sources/simulation/original.mp4",
-      };
-    },
-    async loadWords() {
-      return globalWords;
-    },
-    // Wrapped rather than passed by reference: an unbound method reference
-    // would lose the port object's `this`.
-    presignSource: (key) => ports.presignSource(key),
-    async render(input) {
-      captured.request = input.request;
-      captured.outcome = await ports.render(input);
-      return captured.outcome;
-    },
-    upload: (input) => ports.upload(input),
-    environment: () => ({
-      font: { ok: true },
-      ffmpeg: { ok: true },
-      ffprobe: { ok: true },
-      freeBytes: 4 * 1024 ** 3,
-    }),
-    freeBytes: () => 4 * 1024 ** 3,
-    now: () => now,
-  });
+  const serviceFor = (
+    target: ReturnType<typeof createSimulationStore>,
+    handlers: Pick<SimulationRenderPorts, "render" | "upload"> = ports,
+  ) =>
+    createRenderQueueService({
+      store: target.store,
+      async loadCandidate(candidateId: string) {
+        const row = target.candidates.get(candidateId);
+        if (row === undefined) return null;
+        return {
+          id: row.id,
+          sourceId: row.sourceId,
+          chunkId: row.chunkId,
+          status: row.status,
+          startSec: row.startSec,
+          endSec: row.endSec,
+          userStartSec: row.userStartSec,
+          userEndSec: row.userEndSec,
+        };
+      },
+      async loadSource() {
+        return {
+          kind: "UPLOAD",
+          storageMode: "PERSISTED_UPLOAD",
+          originalKey: "sources/simulation/original.mp4",
+        };
+      },
+      async loadWords() {
+        return globalWords;
+      },
+      // Wrapped rather than passed by reference: an unbound method reference
+      // would lose the port object's `this`.
+      presignSource: (key) => ports.presignSource(key),
+      async render(input) {
+        const outcome = await handlers.render(input);
+        if (target === memory) {
+          captured.request = input.request;
+          captured.outcome = outcome;
+        }
+        return outcome;
+      },
+      upload: (input) => handlers.upload(input),
+      environment: () => ({
+        font: { ok: true },
+        ffmpeg: { ok: true },
+        ffprobe: { ok: true },
+        freeBytes: 4 * 1024 ** 3,
+      }),
+      freeBytes: () => 4 * 1024 ** 3,
+      now: () => now,
+    });
+
+  const service = serviceFor(memory);
 
   const enqueued = await service.enqueue({
     candidateId: first.id,
@@ -601,6 +635,178 @@ export async function runOperatorSimulation(
     candidateId: first.id,
     userId: SIMULATION_USER_ID,
   });
+
+  // 8. Failure and recovery scenarios, isolated from the happy path above.
+  //    Worker and chunk scenarios use the real state machine; render and
+  //    upload scenarios use the real queue service with a failing port.
+  const failedChunk: ChunkRecord = {
+    id: "chunk-simulation",
+    status: "FAILED",
+    attempts: 2,
+    maxAttempts: 4,
+    startedAt: now - 1_000,
+    audioKey: null,
+    transcriptKey: null,
+    transcriptHash: null,
+    wordCount: null,
+    audioDurationSec: 600,
+    expectedDurationSec: 600,
+    verifiedAt: null,
+  };
+  const claimed = claimForScan(failedChunk, now);
+  assert(claimed.ok, "a failed chunk with attempts left must be claimable");
+  const workerFailed = withStage(claimed.chunk, "FAILED");
+  const backoffAt = reconcile([workerFailed], now, DEFAULT_STALE_MS, {
+    backoff: true,
+  });
+  const retryAt = reconcile(
+    [workerFailed],
+    now + retryDelayMs(workerFailed.attempts) + 1,
+    DEFAULT_STALE_MS,
+    { backoff: true },
+  );
+  const staleClaim: ChunkRecord = {
+    ...failedChunk,
+    status: "FETCHING",
+    attempts: 1,
+    startedAt: now - DEFAULT_STALE_MS - 1,
+  };
+  const staleReclaimed = claimForScan(staleClaim, now);
+  const staleReconciled = reconcile([staleClaim], now);
+  const exhaustedChunk: ChunkRecord = {
+    ...failedChunk,
+    status: "FAILED",
+    attempts: 4,
+  };
+  const exhaustedReport = reconcile([exhaustedChunk], now);
+  const chunkRetry = planChunkRetry([
+    {
+      id: exhaustedChunk.id,
+      index: 0,
+      status: exhaustedChunk.status,
+      attempts: exhaustedChunk.attempts,
+      maxAttempts: exhaustedChunk.maxAttempts,
+    },
+  ]);
+  const draftRetry = planDraftRetry([
+    {
+      id: failedChunk.id,
+      index: 0,
+      status: "COMPLETED",
+      verifiedAt: now,
+      draftedAt: null,
+    },
+  ]);
+
+  const scenarioRow = (
+    suffix: string,
+    startSec: number,
+    endSec: number,
+  ): StoreCandidate => ({
+    ...first,
+    id: `failure-${suffix}`,
+    status: "APPROVED",
+    startSec,
+    endSec,
+    userStartSec: null,
+    userEndSec: null,
+  });
+
+  const scriptedSuccess = async (_input: RenderClipInput): Promise<RenderOutcome> => {
+    if (captured.outcome === null) throw new Error("no render outcome to reuse");
+    return captured.outcome;
+  };
+  const scriptedUpload = async (
+    input: UploadClipInput,
+  ): Promise<UploadClipResult> => ({
+    key: input.key,
+    bytes: captured.outcome?.bytes ?? 1,
+    sha256: "simulation-sha256",
+    artifactId: "artifact-simulation-scenario",
+    cleanup: { dir: "C:/tmp/simulation", removed: true, reason: "removed" },
+  });
+
+  const renderStore = createSimulationStore([
+    scenarioRow("render", 10, 40),
+  ]);
+  const renderService = serviceFor(renderStore, {
+    render: async () => {
+      throw new Error("simulated encoder failure");
+    },
+    upload: scriptedUpload,
+  });
+  const failedRender = await renderService.enqueue({
+    candidateId: "failure-render",
+    userId: SIMULATION_USER_ID,
+  });
+  const renderFailureRecorded =
+    failedRender.ok &&
+    failedRender.run.kind === "failed" &&
+    renderStore.jobs[0]?.status === "FAILED" &&
+    renderStore.candidates.get("failure-render")?.status === "RENDER_FAILED";
+
+  const renderRetryRow = renderStore.candidates.get("failure-render");
+  assert(renderRetryRow !== undefined, "render scenario candidate is missing");
+  renderRetryRow.status = "APPROVED";
+  const renderRetry = await serviceFor(renderStore, {
+    render: scriptedSuccess,
+    upload: scriptedUpload,
+  }).enqueue({
+    candidateId: "failure-render",
+    userId: SIMULATION_USER_ID,
+  });
+  const renderRetrySucceeded =
+    renderRetry.ok &&
+    renderRetry.run.kind === "rendered" &&
+    renderStore.jobs.length === 2 &&
+    renderStore.jobs[1]?.status === "DONE" &&
+    renderStore.candidates.get("failure-render")?.status === "RENDERED";
+
+  const uploadStore = createSimulationStore([
+    scenarioRow("upload", 120, 150),
+  ]);
+  const uploadService = serviceFor(uploadStore, {
+    render: scriptedSuccess,
+    upload: async () => {
+      throw new Error("simulated artifact upload failure");
+    },
+  });
+  const failedUpload = await uploadService.enqueue({
+    candidateId: "failure-upload",
+    userId: SIMULATION_USER_ID,
+  });
+  const uploadFailureRecorded =
+    failedUpload.ok &&
+    failedUpload.run.kind === "failed" &&
+    uploadStore.jobs[0]?.status === "FAILED" &&
+    uploadStore.candidates.get("failure-upload")?.status === "RENDER_FAILED";
+
+  const resilience = {
+    workerFailureRecorded: workerFailed.status === "FAILED",
+    workerRetryRequeued: retryAt.requeue.includes(failedChunk.id),
+    retryBackoffRespected: backoffAt.active.includes(failedChunk.id),
+    staleClaimRecovered:
+      staleReclaimed.ok && staleReconciled.requeue.includes(staleClaim.id),
+    exhaustedChunkReported: exhaustedReport.exhausted.includes(
+      exhaustedChunk.id,
+    ),
+    operatorChunkRetryPlanned:
+      chunkRetry.ok && chunkRetry.chunkIds.includes(exhaustedChunk.id),
+    draftRetryPlanned: draftRetry.ok && draftRetry.chunkIds.includes(failedChunk.id),
+    renderFailureRecorded,
+    renderRetrySucceeded,
+    uploadFailureRecorded,
+    uploadFailureProducedNoOutput:
+      uploadStore.jobs[0]?.outputKey === null && uploadStore.jobs.length === 1,
+  };
+  for (const [name, passed] of Object.entries(resilience)) {
+    assert(passed, `resilience scenario failed: ${name}`);
+  }
+  // A worker claim is keyed per attempt so a retry cannot reuse a prior key.
+  assert(
+    idempotencyKey(claimed.chunk) !== idempotencyKey(failedChunk),
+    "worker claim keys must change per attempt",
+  );
 
   return {
     layout: {
@@ -663,5 +869,6 @@ export async function runOperatorSimulation(
       jobsCreated: memory.jobs.length,
       retryProviderRequests: ledger.requests - firstDraftUsage.requests,
     },
+    resilience,
   };
 }

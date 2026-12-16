@@ -1,5 +1,82 @@
 # AI Podcast Clipper — next-session handoff
 
+## 0C. Release-candidate hardening session — 2026-12-16
+
+Started from `c44ad97` on `main`. The dirty pre-existing
+`ai-podcast-clipper-backend/asd` gitlink was left untouched. Nothing was
+pushed, deployed, dispatched, or written to production. No paid provider call,
+Stripe transaction, GPU run, real Twitch request, or production migration was
+made.
+
+**Implemented in this session:**
+
+- **Idempotent measured Modal spend** (`src/lib/pipeline/scan-run.ts`,
+  `src/server/modal-gate.ts`, `src/server/modal-store.ts`). Measured spend is
+  keyed by `modal-measured:<worker runId>`. The Prisma store records the ledger
+  increment and a deterministic `AuditEvent` claim in one transaction; a replay
+  returns `{duplicate: true}`, does not increment again and does not release
+  another dispatch's reservation. Tests cover the gate/store/scan-run key and a
+  real PostgreSQL concurrent replay.
+- **Render upload retry without overwrite** (`src/server/render-upload.ts`).
+  Before PUT the uploader HEADs the target key. An identical existing object is
+  reused without a second PUT; a different object at the same key is refused
+  with `UploadOverwriteError` before any write or artifact row. Tests cover
+  reuse after a database failure, pre-existing identical object, and refusal to
+  overwrite different content.
+- **Chunk attempt details in operator review** (`src/server/candidate-store.ts`,
+  `src/components/source-review.tsx`). The review view exposes `maxAttempts`,
+  `lastAttemptAt`, `completedAt` and `isExhausted`; the UI shows attempt count,
+  last attempt/completion time and a terminal exhausted warning with retry
+  guidance.
+- **Log redaction fix** (`src/lib/pipeline/log.ts`). `Authorization: Bearer`
+  and `Authorization: Basic` values, plus standalone Bearer tokens, are now
+  fully redacted. A health-probe test exposed that the Bearer token was left
+  after the header name was redacted.
+- **Health probe tests**: added database/storage timeouts, partial failure and
+  worker secret-redaction coverage.
+- **Evaluation report** (`scripts/eval-report.ts`, `src/lib/pipeline/eval.ts`).
+  The read-only report now states how many slots have reviewed labels, says
+  explicitly when real reviewed evidence is insufficient, and in `--score`
+  mode reports missed highlights, duplicate rate, invalid output and
+  category-level performance alongside precision/recall. Synthetic fixtures are
+  not mixed into this report.
+- **Operator simulation failure scenarios** (`src/server/operator-simulation.ts`,
+  `scripts/operator-simulation.ts`). Deterministic checks now cover worker
+  failure recording, retry backoff and requeue, stale claim recovery, exhausted
+  chunk reporting, operator chunk retry plan, draft retry plan, render failure
+  and retry, and artifact upload failure with no output. The report includes a
+  `resilience` block; the CLI prints it.
+- **Release checklist and rollback** (`docs/RELEASE-CHECKLIST.md`). Covers three
+  states (verified locally, external credentials/infrastructure required,
+  explicit operator authorization required), migration rehearsal and rollback,
+  and the honest release assessment. `docs/ACCEPTANCE-CHECKLIST.md` now points
+  to it.
+
+**Verified in this session:**
+
+- Full `npm test` without `TEST_DATABASE_URL`: **1,446 passed, 0 failed, 1
+  skipped** (PostgreSQL integration file skipped by design).
+- Real PostgreSQL suite on disposable `postgres:16-alpine`: **16 passed, 0
+  failed** (including the new concurrent idempotent measured-spend test).
+- `npx tsc --noEmit`: exit 0. `npm run lint`: exit 0 with 3 pre-existing
+  warnings (`src/actions/generation.ts`, `src/inngest/functions.ts`,
+  `src/server/render.ts`). `npm run build`: exit 0.
+- `npm run simulate:operator` with explicit Impact fallback: exit 0, 2
+  candidates, 1080×1920, 30.5 s clip, all 11 resilience checks true.
+- `npm run eval:report`: exit 0, `sheet valid: true`, 0 runnable/0 deferred,
+  `reviewed labels: 0 slot(s) with reviewed highlights, 9 missing labels`, and
+  explicit insufficient real-world evidence message.
+
+**Still blocked or unverified:** real Gemini, real Twitch, fresh Modal balance
+and GPU dispatch, Anton font, eight reviewed evaluation URLs, production
+deployment, production-schema migration rehearsal against an actual
+backup/branch, keyboard upload control QA, real private-storage upload flow,
+and visual browser QA of the review-UI changes. Budget policy ($30 credits,
+$24 cap, $6 reserve, $22 ceiling, anchor `2026-12-01T00:00:00Z`) is unchanged.
+No claim of production readiness is made.
+
+---
+
 ## 0B. Release-candidate hardening session — 2026-12-15 (continued)
 
 Started at HEAD `83b613805d642c242ec2da392615fa34e8639bd1` on `main`. The

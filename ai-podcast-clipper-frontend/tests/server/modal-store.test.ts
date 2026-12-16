@@ -181,6 +181,45 @@ test("record creates the period row and otherwise increments it", async () => {
   });
 });
 
+test("record with idempotencyKey counts the same worker run once", async () => {
+  const table = new FakeQuotaLedger();
+  const claims = new Set<string>();
+  const auditEvent = {
+    async createMany(call: {
+      data: Array<{ id: string }>;
+      skipDuplicates: boolean;
+    }): Promise<{ count: number }> {
+      const fresh = call.data.filter((row) => !claims.has(row.id));
+      for (const row of fresh) claims.add(row.id);
+      return { count: fresh.length };
+    },
+  };
+  const db = {
+    quotaLedger: table,
+    auditEvent,
+    async $transaction<T>(
+      fn: (tx: { auditEvent: typeof auditEvent; quotaLedger: FakeQuotaLedger }) => Promise<T>,
+    ): Promise<T> {
+      return fn({ auditEvent, quotaLedger: table });
+    },
+  } as unknown as PrismaClient;
+  const store = createPrismaModalLedgerStore(db);
+  const input = {
+    periodStart: PERIOD,
+    gpuSeconds: 42,
+    usdSpent: 0.0228,
+    idempotencyKey: "modal-measured:run-1",
+  };
+
+  const first = await store.record(input);
+  const second = await store.record(input);
+
+  assert.deepEqual(first, { duplicate: false });
+  assert.deepEqual(second, { duplicate: true });
+  assert.equal(table.upserts.length, 1);
+  assert.equal(table.stored[MODAL_PROVIDER], 0.0228);
+});
+
 test("record refuses a negative or non-finite measurement before the write", async () => {
   const { table, store } = ledgerSetup();
 

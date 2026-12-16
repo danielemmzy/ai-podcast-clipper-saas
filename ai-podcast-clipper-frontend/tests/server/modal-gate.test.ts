@@ -20,6 +20,7 @@ interface Recorded {
   periodStart: Date;
   gpuSeconds: number;
   usdSpent: number;
+  idempotencyKey?: string;
 }
 
 class FakeLedger implements ModalLedgerStore {
@@ -53,7 +54,7 @@ class FakeLedger implements ModalLedgerStore {
     this.releases.push(input.usd);
   }
 
-  async record(input: Recorded): Promise<void> {
+  async record(input: Recorded): Promise<void | { duplicate?: boolean }> {
     this.recorded.push(input);
   }
 }
@@ -607,4 +608,25 @@ test("recordMeasured releases the reservation only after the spend is recorded",
   assert.deepEqual(result, { usdSpent: 0.1626 });
   assert.equal(ledger.recorded.length, 1);
   assert.deepEqual(ledger.releases, [0.5]);
+});
+
+test("recordMeasured forwards the run key and skips release on a duplicate replay", async () => {
+  const { ledger, gate } = setup({ dashboardRemainingUsd: 28 });
+  const keys: Array<string | undefined> = [];
+  ledger.recorded = [];
+  ledger.record = async (input) => {
+    keys.push(input.idempotencyKey);
+    return { duplicate: true };
+  };
+
+  const result = await gate.recordMeasured({
+    periodStart: FEBRUARY_10,
+    gpuSeconds: 300,
+    reservedUsd: 0.5,
+    idempotencyKey: "modal-measured:run-1",
+  });
+
+  assert.deepEqual(result, { usdSpent: 0.1626, duplicate: true });
+  assert.deepEqual(keys, ["modal-measured:run-1"]);
+  assert.deepEqual(ledger.releases, [], "a replay must not release another hold");
 });

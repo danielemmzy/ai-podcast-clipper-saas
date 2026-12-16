@@ -72,7 +72,9 @@ export interface ModalLedgerStore {
     periodStart: Date;
     gpuSeconds: number;
     usdSpent: number;
-  }): Promise<void>;
+    /** When set, the write is idempotent for this worker run. */
+    idempotencyKey?: string;
+  }): Promise<void | { duplicate?: boolean }>;
 }
 
 export interface DashboardConfirmation {
@@ -146,7 +148,9 @@ export interface ModalDispatchGate {
     gpu?: GpuType;
     /** The estimate `authorize` reserved; releasing it prevents double-counting. */
     reservedUsd?: number;
-  }): Promise<{ usdSpent: number }>;
+    /** Stable per worker run so a replay cannot add the same spend twice. */
+    idempotencyKey?: string;
+  }): Promise<{ usdSpent: number; duplicate?: boolean }>;
 }
 
 export interface ModalDispatchGateDeps {
@@ -354,11 +358,19 @@ export function createModalDispatchGate(
 
     async recordMeasured(input) {
       const usdSpent = measuredCostUsd(input.gpuSeconds, input.gpu);
-      await deps.ledger.record({
+      const recorded = await deps.ledger.record({
         periodStart: new Date(input.periodStart),
         gpuSeconds: input.gpuSeconds,
         usdSpent,
+        ...(input.idempotencyKey === undefined
+          ? {}
+          : { idempotencyKey: input.idempotencyKey }),
       });
+      // A replay of the same worker run must not release another dispatch's
+      // reservation, so stop here when the ledger says it was already counted.
+      if (recorded !== undefined && recorded.duplicate === true) {
+        return { usdSpent, duplicate: true };
+      }
       // Settle the hold only after the measured spend is durable. A failure
       // here leaves a conservative over-reservation, never an under-count.
       if (

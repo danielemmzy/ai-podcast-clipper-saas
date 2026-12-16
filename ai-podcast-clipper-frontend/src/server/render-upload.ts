@@ -57,6 +57,28 @@ export class UploadVerificationError extends Error {
   }
 }
 
+export class UploadOverwriteError extends Error {
+  readonly key: string;
+  readonly local: { bytes: number; md5: string };
+  readonly remote: RemoteObject;
+
+  constructor(
+    key: string,
+    local: { bytes: number; md5: string },
+    remote: RemoteObject,
+  ) {
+    super(
+      `Refusing to overwrite existing object ${key}: local ${local.bytes} bytes/md5 ${local.md5} ` +
+        `does not match remote ${remote.bytes} bytes/etag ${remote.etag ?? "absent"}. ` +
+        "The existing object was left unchanged and the render directory was kept.",
+    );
+    this.name = "UploadOverwriteError";
+    this.key = key;
+    this.local = local;
+    this.remote = remote;
+  }
+}
+
 export interface ClipHashes {
   bytes: number;
   md5: string;
@@ -152,14 +174,28 @@ export async function uploadRenderedClip(
     );
   }
 
-  await deps.objects.put({
-    filePath: input.filePath,
-    key: input.key,
-    contentType: input.contentType ?? "video/mp4",
-  });
+  const local = { bytes: hashes.bytes, md5: hashes.md5 };
+  const existing = await deps.objects.head(input.key);
+  const reusableExisting = existing !== null;
+  if (reusableExisting) {
+    // A retry after an upload succeeded but the database write failed must
+    // reuse the identical object, not silently overwrite it. A different
+    // object at the same key is never replaced automatically.
+    try {
+      verifyUpload(local, existing);
+    } catch {
+      throw new UploadOverwriteError(input.key, local, existing);
+    }
+  } else {
+    await deps.objects.put({
+      filePath: input.filePath,
+      key: input.key,
+      contentType: input.contentType ?? "video/mp4",
+    });
+  }
 
-  const remote = await deps.objects.head(input.key);
-  verifyUpload({ bytes: hashes.bytes, md5: hashes.md5 }, remote);
+  const remote = reusableExisting ? existing : await deps.objects.head(input.key);
+  verifyUpload(local, remote);
 
   const artifact = await deps.artifacts.create({
     sourceId: input.sourceId,

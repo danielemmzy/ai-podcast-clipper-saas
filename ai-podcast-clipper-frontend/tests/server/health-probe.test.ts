@@ -168,6 +168,52 @@ describe("probeHealth", () => {
     assert.match(report.checkedAt, /^\d{4}-\d{2}-\d{2}T/);
   });
 
+  it("bounds a hung database probe at the deadline", async () => {
+    const report = await probeHealth(
+      deps({
+        pingDatabase: () => new Promise<unknown>(() => undefined),
+        timeoutMs: { database: 10 },
+      }),
+    );
+    const database = check(report, "database");
+    assert.equal(database.state, "down");
+    assert.match(database.message, /did not answer within 10 ms/);
+    assert.equal(report.summary.status, "unhealthy");
+  });
+
+  it("bounds a hung storage probe and reports a partial failure", async () => {
+    const report = await probeHealth(
+      deps({
+        headStorage: () => new Promise<unknown>(() => undefined),
+        timeoutMs: { storage: 10 },
+      }),
+    );
+    assert.equal(check(report, "database").state, "ok");
+    assert.equal(check(report, "storage").state, "down");
+    assert.equal(report.pipeline.ready, true);
+    assert.equal(report.summary.status, "unhealthy");
+    assert.deepEqual(report.summary.blockers, ["storage"]);
+  });
+
+  it("redacts secrets from a worker failure message", async () => {
+    const report = await probeHealth(
+      deps({
+        worker: {
+          host: "worker.example.modal.run",
+          health: async () => {
+            throw new Error(
+              "GET https://worker.example.modal.run/v1/health?token=secret-token-value returned 500 Authorization: Bearer super-secret-token",
+            );
+          },
+        },
+      }),
+    );
+    const worker = check(report, "worker");
+    assert.equal(worker.state, "down");
+    assert.doesNotMatch(worker.message, /secret-token-value/);
+    assert.doesNotMatch(worker.message, /super-secret-token/);
+  });
+
   it("reports the probes' names in a stable order however they finish", async () => {
     const report = await probeHealth(
       deps({

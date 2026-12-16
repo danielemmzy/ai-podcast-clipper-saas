@@ -28,6 +28,7 @@ import {
   evaluateSourceAcceptance,
   planEvalRun,
   summariseEvalRun,
+  summariseReviewedByCategory,
   validateEvalSheet,
 } from "../src/lib/pipeline/eval.ts";
 import type {
@@ -163,6 +164,7 @@ async function scoreSlots(
       results.push({
         label,
         sourceId: "(not started)",
+        category: slot.category,
         verdict: "weak",
         failures: [],
         weaknesses: ["the source has not been submitted yet"],
@@ -234,6 +236,15 @@ async function main(): Promise<number> {
   const plan = planEvalRun(sheet);
   const verdict = validateEvalSheet(sheet);
 
+  const labelledSlots = sheet.slots.filter(
+    (slot) => (slot.reviewedHighlights?.length ?? 0) > 0,
+  ).length;
+  const unlabelledSlots = sheet.slots.length - labelledSlots;
+  const qualityEvidence =
+    labelledSlots === 0
+      ? "insufficient-real-world-reviewed-examples"
+      : "reviewed-labels-present";
+
   if (!options.score) {
     if (options.json) {
       console.log(
@@ -244,6 +255,11 @@ async function main(): Promise<number> {
             problems: plan.problems,
             runnable: plan.runnable.map((slot) => slot.id),
             deferred: plan.deferred.map((slot) => slot.id),
+            reviewedLabels: {
+              labelledSlots,
+              unlabelledSlots,
+              qualityEvidence,
+            },
           },
           null,
           2,
@@ -252,6 +268,14 @@ async function main(): Promise<number> {
     } else {
       console.log(`approved by operator: ${sheet.approvedByOperator}`);
       printPlan(plan);
+      console.log(
+        `reviewed labels: ${labelledSlots} slot(s) with reviewed highlights, ${unlabelledSlots} missing labels`,
+      );
+      if (labelledSlots === 0) {
+        console.log(
+          "real-world quality: insufficient real-world reviewed examples; no precision or recall score is reported",
+        );
+      }
       console.log(`sheet valid: ${verdict.ok}`);
     }
     return verdict.ok ? EXIT_OK : EXIT_SHEET;
@@ -264,15 +288,53 @@ async function main(): Promise<number> {
     const summary = summariseEvalRun(results, {
       ceilingUsd: options.ceilingUsd,
     });
+    const emptyUnlabelled = evaluateReviewedCandidates({
+      candidates: [],
+      reviewedHighlights: [],
+    });
+    const categories = summariseReviewedByCategory(
+      summary.results.map((result) => ({
+        category: result.category ?? "(uncategorised)",
+        reviewed: result.reviewed ?? emptyUnlabelled,
+      })),
+    );
+    const labelledResults = summary.results.filter(
+      (result) => result.reviewed?.labelled === true,
+    ).length;
 
     if (options.json) {
-      console.log(JSON.stringify(summary, null, 2));
+      console.log(
+        JSON.stringify(
+          {
+            ...summary,
+            categories,
+            reviewedLabels: {
+              labelledSources: labelledResults,
+              unlabelledSources: summary.results.length - labelledResults,
+              qualityEvidence:
+                labelledResults === 0
+                  ? "insufficient-real-world-reviewed-examples"
+                  : "reviewed-labels-present",
+            },
+          },
+          null,
+          2,
+        ),
+      );
     } else {
       console.log(
         `sources ${summary.totals.sources} · pass ${summary.totals.passed} · ` +
           `weak ${summary.totals.weak} · fail ${summary.totals.failed} · ` +
           `spend $${summary.totals.spendUsd.toFixed(4)} of $${options.ceilingUsd.toFixed(2)}`,
       );
+      console.log(
+        `reviewed labels: ${labelledResults} source(s) with reviewed labels, ${summary.results.length - labelledResults} without (missing labels are never scored)`,
+      );
+      if (labelledResults === 0) {
+        console.log(
+          "real-world quality: insufficient real-world reviewed examples; no precision or recall score is reported",
+        );
+      }
       for (const result of summary.results) {
         console.log(
           `\n${result.verdict.toUpperCase()}  ${result.label} (${result.sourceId})`,
@@ -287,12 +349,16 @@ async function main(): Promise<number> {
           console.log(`  weak: ${weakness}`);
         if (result.reviewed !== null) {
           const r = result.reviewed;
+          const duplicateRate =
+            r.candidateCount > 0
+              ? Math.round((r.duplicates.length / r.candidateCount) * 1000) / 10
+              : 0;
           console.log(
             `  reviewed: recall ${
               r.recall === null ? "n/a" : `${Math.round(r.recall * 100)}%`
             } (${r.matched.length}/${r.labelCount}) · precision ${
               r.precision === null ? "n/a" : `${Math.round(r.precision * 100)}%`
-            } · false positives ${r.falsePositiveIds.length} · duplicates ${r.duplicates.length} · invalid ${r.invalidOutputs.length}`,
+            } · false positives ${r.falsePositiveIds.length} · missed highlights ${r.missed.length} · duplicate rate ${duplicateRate}% · invalid model output ${r.invalidOutputs.length}`,
           );
           for (const entry of r.ranking) {
             console.log(
@@ -302,6 +368,20 @@ async function main(): Promise<number> {
         } else {
           console.log("  reviewed: no labels recorded; quality is not scored");
         }
+      }
+      console.log("\ncategory performance:");
+      for (const category of categories) {
+        console.log(
+          `  ${category.category}: labelled ${category.labelledSources}, unlabelled ${category.unlabelledSources} · recall ${
+            category.recall === null
+              ? "n/a"
+              : `${Math.round(category.recall * 100)}%`
+          } · precision ${
+            category.precision === null
+              ? "n/a"
+              : `${Math.round(category.precision * 100)}%`
+          } · duplicates ${category.duplicates} · invalid ${category.invalidOutputs}`,
+        );
       }
       if (summary.reasons.length > 0) {
         console.log("\nrun verdict: FAIL");

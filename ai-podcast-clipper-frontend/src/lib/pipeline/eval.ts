@@ -586,6 +586,8 @@ export function summariseReviewedByCategory(
 export interface EvalSourceResult {
   label: string;
   sourceId: string;
+  /** The slot's category, when the sheet supplied one. */
+  category?: string | null;
   verdict: EvalVerdict;
   /** Hard failures. Any entry makes the verdict `fail`. */
   failures: string[];
@@ -749,6 +751,7 @@ export function evaluateSourceAcceptance(
   return {
     label: facts.label,
     sourceId: facts.sourceId,
+    category: facts.category ?? null,
     verdict: failures.length > 0 ? "fail" : weaknesses.length > 0 ? "weak" : "pass",
     failures,
     weaknesses,

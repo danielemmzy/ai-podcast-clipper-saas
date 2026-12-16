@@ -651,6 +651,41 @@ test(
       assert.equal(row.gpuSeconds, 15);
     });
 
+    await t.test("concurrent replays of one measured run record spend once", async () => {
+      const period = new Date("2042-02-01T00:00:00.000Z");
+      const store = createPrismaModalLedgerStore(db);
+      const key = unique("modal-measured");
+      const input = {
+        periodStart: period,
+        gpuSeconds: 7.5,
+        usdSpent: 0.0041,
+        idempotencyKey: key,
+      };
+
+      const results = await Promise.all([
+        store.record(input),
+        store.record(input),
+        store.record(input),
+      ]);
+      const duplicates = results.filter(
+        (result) => result !== undefined && result.duplicate === true,
+      ).length;
+      assert.equal(duplicates, 2);
+      assert.equal(await store.monthToDateUsd(period), 0.0041);
+      const row = await db.quotaLedger.findUniqueOrThrow({
+        where: {
+          provider_periodStart: { provider: MODAL_PROVIDER, periodStart: period },
+        },
+        select: { requests: true, gpuSeconds: true },
+      });
+      assert.equal(row.requests, 1);
+      assert.equal(row.gpuSeconds, 7.5);
+      assert.equal(
+        await db.auditEvent.count({ where: { id: key } }),
+        1,
+      );
+    });
+
     await t.test("an approval confirmation is consumed exactly once", async () => {
       const owner = await user();
       const ids = await seedSource(db, owner);

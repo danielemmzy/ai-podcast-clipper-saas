@@ -653,10 +653,15 @@ test("measured usage is recorded before the chunk is committed", async () => {
   const store = new MemoryChunkStore([seed()]);
   const steps = new RecordingSteps();
   const gateway = new ScriptedGateway({ polls: [doneHandle()] });
-  const recorded: number[] = [];
+  const recorded: Array<{ gpuSeconds: number; idempotencyKey?: string }> = [];
   const gate = allowGate({
     async recordMeasured(input) {
-      recorded.push(input.gpuSeconds);
+      recorded.push({
+        gpuSeconds: input.gpuSeconds,
+        ...(input.idempotencyKey === undefined
+          ? {}
+          : { idempotencyKey: input.idempotencyKey }),
+      });
       return { usdSpent: 0.0123 };
     },
   });
@@ -664,7 +669,9 @@ test("measured usage is recorded before the chunk is committed", async () => {
   const report = await run(store, gateway, { steps, gate });
 
   assert.equal(report.outcome, "completed");
-  assert.deepEqual(recorded, [42]);
+  assert.deepEqual(recorded, [
+    { gpuSeconds: 42, idempotencyKey: "modal-measured:run-1" },
+  ]);
   assert.equal(report.measuredUsd, 0.0123);
 
   const order = steps.runs;

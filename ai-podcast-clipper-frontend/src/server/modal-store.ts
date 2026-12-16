@@ -222,7 +222,7 @@ export function createPrismaModalLedgerStore(
       );
     },
 
-    async record(input): Promise<void> {
+    async record(input): Promise<void | { duplicate?: boolean }> {
       if (!Number.isFinite(input.gpuSeconds) || input.gpuSeconds < 0) {
         throw new RangeError(
           `gpuSeconds must be a finite number >= 0, got ${input.gpuSeconds}`,
@@ -233,13 +233,18 @@ export function createPrismaModalLedgerStore(
           `usdSpent must be a finite number >= 0, got ${input.usdSpent}`,
         );
       }
+      if (
+        input.idempotencyKey !== undefined &&
+        input.idempotencyKey.trim() === ""
+      ) {
+        throw new RangeError("idempotencyKey must not be empty");
+      }
 
       const key = {
         provider: MODAL_PROVIDER,
         periodStart: input.periodStart,
       };
-
-      await storeCall("QuotaLedger", () =>
+      const write = () =>
         table.upsert({
           where: { provider_periodStart: key },
           create: {
@@ -255,6 +260,49 @@ export function createPrismaModalLedgerStore(
             usdSpent: { increment: input.usdSpent },
             requests: { increment: 1 },
           },
+        });
+
+      if (input.idempotencyKey === undefined) {
+        await storeCall("QuotaLedger", write);
+        return { duplicate: false };
+      }
+
+      // The audit row is the idempotency claim. It and the ledger increment
+      // commit together, so a crash cannot record spend without a claim or a
+      // claim that silently swallowed real spend.
+      return storeCall("QuotaLedger", () =>
+        db.$transaction(async (tx) => {
+          const claimed = await tx.auditEvent.createMany({
+            data: [
+              {
+                id: input.idempotencyKey!,
+                actor: "system:modal-gate",
+                action: "modal.measured",
+                detail: {
+                  periodStart: input.periodStart.toISOString(),
+                  gpuSeconds: input.gpuSeconds,
+                  usdSpent: input.usdSpent,
+                },
+              },
+            ],
+            skipDuplicates: true,
+          });
+          if (claimed.count === 0) return { duplicate: true };
+          await tx.quotaLedger.upsert({
+            where: { provider_periodStart: key },
+            create: {
+              ...key,
+              gpuSeconds: input.gpuSeconds,
+              usdSpent: input.usdSpent,
+              requests: 1,
+            },
+            update: {
+              gpuSeconds: { increment: input.gpuSeconds },
+              usdSpent: { increment: input.usdSpent },
+              requests: { increment: 1 },
+            },
+          });
+          return { duplicate: false };
         }),
       );
     },

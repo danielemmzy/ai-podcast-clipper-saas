@@ -1,5 +1,8 @@
 # Acceptance checklist — operator V1
 
+> This file records the 2026-12-10 acceptance snapshot. For the current release
+gates, migration rehearsal and rollback steps, see `docs/RELEASE-CHECKLIST.md`.
+
 **Last verified:** 2026-12-10, at commit `1e80b21` plus the four preceding
 commits from this session.
 

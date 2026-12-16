@@ -440,7 +440,9 @@ export interface DispatchGate {
     gpu?: GpuType;
     /** The estimate `authorize` reserved; releasing it prevents double-counting. */
     reservedUsd?: number;
-  }): Promise<{ usdSpent: number }>;
+    /** Stable per worker run, so retries cannot record the same spend twice. */
+    idempotencyKey?: string;
+  }): Promise<{ usdSpent: number; duplicate?: boolean }>;
 }
 
 export interface DispatchEstimateOptions {
@@ -831,6 +833,7 @@ export async function runScanWorkflow(
               gpuSeconds: transition.result.gpuSeconds,
               gpu: transition.result.gpu,
               reservedUsd: estimate!.usd,
+              idempotencyKey: `modal-measured:${handle.runId}`,
             }),
           );
           measuredUsd = measured.usdSpent;
