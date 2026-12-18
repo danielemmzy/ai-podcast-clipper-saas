@@ -102,6 +102,21 @@ export function SourceIntake() {
         },
       });
     },
+    onDropRejected: (rejections) => {
+      const file = rejections[0]?.file;
+      if (file === undefined) return;
+      fileRef.current = null;
+      // Validate through the same reducer so the operator sees the exact
+      // reason (unsupported type, empty file, too large) instead of silence.
+      dispatch({
+        type: "SELECT_FILE",
+        file: {
+          name: file.name,
+          size: file.size,
+          contentType: file.type,
+        },
+      });
+    },
     accept: {
       "video/mp4": [".mp4"],
       "video/quicktime": [".mov"],

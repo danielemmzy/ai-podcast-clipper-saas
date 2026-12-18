@@ -42,7 +42,7 @@ try {
       storageMode: "PERSISTED_UPLOAD",
       status: "REVIEW",
       title: "QA Seeded Source",
-      durationSec: 600,
+      durationSec: 1800,
       rightsConfirmedAt: new Date(),
     },
   });
@@ -52,7 +52,7 @@ try {
       sourceId: source.id,
       index: 0,
       startSec: 0,
-      endSec: 600,
+      endSec: 1800,
       status: "CANDIDATES",
       candidateCount: 3,
     },
@@ -71,9 +71,10 @@ try {
       transcriptKey: "qa/words.json",
       transcriptHash: "qa-hash",
       wordCount: 200,
-      verifiedAt: new Date(),
-      completedAt: new Date(),
-      draftedAt: new Date(),
+      startedAt: new Date("2026-12-15T10:00:00.000Z"),
+      verifiedAt: new Date("2026-12-15T10:02:00.000Z"),
+      completedAt: new Date("2026-12-15T10:02:00.000Z"),
+      draftedAt: new Date("2026-12-15T10:03:00.000Z"),
     },
   });
   await db.chunk.create({
@@ -82,11 +83,26 @@ try {
       sourceId: source.id,
       sectionId: section.id,
       index: 1,
-      startSec: 570,
-      endSec: 600,
+      startSec: 600,
+      endSec: 1200,
       status: "FAILED",
       attempts: 1,
+      startedAt: new Date("2026-12-15T10:05:00.000Z"),
       lastError: "QA simulated chunk failure",
+    },
+  });
+  await db.chunk.create({
+    data: {
+      id: "qa-chunk-3",
+      sourceId: source.id,
+      sectionId: section.id,
+      index: 2,
+      startSec: 1200,
+      endSec: 1800,
+      status: "FAILED",
+      attempts: 4,
+      startedAt: new Date("2026-12-15T10:10:00.000Z"),
+      lastError: "QA exhausted chunk failure",
     },
   });
   const base = {
@@ -132,6 +148,28 @@ try {
       endSec: 150,
     },
   });
+  await db.candidate.create({
+    data: {
+      ...base,
+      id: "qa-candidate-4",
+      rank: 4,
+      title: "QA Failed Render Candidate",
+      status: "RENDER_FAILED",
+      startSec: 180,
+      endSec: 210,
+    },
+  });
+  await db.candidate.create({
+    data: {
+      ...base,
+      id: "qa-candidate-5",
+      rank: 5,
+      title: "QA Queued Render Candidate",
+      status: "APPROVED",
+      startSec: 240,
+      endSec: 270,
+    },
+  });
   await db.renderJob.create({
     data: {
       id: "qa-render-job-1",
@@ -143,6 +181,30 @@ try {
       height: 1920,
       attempts: 1,
       completedAt: new Date(),
+    },
+  });
+  await db.renderJob.create({
+    data: {
+      id: "qa-render-job-2",
+      candidateId: "qa-candidate-4",
+      status: "FAILED",
+      durationSec: 30,
+      width: 1080,
+      height: 1920,
+      attempts: 1,
+      error: "QA simulated render failure",
+      completedAt: new Date(),
+    },
+  });
+  await db.renderJob.create({
+    data: {
+      id: "qa-render-job-3",
+      candidateId: "qa-candidate-5",
+      status: "QUEUED",
+      durationSec: 30,
+      width: 1080,
+      height: 1920,
+      attempts: 0,
     },
   });
   console.log(

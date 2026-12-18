@@ -17,6 +17,7 @@ import {
   type ConfirmUploadResult,
   type RemoteHead,
 } from "../lib/sources/upload-intake.ts";
+import { sanitizeStorageError } from "./storage-errors.ts";
 
 const SOURCE_ORIGINAL_KIND = "source-original";
 
@@ -33,7 +34,7 @@ function failure(code: string, message: string) {
 }
 
 function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : "Unknown storage error";
+  return sanitizeStorageError(error);
 }
 
 export async function confirmUpload(

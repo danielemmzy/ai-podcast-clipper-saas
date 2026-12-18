@@ -28,6 +28,10 @@ import {
 import { createPrismaRenderQueueStore } from "../../src/server/render-queue-store.ts";
 import { applyCheckoutCredit } from "../../src/server/stripe-webhook.ts";
 import { confirmUpload } from "../../src/server/upload-confirmation.ts";
+import {
+  beginUpload,
+  SIGNED_UPLOAD_EXPIRES_SEC,
+} from "../../src/server/upload-begin.ts";
 import { sourceOriginalKey } from "../../src/lib/sources/index.ts";
 import type { SelectedCandidate } from "../../src/lib/pipeline/selection.ts";
 import type { ChunkRecord } from "../../src/lib/pipeline/chunk-state.ts";
@@ -192,10 +196,20 @@ test(
       await db.quotaLedger.deleteMany({
         where: {
           provider: { in: [MODAL_PROVIDER, MODAL_RESERVATION_PROVIDER] },
-          periodStart: new Date("2042-01-01T00:00:00.000Z"),
+          periodStart: {
+            gte: new Date("2042-01-01T00:00:00.000Z"),
+            lt: new Date("2043-01-01T00:00:00.000Z"),
+          },
         },
       });
-      await db.auditEvent.deleteMany({ where: { actor: "stripe" } });
+      await db.auditEvent.deleteMany({
+        where: {
+          OR: [
+            { actor: "stripe" },
+            { id: { startsWith: "modal-measured" } },
+          ],
+        },
+      });
       await db.$disconnect();
     });
 
@@ -617,7 +631,9 @@ test(
     });
 
     await t.test("Modal reservations, releases and measured spend are atomic", async () => {
-      const period = new Date("2042-01-01T00:00:00.000Z");
+      const period = new Date(
+        Date.UTC(2042, 0, 1) + Math.floor(Math.random() * 1_000_000_000),
+      );
       const store = createPrismaModalLedgerStore(db);
 
       await Promise.all(
@@ -652,7 +668,9 @@ test(
     });
 
     await t.test("concurrent replays of one measured run record spend once", async () => {
-      const period = new Date("2042-02-01T00:00:00.000Z");
+      const period = new Date(
+        Date.UTC(2042, 1, 1) + Math.floor(Math.random() * 1_000_000_000),
+      );
       const store = createPrismaModalLedgerStore(db);
       const key = unique("modal-measured");
       const input = {
@@ -821,6 +839,153 @@ test(
         select: { credits: true },
       });
       assert.equal(row.credits, 60);
+    });
+
+    await t.test("upload lifecycle: begin, failed upload, confirm once and redact errors", async () => {
+      const owner = await user();
+      const stranger = await user();
+      const signed: Array<{ key: string; contentType: string; sizeBytes: number; expiresInSec: number }> = [];
+
+      const signPut = async (input: {
+        key: string;
+        contentType: string;
+        sizeBytes: number;
+        expiresInSec: number;
+      }) => {
+        signed.push(input);
+        return `https://storage.example/bucket/${input.key}?X-Amz-Signature=test`;
+      };
+
+      const anonymous = await beginUpload({
+        db,
+        userId: null,
+        input: { filename: "demo.mp4", contentType: "video/mp4", sizeBytes: 10, rightsConfirmed: true },
+        signPut,
+      });
+      assert.equal(anonymous.ok, false);
+      if (!anonymous.ok) assert.equal(anonymous.code, "UNAUTHORIZED");
+
+      const noRights = await beginUpload({
+        db,
+        userId: owner,
+        input: { filename: "demo.mp4", contentType: "video/mp4", sizeBytes: 10, rightsConfirmed: false },
+        signPut,
+      });
+      assert.equal(noRights.ok, false);
+      if (!noRights.ok) assert.equal(noRights.code, "RIGHTS_REQUIRED");
+
+      const badType = await beginUpload({
+        db,
+        userId: owner,
+        input: { filename: "demo.exe", contentType: "application/x-msdownload", sizeBytes: 10, rightsConfirmed: true },
+        signPut,
+      });
+      assert.equal(badType.ok, false);
+      if (!badType.ok) assert.equal(badType.code, "UNSUPPORTED_TYPE");
+
+      // A signing failure must remove the CREATED row and must not leak the
+      // storage URL or credentials from the provider error.
+      const failedSign = await beginUpload({
+        db,
+        userId: owner,
+        input: { filename: "secret.mp4", contentType: "video/mp4", sizeBytes: 10, rightsConfirmed: true },
+        signPut: async () => {
+          throw new Error(
+            "PUT https://user:pass@storage.example/bucket/key?X-Amz-Signature=topsecret failed for Bearer super-secret-token",
+          );
+        },
+      });
+      assert.equal(failedSign.ok, false);
+      if (!failedSign.ok) {
+        assert.equal(failedSign.code, "PRESIGN_FAILED");
+        assert.doesNotMatch(failedSign.message, /topsecret|super-secret-token|user:pass/);
+      }
+      assert.equal(
+        await db.source.count({ where: { userId: owner, title: "secret.mp4" } }),
+        0,
+      );
+
+      const begun = await beginUpload({
+        db,
+        userId: owner,
+        input: { filename: "clip.mp4", contentType: "video/mp4", sizeBytes: 123, rightsConfirmed: true },
+        signPut,
+      });
+      assert.equal(begun.ok, true);
+      if (!begun.ok) return;
+      assert.equal(begun.expiresInSec, SIGNED_UPLOAD_EXPIRES_SEC);
+      assert.equal(begun.expiresInSec, 600);
+      assert.equal(begun.key, sourceOriginalKey(begun.sourceId));
+      assert.equal(signed.length, 1);
+      assert.deepEqual(signed[0], {
+        key: begun.key,
+        contentType: "video/mp4",
+        sizeBytes: 123,
+        expiresInSec: 600,
+      });
+      const created = await db.source.findUniqueOrThrow({
+        where: { id: begun.sourceId },
+        select: { status: true, sizeBytes: true, rightsConfirmedAt: true },
+      });
+      assert.equal(created.status, "CREATED");
+      assert.equal(created.sizeBytes, 123n);
+      assert.notEqual(created.rightsConfirmedAt, null);
+
+      // A stranger or a failed/empty upload cannot turn it READY.
+      const foreign = await confirmUpload({
+        db,
+        userId: stranger,
+        sourceId: begun.sourceId,
+        headObject: async () => ({ bytes: 123, contentType: "video/mp4" }),
+      });
+      assert.equal(foreign.ok, false);
+      if (!foreign.ok) assert.equal(foreign.code, "SOURCE_NOT_FOUND");
+      const missing = await confirmUpload({
+        db,
+        userId: owner,
+        sourceId: begun.sourceId,
+        headObject: async () => null,
+      });
+      assert.equal(missing.ok, false);
+      if (!missing.ok) assert.equal(missing.code, "NOT_UPLOADED");
+
+      const storageFailure = await confirmUpload({
+        db,
+        userId: owner,
+        sourceId: begun.sourceId,
+        headObject: async () => {
+          throw new Error("HEAD https://storage.example/bucket/key?X-Amz-Signature=leakme failed");
+        },
+      });
+      assert.equal(storageFailure.ok, false);
+      if (!storageFailure.ok) {
+        assert.equal(storageFailure.code, "STORAGE_ERROR");
+        assert.doesNotMatch(storageFailure.message, /leakme|X-Amz-Signature/);
+      }
+      const stillCreated = await db.source.findUniqueOrThrow({
+        where: { id: begun.sourceId },
+        select: { status: true },
+      });
+      assert.equal(stillCreated.status, "CREATED");
+      assert.equal(
+        await db.artifact.count({ where: { sourceId: begun.sourceId, kind: "source-original" } }),
+        0,
+      );
+
+      // Confirm success then duplicate confirmation: one object, one artifact.
+      const headOk = async () => ({ bytes: 123, contentType: "video/mp4" });
+      assert.equal(
+        (await confirmUpload({ db, userId: owner, sourceId: begun.sourceId, headObject: headOk })).ok,
+        true,
+      );
+      assert.equal(
+        (await confirmUpload({ db, userId: owner, sourceId: begun.sourceId, headObject: headOk })).ok,
+        true,
+      );
+      assert.equal(
+        await db.artifact.count({ where: { sourceId: begun.sourceId, kind: "source-original" } }),
+        1,
+      );
     });
 
     await t.test("upload confirmation enforces ownership, status and one artifact", async () => {

@@ -68,6 +68,15 @@ export const EvalSlotSchema = z.object({
   runsOnlyAfter: z.array(z.number().int().positive()).optional(),
   /** Reviewed expected highlights. Empty/absent means no quality metrics yet. */
   reviewedHighlights: z.array(ReviewedHighlightSchema).optional(),
+  /** Provenance for human-reviewed labels; never set on synthetic fixtures. */
+  reviewedBy: z.string().min(1).optional(),
+  reviewedAt: z
+    .string()
+    .refine((value) => !Number.isNaN(Date.parse(value)), {
+      message: "reviewedAt must be a parseable date",
+    })
+    .optional(),
+  reviewNotes: z.string().optional(),
 });
 
 export type EvalSlot = z.infer<typeof EvalSlotSchema>;
@@ -85,6 +94,8 @@ export const EVAL_MAX_DURATION_SEC = 7 * 3_600;
 
 export type EvalProblemCode =
   | "DUPLICATE_ID"
+  | "DUPLICATE_URL"
+  | "DUPLICATE_HIGHLIGHT_ID"
   | "NO_SLOTS"
   | "BAD_DURATION"
   | "TOO_LONG"
@@ -120,6 +131,7 @@ export interface EvalSheetVerdict {
 export function validateEvalSheet(sheet: EvalSheet): EvalSheetVerdict {
   const problems: EvalProblem[] = [];
   const seen = new Set<number>();
+  const seenUrls = new Map<string, number>();
 
   if (sheet.slots.length === 0) {
     problems.push({
@@ -158,8 +170,19 @@ export function validateEvalSheet(sheet: EvalSheet): EvalSheetVerdict {
     // Reviewed labels are checked wherever they appear, approved or not: a
     // broken label sheet would silently distort precision and recall later.
     const highlights = slot.reviewedHighlights ?? [];
+    const seenHighlightIds = new Set<string>();
     const sorted = [...highlights].sort((a, b) => a.startSec - b.startSec);
     for (const highlight of highlights) {
+      if (highlight.id !== undefined) {
+        if (seenHighlightIds.has(highlight.id)) {
+          problems.push({
+            slotId: slot.id,
+            code: "DUPLICATE_HIGHLIGHT_ID",
+            message: `reviewed highlight id "${highlight.id}" appears more than once`,
+          });
+        }
+        seenHighlightIds.add(highlight.id);
+      }
       if (highlight.endSec <= highlight.startSec) {
         problems.push({
           slotId: slot.id,
@@ -208,6 +231,18 @@ export function validateEvalSheet(sheet: EvalSheet): EvalSheetVerdict {
         code: "APPROVED_WITHOUT_RIGHTS",
         message: "an approved slot must carry a one-line rights note",
       });
+    }
+
+    const normalizedUrl = slot.url.trim();
+    const previousSlot = seenUrls.get(normalizedUrl);
+    if (previousSlot !== undefined) {
+      problems.push({
+        slotId: slot.id,
+        code: "DUPLICATE_URL",
+        message: `slot ${slot.id} repeats the URL already used by slot ${previousSlot}`,
+      });
+    } else {
+      seenUrls.set(normalizedUrl, slot.id);
     }
 
     // Shape only: whether the recording is public is the probe's job, and this

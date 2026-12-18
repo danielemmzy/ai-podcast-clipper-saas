@@ -35,7 +35,6 @@ import {
   UnsupportedCapabilityError,
   UnsupportedSourceKindError,
   parseSourceUrl,
-  sourceOriginalKey,
 } from "~/lib/sources";
 import {
   MAX_SOURCE_DURATION_SEC,
@@ -46,14 +45,12 @@ import { confirmUpload } from "~/server/upload-confirmation";
 import {
   UploadValidationError,
   assertRightsConfirmed,
-  validateUploadCandidate,
   type BeginUploadResult,
   type ConfirmUploadResult,
   type CreateUrlSourceResult,
   type RemoteHead,
 } from "~/lib/sources/upload-intake";
-
-const SIGNED_URL_EXPIRES_SEC = 600;
+import { beginUpload } from "~/server/upload-begin";
 
 /* --------------------------------------------------------------- helpers */
 
@@ -97,64 +94,23 @@ export async function beginSourceUpload(input: {
   sizeBytes: number;
   rightsConfirmed: boolean;
 }): Promise<BeginUploadResult> {
-  const userId = await currentUserId();
-  if (userId === null)
-    return failure("UNAUTHORIZED", "Sign in to upload a source.");
-
-  let upload;
-  try {
-    assertRightsConfirmed(input.rightsConfirmed);
-    upload = validateUploadCandidate({
-      name: input.filename,
-      size: input.sizeBytes,
-      contentType: input.contentType,
-    });
-  } catch (error) {
-    if (error instanceof UploadValidationError) {
-      return failure(error.code, error.message);
-    }
-    return failure("INVALID_FILE", "The selected file could not be validated.");
-  }
-
-  const source = await db.source.create({
-    data: {
-      userId,
-      kind: "UPLOAD",
-      storageMode: "PERSISTED_UPLOAD",
-      status: "CREATED",
-      title: upload.name,
-      sizeBytes: BigInt(upload.size),
-      rightsConfirmedAt: new Date(),
+  return beginUpload({
+    db,
+    userId: await currentUserId(),
+    input,
+    async signPut({ key, contentType, sizeBytes, expiresInSec }) {
+      return getSignedUrl(
+        s3Client,
+        new PutObjectCommand({
+          Bucket: s3Bucket,
+          Key: key,
+          ContentType: contentType,
+          ContentLength: sizeBytes,
+        }),
+        { expiresIn: expiresInSec },
+      );
     },
-    select: { id: true },
   });
-
-  const key = sourceOriginalKey(source.id);
-
-  try {
-    const signedUrl = await getSignedUrl(
-      s3Client,
-      new PutObjectCommand({
-        Bucket: s3Bucket,
-        Key: key,
-        ContentType: upload.contentType,
-        ContentLength: upload.size,
-      }),
-      { expiresIn: SIGNED_URL_EXPIRES_SEC },
-    );
-
-    return {
-      ok: true,
-      sourceId: source.id,
-      key,
-      signedUrl,
-      expiresInSec: SIGNED_URL_EXPIRES_SEC,
-    };
-  } catch (error) {
-    // Do not leave a CREATED row pointing at a key nobody can write to.
-    await db.source.delete({ where: { id: source.id } }).catch(() => undefined);
-    return failure("PRESIGN_FAILED", describeError(error));
-  }
 }
 
 export async function confirmSourceUpload(

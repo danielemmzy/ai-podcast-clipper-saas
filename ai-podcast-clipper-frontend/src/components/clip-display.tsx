@@ -4,6 +4,7 @@ import type { Clip } from "@prisma/client";
 import { Download, Film, Loader2, Play } from "lucide-react";
 import { useEffect, useState } from "react";
 import { getClipPlayUrl } from "~/actions/generation";
+import { formatUtcDate } from "~/lib/utils";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { EmptyState } from "./ui/empty-state";
@@ -76,7 +77,7 @@ function ClipCard({ clip }: { clip: Clip }) {
         <div className="min-w-0">
           <p className="text-foreground text-xs font-medium">Clip</p>
           <p className="text-muted-foreground truncate text-[11px]">
-            {new Date(clip.createdAt).toLocaleDateString()}
+            {formatUtcDate(clip.createdAt)}
           </p>
         </div>
         <Button

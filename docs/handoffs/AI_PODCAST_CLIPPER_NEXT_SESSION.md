@@ -1,5 +1,82 @@
 # AI Podcast Clipper — next-session handoff
 
+## 0D. Release validation and integration readiness — 2026-12-18
+
+Started from `94011e3` on `main`. The pre-existing dirty
+`ai-podcast-clipper-backend/asd` gitlink was left untouched. Nothing was pushed,
+deployed, dispatched, or written to production. No paid provider call, Stripe
+transaction, GPU run, real Twitch request, or production migration was made.
+
+**Implemented in this session:**
+
+- **Upload begin service and storage error redaction**
+  (`src/server/upload-begin.ts`, `src/server/storage-errors.ts`,
+  `src/server/upload-confirmation.ts`, `src/actions/sources.ts`). The begin step
+  now has an injected signer so the full upload lifecycle is testable without
+  real storage. Storage errors redact signed URLs, credentials and Bearer
+  tokens before returning to clients.
+- **Upload lifecycle integration test** (`tests/integration/postgres.test.ts`).
+  Real PostgreSQL coverage for unauthenticated/no-rights/invalid-type refusal,
+  presign failure cleanup, 600 s signed URL expiry, ownership, failed PUT/HEAD
+  leaving no READY source or artifact, confirmation retry without a second PUT,
+  and duplicate confirmation creating one artifact.
+- **Browser QA script** (`scripts/browser-release-qa.mjs`) and richer local
+  seed (`scripts/seed-local-qa.mjs`). Covers mobile and desktop login/logout,
+  upload keyboard and drag-drop, validation, loading, duplicate-submit guard,
+  failed upload/confirmation recovery, chunk attempts/exhausted state, failed
+  and queued render states, edit/approval invalidation/approve/reject, failed
+  chunk retry, usage and health. Uses local fake S3 and fake Inngest only.
+- **Hydration fix** (`src/lib/utils.ts`, `src/components/dashboard-client.tsx`,
+  `src/components/clip-display.tsx`). Replaced locale-dependent
+  `toLocaleDateString()` with deterministic UTC date formatting; the mismatch
+  had broken React handlers on the dashboard.
+- **Upload validation feedback** (`src/components/source-intake.tsx`). Rejected
+  files now show the exact validation message instead of failing silently.
+- **Evaluation workflow** (`src/lib/pipeline/eval.ts`, `scripts/eval-report.ts`,
+  `fixtures/README.md`). Added duplicate approved-URL and duplicate highlight-id
+  validation, optional `reviewedBy`/`reviewedAt`/`reviewNotes` provenance,
+  missing-label slot reporting and provenance warnings. Synthetic fixtures stay
+  separate.
+- **Integration configuration check** (`scripts/check-integrations.mjs`).
+  Read-only presence/format report; prints no secret values.
+- **Migration docs and checklist** (`prisma/migrations/README.md`,
+  `docs/RELEASE-CHECKLIST.md`). Documented the verified fixture rehearsal and
+  the blocked real production-schema rehearsal.
+
+**Verified in this session:**
+
+- `npm test`: **1,449 tests, 1,448 passed, 0 failed, 1 skipped** (PostgreSQL
+  skipped without `TEST_DATABASE_URL`).
+- Real PostgreSQL 16 suite: **17 passed, 0 failed**.
+- `npx tsc --noEmit`: exit 0. `npm run lint`: exit 0 with 3 pre-existing
+  warnings. `npm run build`: exit 0 (one transient Windows build-worker failure
+  was retried successfully).
+- `npm run simulate:operator` with explicit Impact fallback: exit 0, 2
+  candidates, 1080×1920, 30.5 s clip, all 11 resilience checks true.
+- `npm run eval:report` and `--json`: exit 0, sheet valid, 0 runnable, 0
+  reviewed labels, 9 missing label slots listed, explicit insufficient
+  real-world evidence message.
+- Authenticated Chrome QA at 390×844 and 1440×900: all steps passed with 0
+  uncaught exceptions, 0 console errors, 0 failed network requests, 0
+  unlabelled interactive controls and no horizontal overflow.
+- Migration fixture rehearsal on disposable PostgreSQL 16: fresh deploy,
+  existing base-only baseline, existing base+Phase 0 baseline, repeated deploy
+  no-op, clean status/diff, and wrong-order failure (`P3018`).
+- Integration config: Gemini and Twitch credentials missing; Modal configured
+  but balance stale; B2 configured but not contacted; Neon configured and
+  read-only `SELECT 1` succeeded; Inngest dev mode only; Stripe placeholders;
+  auth configured and locally verified.
+
+**Still blocked or unverified:** real production-schema snapshot rehearsal (the
+Neon project listed only the archived `production` branch; no branch/snapshot
+was created), isolated real B2 upload verification, real Gemini/Twitch/Modal/
+Stripe/Inngest connectivity, Anton font, eight reviewed evaluation URLs with
+provenance, production deployment and GitHub push. Budget policy ($30 credits,
+$24 cap, $6 reserve, $22 ceiling, anchor `2026-12-01T00:00:00Z`) is unchanged.
+Release assessment: **Release Candidate 1 pending external validation**.
+
+---
+
 ## 0C. Release-candidate hardening session — 2026-12-16
 
 Started from `c44ad97` on `main`. The dirty pre-existing

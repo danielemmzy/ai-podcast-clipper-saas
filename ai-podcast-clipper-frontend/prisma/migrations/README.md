@@ -7,11 +7,29 @@ There are two migrations:
 | `0000_base_schema` | The seven original Auth.js/app tables (`User`, `Account`, `Session`, `Post`, `UploadedFile`, `Clip`, `VerificationToken`). Generated from the original schema. |
 | `0001_phase0_pipeline` | The Phase 0 pipeline tables, enums, indexes, foreign keys and nullable `Clip.candidateId`. |
 
-## Baseline for an existing production database
+## Production baseline: verify first, do not assume
 
-Production already has the seven base tables and has `0001_phase0_pipeline`
-recorded as applied. When `0000_base_schema` is added, production must record it
-as already applied **before** the next `prisma migrate deploy`:
+The production database already has the seven base tables. Its
+`_prisma_migrations` history may contain only `0001_phase0_pipeline` (if Phase 0
+was applied before `0000_base_schema` existed) or neither row. Confirm the
+actual state with read-only SQL before running any migration command:
+
+```sql
+SELECT tablename
+FROM pg_tables
+WHERE schemaname = 'public'
+ORDER BY tablename;
+
+SELECT migration_name, finished_at, rolled_back_at, applied_steps_count
+FROM _prisma_migrations
+ORDER BY migration_name;
+```
+
+Use a disposable Neon branch or verified backup for the rehearsal. Never run
+`prisma migrate resolve`, `prisma migrate deploy`, `prisma db push` or any DDL
+against production without explicit operator authorization.
+
+### If the base tables exist and `0001` is already recorded
 
 ```bash
 cd ai-podcast-clipper-frontend
@@ -21,17 +39,49 @@ npx prisma migrate status
 npm run db:migrate:deploy
 ```
 
-Do not let `migrate deploy` run `0000_base_schema` on a database that already has
-those tables; it would fail on the existing objects. For a **new empty
-database**, `npm run db:migrate:deploy` applies `0000` then `0001` in order, and
-a second run is a no-op. Both paths were verified against disposable PostgreSQL
-16 with no schema drift.
+### If the base tables exist and no migration history exists
+
+```bash
+cd ai-podcast-clipper-frontend
+npx prisma migrate resolve --applied 0000_base_schema
+npm run db:migrate:deploy
+npx prisma migrate status
+npx prisma migrate diff --from-url "$DATABASE_URL_UNPOOLED" \
+  --to-schema-datamodel prisma/schema.prisma --exit-code
+```
+
+### If the database is empty
+
+`npm run db:migrate:deploy` applies `0000` then `0001` in order. A second run is
+a no-op.
+
+## Rehearsal evidence (2026-12-18)
+
+A disposable PostgreSQL 16 container was used to verify the migration paths.
+This is a fixture rehearsal, **not** a production-schema snapshot:
+
+- Fresh database: `0000` then `0001` applied; second deploy no-op; `migrate
+  status` clean; `migrate diff --exit-code` reported no difference.
+- Existing base tables only: `0000` SQL applied first, then `resolve --applied
+  0000_base_schema`, then `deploy` applied `0001`; second deploy no-op; status
+  and diff clean.
+- Existing base + Phase 0 tables with `0001` recorded: `resolve --applied
+  0000_base_schema` then `deploy` was a no-op; status and diff clean.
+- Wrong order (base + Phase 0 tables, only `0001` recorded, then `deploy`):
+  failed with `P3018` / `relation "Post" already exists`. This proves
+  `0000_base_schema` must be resolved before deploy on that database.
+
+The real production-schema snapshot rehearsal is **blocked**: the Neon project
+listed only the `production` branch (`br-tiny-breeze-bbu61plm`, state
+`archived`) and no disposable branch existed. Creating a branch or snapshot
+requires explicit operator authorization and may change production
+infrastructure. Do not describe the fixture rehearsal above as production
+validation.
 
 ## Rules
 
 1. **Never run `prisma db push` against production.** It is not a migration:
-   it has no history, no review artifact and no safe rollback story. It is kept
-   as a script only because an existing local workflow uses it.
+   it has no history, no review artifact and no safe rollback story.
 2. **Never point `prisma migrate dev` at production.** It can reset the database
    when it detects drift. Use a branch or a local database.
 3. Every schema change lands as a reviewed SQL file under
@@ -41,69 +91,6 @@ a second run is a no-op. Both paths were verified against disposable PostgreSQL
    snapshot and a branch rehearsal.
 5. The $24 Modal cap and the O-01 credit-period anchor are **not** schema
    migrations. Do not bundle them into one.
-
-## Phase 0 baseline (not applied yet)
-
-The prepared DDL is `../phase0-migration.sql` at the repository root. It adds:
-
-- 10 tables: `Source`, `Section`, `Chunk`, `Candidate`, `Feedback`, `RenderJob`,
-  `Approval`, `QuotaLedger`, `Artifact`, `AuditEvent`;
-- 8 enums: `SourceKind`, `StorageMode`, `SourceStatus`, `SectionStatus`,
-  `ChunkStatus`, `CandidateStatus`, `RenderStatus`, `ApprovalKind`;
-- a nullable `Clip.candidateId`;
-- 13 foreign keys and 11 indexes.
-
-It matches the current `schema.prisma` for those objects. Known gaps are listed
-in `../../docs/PHASE0-MIGRATION-REVIEW.md`; read that before applying it.
-
-### Safe sequence
-
-1. Take a Neon snapshot of `production` (or create a branch from it).
-2. Rehearse on the branch with the script. It applies the 43 statements inside
-   one transaction, asserts tables/enums/indexes/FKs/nullables, and rolls back:
-
-   ```bash
-   cd ai-podcast-clipper-frontend
-   export REHEARSAL_DATABASE_URL='<branch connection string>'
-   npm run db:rehearse:phase0            # plan only; contacts nothing
-   npm run db:rehearse:phase0 -- --apply # apply, assert, roll back
-   ```
-
-   The script refuses a URL that equals `DATABASE_URL` or carries a production
-   identifier. It never prints credentials.
-
-   Manual fallback (if you cannot run Node against the branch):
-
-   ```sql
-   BEGIN;
-   \i phase0-migration.sql
-   COMMIT;
-   ```
-
-3. To keep the schema and record the Prisma baseline on the disposable branch:
-
-   ```bash
-   npm run db:rehearse:phase0 -- --apply --keep --baseline
-   ```
-
-   This writes/verifies `0001_phase0_pipeline/migration.sql`, runs
-   `prisma migrate resolve --applied`, checks `migrate status`, and fails on any
-   `migrate diff` against `prisma/schema.prisma`. It does not use `db push` or
-   `migrate dev`.
-4. If the rehearsal fails, roll back (or let the script roll back) and fix the
-   SQL. Do not edit production.
-5. Snapshot production again immediately before the real apply.
-6. Apply the same SQL to production inside one transaction.
-7. On production, record the same baseline only after the apply:
-
-   ```bash
-   mkdir -p prisma/migrations/0001_phase0_pipeline
-   cp ../phase0-migration.sql prisma/migrations/0001_phase0_pipeline/migration.sql
-   npx prisma migrate resolve --applied 0001_phase0_pipeline
-   ```
-
-   `resolve --applied` records the history row without re-running the SQL.
-   Confirm with `npx prisma migrate status`.
 
 ## Future changes
 
@@ -123,15 +110,5 @@ ran `prisma migrate dev`, which was a footgun.
 ## Baseline caveat
 
 `prisma migrate dev` against a database that already has the Phase 0 tables but
-no `_prisma_migrations` row will see drift. That is why step 7 uses
-`migrate resolve --applied` to create the baseline rather than `migrate dev`.
-
-For a database with the base tables but no migration history, resolve both
-baselines only after verifying the objects exist:
-
-```bash
-npx prisma migrate resolve --applied 0000_base_schema
-npx prisma migrate resolve --applied 0001_phase0_pipeline
-npx prisma migrate deploy
-npx prisma migrate diff --from-url "$DATABASE_URL_UNPOOLED" --to-schema-datamodel prisma/schema.prisma --exit-code
-```
+no `_prisma_migrations` row will see drift. That is why the baseline uses
+`migrate resolve --applied` to create the history row rather than `migrate dev`.

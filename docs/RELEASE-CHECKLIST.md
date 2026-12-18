@@ -1,6 +1,6 @@
 # Release candidate 1 — checklist and rollback
 
-**Last updated:** 2026-12-16
+**Last updated:** 2026-12-18
 **Scope:** operator-only AI Podcast Clipper. No public signup, no billing UI.
 
 This checklist separates three different states. Do not treat one as another.
@@ -35,49 +35,137 @@ CAPTION_FONT_FALLBACK_FAMILY=Impact CAPTION_FONT_FALLBACK_DIR=C:/Windows/Fonts n
 
 # Read-only evaluation-sheet validation. Default mode never calls Gemini.
 npm run eval:report
+npm run eval:report -- --json
+
+# Read-only integration configuration check; prints no secret values.
+node scripts/check-integrations.mjs
+
+# Local browser QA (requires a seeded local database and local dev server).
+# QA_BASE_URL=http://127.0.0.1:3102 QA_VIEWPORT=mobile QA_PASSWORD=... \
+#   node scripts/browser-release-qa.mjs
 ```
 
-Verified on 2026-12-16:
+Verified on 2026-12-18:
 
-- Unit/integration suite: 1446 passed, 0 failed, 1 skipped because `TEST_DATABASE_URL` was unset.
-- Real PostgreSQL suite on a disposable PostgreSQL 16 container: 16 passed, 0 failed (including concurrent replay of one measured Modal run recording spend once). Container removed after the run.
-- Type check: passed.
-- Production build: passed. Lint: exit 0 with 3 pre-existing warnings.
-- Operator simulation with real FFmpeg: passed, including deterministic failure/recovery scenarios (worker failure, retry backoff, stale claim, exhausted chunk, chunk/draft retry plans, render failure retry, upload failure). Uses the explicit Impact font fallback; Anton is not installed.
-- Evaluation report: read-only sheet validation passed; no real reviewed labels exist, so it reports insufficient real-world evidence and makes no quality claim.
-- Local browser QA: authentication flow checked earlier at 390×844 with no unlabelled controls, console errors or horizontal overflow. The changes in this session have not been visually re-checked in a browser.
+- Unit/integration suite: **1,449 tests, 1,448 passed, 0 failed, 1 skipped**
+  (PostgreSQL integration file skipped when `TEST_DATABASE_URL` is unset).
+- Real PostgreSQL suite on a disposable PostgreSQL 16 container: **17 passed,
+  0 failed**. Includes the upload begin/confirm lifecycle, concurrent
+  confirmation, idempotent measured Modal spend and Stripe replay.
+- Type check: exit 0. Lint: exit 0 with the same 3 pre-existing warnings.
+  Production build: exit 0 (one transient Windows build-worker failure was
+  retried; the retry completed with exit 0).
+- Operator simulation with real FFmpeg: exit 0, 2 candidates, 1080×1920,
+  30.5 s clip, all 11 resilience checks true. Uses the explicit Impact font
+  fallback; Anton is not installed.
+- Evaluation report: exit 0, `sheet valid: true`, 0 runnable, 0 deferred,
+  0 slots with reviewed labels, 9 missing label slots listed by id/category,
+  and explicit insufficient real-world evidence message.
+- **Authenticated browser QA** on local seeded data with fake local storage and
+  fake local Inngest, at **390×844 mobile** and **1440×900 desktop**:
+  protected-route redirect, invalid login, valid login, session persistence,
+  logout, upload keyboard focus/Enter/Space, invalid/empty file validation,
+  rights gate, loading state, duplicate-submit disabled state, failed PUT
+  recovery, failed HEAD confirmation retry without a second PUT, drag and drop,
+  review chunk attempts/max attempts/timestamps/exhausted guidance, failed and
+  queued render states, edit cancel/save, approval invalidation after edit,
+  approve, reject, failed-chunk retry, usage/budget display, operator and public
+  health responses, and no secret leakage. Both viewports had 0 uncaught
+  exceptions, 0 console errors, 0 failed network requests, 0 unlabelled
+  interactive controls and no horizontal overflow.
+- **Storage lifecycle** was verified with a deterministic fake S3 endpoint and
+  real local PostgreSQL: presigned PUT expiry is 600 s, ownership is enforced,
+  a failed PUT creates no READY source, a failed HEAD cannot create an artifact,
+  retry verification does not repeat the PUT, duplicate confirmation creates one
+  artifact, and storage errors redact signed URLs and credentials. **No real
+  isolated B2 bucket was used.**
+- **Migration fixture rehearsal** on disposable PostgreSQL 16: fresh deploy
+  (`0000`+`0001`), existing base-only baseline (`resolve 0000` then deploy
+  `0001`), existing base+Phase 0 baseline (`resolve 0000` then no-op deploy),
+  repeated deploy no-op, clean `migrate status`, clean `migrate diff`, and a
+  wrong-order failure (`P3018`, `relation "Post" already exists`). This is a
+  fixture rehearsal, **not** a production-schema snapshot.
+
+Defects fixed in this session:
+
+- Dashboard date formatting used locale-dependent `toLocaleDateString()`,
+  causing a server/client hydration mismatch and broken React handlers. Replaced
+  with deterministic UTC date formatting.
+- Invalid/empty file selection through the dropzone produced no visible
+  validation message. Added `onDropRejected` handling through the same reducer.
+- Upload begin logic was extracted to `src/server/upload-begin.ts` with an
+  injected signer so the lifecycle is testable without real storage.
+- Storage error messages are sanitized before returning to clients.
+- PostgreSQL integration tests now use unique future periods and clean up their
+  own ledger/audit rows, so repeated runs are isolated.
 
 Known local gaps:
 
-- Keyboard operation of the upload control and a real private-storage upload flow were not manually verified.
-- Production-schema migration rehearsal against an actual production backup/branch has not been done. The base and Phase 0 migrations were verified earlier on a disposable PostgreSQL 16 database and fresh/existing schemas only.
-- No real Gemini call, Twitch request, Modal GPU dispatch or Stripe live transaction has been run in this session.
+- Real private-storage upload against an isolated B2 bucket was not run.
+- Production-schema migration rehearsal against an actual production
+  backup/branch was not run.
+- No real Gemini call, Twitch request, Modal GPU dispatch or Stripe live
+  transaction was run.
+- Keyboard testing covered the upload dropzone and account menu; it was not a
+  full screen-reader audit.
 
 ## 2. External infrastructure / credentials required
 
 Confirm each item in the target environment before release:
 
-- **Neon / PostgreSQL**: production `DATABASE_URL` and `DATABASE_URL_UNPOOLED`; backup or branch created from the current production schema; `prisma migrate status` clean after approved migration.
-- **Backblaze B2**: private bucket, application key scoped to it, CORS for direct uploads, lifecycle/retention policy for temp and source objects. Confirm upload HEAD verification and signed playback against the real bucket.
-- **Modal worker**: worker image deployed from the reviewed backend revision, health endpoint reachable with its token, current month dashboard balance observed fresh (not stale), budget anchor `2026-12-01T00:00:00Z`, `$30` monthly credits, `$24` hard cap, `$6` reserve, `$22` project ceiling unchanged.
-- **Inngest**: app synced to the target environment, function URLs and signing keys correct, events flowing to production handlers.
-- **Gemini**: `GEMINI_API_KEY` and explicit `GEMINI_ANALYSIS_CONSENT=true`; verify a single capped request before enabling operator runs.
-- **Twitch chat (optional)**: `TWITCH_CLIENT_ID` and one approved verification request. Chat evidence is optional; absence must remain non-fatal.
-- **Font (O-03)**: licensed Anton font present in the expected asset directory. Until then captioned render refuses, or an explicit fallback is configured for local simulation only.
-- **Evaluation inputs**: eight operator-approved real source URLs and human-reviewed highlight labels. Synthetic fixtures are test math only and must never be reported as content quality.
-- **Health checks**: `/api/health` and `/api/ready` distinguish database, storage, worker, Inngest and pipeline readiness; confirm a partial failure reports unhealthy/degraded honestly.
+- **Neon / PostgreSQL**: production `DATABASE_URL` and `DATABASE_URL_UNPOOLED`;
+  a disposable branch or verified backup created from the current production
+  schema; read-only verification of `_prisma_migrations` and existing tables;
+  `prisma migrate status` clean after the approved migration. On 2026-12-18 the
+  Neon project listed only the `production` branch
+  (`br-tiny-breeze-bbu61plm`, state `archived`). No branch or snapshot was
+  created.
+- **Backblaze B2**: private bucket, application key scoped to it, CORS for
+  direct uploads, lifecycle/retention policy for temp and source objects.
+  Confirm upload HEAD verification and signed playback against the real bucket.
+- **Modal worker**: worker image deployed from the reviewed backend revision,
+  health endpoint reachable with its token, current month dashboard balance
+  observed fresh (not stale), budget anchor `2026-12-01T00:00:00Z`, `$30`
+  monthly credits, `$24` hard cap, `$6` reserve, `$22` project ceiling
+  unchanged. Current local balance observation is stale (over 12,000 minutes
+  old), so dispatch is blocked.
+- **Inngest**: app synced to the target environment, function URLs and signing
+  keys correct, events flowing to production handlers. Local config has
+  `INNGEST_DEV=1` and no `INNGEST_EVENT_KEY`.
+- **Gemini**: `GEMINI_API_KEY` and explicit `GEMINI_ANALYSIS_CONSENT=true`;
+  verify a single capped request before enabling operator runs. Both are
+  currently missing locally.
+- **Twitch chat (optional)**: `TWITCH_CLIENT_ID` and one approved verification
+  request. Chat evidence is optional; absence must remain non-fatal. Currently
+  missing locally.
+- **Stripe**: local keys are placeholders; live/test keys, webhook secret and
+  price IDs must be supplied for the target environment. No live transaction
+  was run.
+- **Font (O-03)**: licensed Anton font present in the expected asset directory.
+  Until then captioned render refuses, or an explicit fallback is configured for
+  local simulation only.
+- **Evaluation inputs**: eight operator-approved real source URLs and
+  human-reviewed highlight labels with `reviewedBy`/`reviewedAt` provenance.
+  See `ai-podcast-clipper-frontend/fixtures/README.md`. Synthetic fixtures are
+  test math only and must never be reported as content quality.
+- **Health checks**: `/api/health` distinguishes database, storage, worker,
+  Inngest and pipeline readiness. Local browser QA confirmed the public response
+  exposes only status/ready/checkedAt and the operator response reports
+  blockers without leaking credentials.
 
 ## 3. Explicit operator authorization required
 
 Do not run these without a recorded decision from the operator:
 
-- Applying any migration to production Neon.
+- Creating a Neon branch/snapshot or applying any migration to production Neon.
 - Dispatching paid Modal GPU runs or changing budget limits/anchor.
 - Running paid Gemini discovery on real sources.
 - Processing real Twitch VODs or making live Twitch requests.
 - Creating or capturing live Stripe payments.
+- Writing to or deleting from the production B2 bucket.
 - Downloading or bundling third-party fonts.
 - Deploying frontend, worker or Inngest changes.
+- Pushing commits to GitHub.
 - Using production data for QA instead of a disposable database.
 
 ## 4. Migration rehearsal and rollback
@@ -87,33 +175,59 @@ The repository baseline is:
 - `prisma/migrations/0000_base_schema`
 - `prisma/migrations/0001_phase0_pipeline`
 
-Earlier sessions verified both on a disposable PostgreSQL 16 container, including fresh databases and databases with pre-existing baseline tables. That is a schema rehearsal, **not** a production snapshot. A hand-built fixture must never be described as a production copy.
+The fixture rehearsal above is **not** a production copy. The real production
+snapshot rehearsal remains blocked until an isolated branch or verified backup
+is authorized and available.
 
 Safe rehearsal sequence:
 
-1. Create a Neon branch or restore a backup of production. Never point `DATABASE_URL` at production.
-2. On the branch, run:
+1. Get explicit approval and create a Neon branch or restore a backup of
+   production. Never point `DATABASE_URL` at production.
+2. On the branch, verify the starting schema and history read-only:
 
-   ```bash
-   cd ai-podcast-clipper-frontend
-   npx prisma migrate diff --from-url "$BRANCH_DATABASE_URL" \
-     --to-schema-datamodel prisma/schema.prisma --exit-code
-   npx prisma migrate status
+   ```sql
+   SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename;
+   SELECT migration_name, finished_at, rolled_back_at, applied_steps_count
+   FROM _prisma_migrations ORDER BY migration_name;
    ```
 
-   Resolve baseline rows only after confirming the baseline tables actually exist.
-3. Rehearse on a second disposable copy first. Run `prisma migrate deploy` (or the documented Phase 0 rehearsal script for pre-baseline databases) and record the exact output.
-4. Snapshot production immediately before the approved apply.
-5. Apply the same reviewed migration inside the approved deployment window.
-6. Verify with `prisma migrate status`, `prisma migrate diff --exit-code`, and a read-only application smoke test.
+3. Resolve baseline rows only after confirming the baseline tables actually
+   exist. If base tables exist and `0001` is already recorded, resolve
+   `0000_base_schema` before deploy. If base tables exist and no history exists,
+   resolve `0000_base_schema` then deploy `0001`. If the database is empty,
+   deploy both in order.
+4. Rehearse on a second disposable copy first. Record the exact output of
+   `prisma migrate deploy`, a second deploy (must be a no-op),
+   `prisma migrate status` and `prisma migrate diff --exit-code`.
+5. Snapshot production immediately before the approved apply.
+6. Apply the same reviewed migration inside the approved deployment window.
+7. Verify with `prisma migrate status`, `prisma migrate diff --exit-code`, and a
+   read-only application smoke test.
 
 Rollback:
 
-- Application rollback: deploy the previous reviewed image and keep the schema. Migrations are additive; do not drop columns or tables during a routine rollback.
-- Database rollback: if the migration fails mid-way, stop workers and restore the pre-apply Neon snapshot/branch. Do not run reverse SQL by hand without a reviewed plan.
-- Worker/queue rollback: pause the queue and worker dispatch before restoring the database. Failed or stale render jobs remain recoverable through the render queue's stale-claim and retry paths; never delete artifacts without a recorded reason.
-- Record the incident time, deployed commit, migration ID, snapshot ID and the exact commands run.
+- Application rollback: deploy the previous reviewed image and keep the schema.
+  Migrations are additive; do not drop columns or tables during a routine
+  rollback.
+- Database rollback: if the migration fails mid-way, stop workers and restore
+  the pre-apply Neon snapshot/branch. Do not run reverse SQL by hand without a
+  reviewed plan.
+- Worker/queue rollback: pause the queue and worker dispatch before restoring
+  the database. Failed or stale render jobs remain recoverable through the
+  render queue's stale-claim and retry paths; never delete artifacts without a
+  recorded reason.
+- Record the incident time, deployed commit, migration ID, snapshot ID and the
+  exact commands run.
+
+These rollback steps are documented, not tested against production.
 
 ## 5. Release assessment
 
-The release candidate is **not cleared for production** until every external item in section 2 is confirmed and the production-schema rehearsal in section 4 is recorded. The local engineering surface is strong: test suite, type check, build, real FFmpeg simulation, failure recovery scenarios and read-only evaluation validation pass. Remaining release risk is external integration and authorization, not an unverified local code path.
+**Release Candidate 1 pending external validation.** The local engineering
+surface is verified: full test suite, real PostgreSQL suite, type check, lint,
+production build, real FFmpeg simulation, failure recovery scenarios, browser QA
+at mobile and desktop sizes, deterministic storage lifecycle, and read-only
+evaluation validation all pass. The release is **not cleared for production**
+until the real production-schema snapshot rehearsal, isolated B2 verification,
+real provider credentials/connectivity, and explicit operator authorization are
+completed. No claim of production readiness is made.

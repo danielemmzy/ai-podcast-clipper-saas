@@ -236,10 +236,17 @@ async function main(): Promise<number> {
   const plan = planEvalRun(sheet);
   const verdict = validateEvalSheet(sheet);
 
-  const labelledSlots = sheet.slots.filter(
+  const labelledSlotList = sheet.slots.filter(
     (slot) => (slot.reviewedHighlights?.length ?? 0) > 0,
-  ).length;
+  );
+  const labelledSlots = labelledSlotList.length;
   const unlabelledSlots = sheet.slots.length - labelledSlots;
+  const missingLabelSlots = sheet.slots
+    .filter((slot) => (slot.reviewedHighlights?.length ?? 0) === 0)
+    .map((slot) => ({ id: slot.id, category: slot.category }));
+  const missingProvenanceSlots = labelledSlotList
+    .filter((slot) => slot.reviewedBy === undefined || slot.reviewedAt === undefined)
+    .map((slot) => slot.id);
   const qualityEvidence =
     labelledSlots === 0
       ? "insufficient-real-world-reviewed-examples"
@@ -258,6 +265,8 @@ async function main(): Promise<number> {
             reviewedLabels: {
               labelledSlots,
               unlabelledSlots,
+              missingLabelSlots,
+              missingProvenanceSlots,
               qualityEvidence,
             },
           },
@@ -271,6 +280,18 @@ async function main(): Promise<number> {
       console.log(
         `reviewed labels: ${labelledSlots} slot(s) with reviewed highlights, ${unlabelledSlots} missing labels`,
       );
+      if (missingLabelSlots.length > 0) {
+        console.log(
+          `  missing label slots: ${missingLabelSlots
+            .map((slot) => `${slot.id} (${slot.category})`)
+            .join(", ")}`,
+        );
+      }
+      if (missingProvenanceSlots.length > 0) {
+        console.log(
+          `  labels without reviewedBy/reviewedAt provenance: slots ${missingProvenanceSlots.join(", ")}`,
+        );
+      }
       if (labelledSlots === 0) {
         console.log(
           "real-world quality: insufficient real-world reviewed examples; no precision or recall score is reported",
@@ -311,6 +332,8 @@ async function main(): Promise<number> {
             reviewedLabels: {
               labelledSources: labelledResults,
               unlabelledSources: summary.results.length - labelledResults,
+              missingLabelSlots,
+              missingProvenanceSlots,
               qualityEvidence:
                 labelledResults === 0
                   ? "insufficient-real-world-reviewed-examples"
@@ -330,6 +353,18 @@ async function main(): Promise<number> {
       console.log(
         `reviewed labels: ${labelledResults} source(s) with reviewed labels, ${summary.results.length - labelledResults} without (missing labels are never scored)`,
       );
+      if (missingLabelSlots.length > 0) {
+        console.log(
+          `  missing label slots: ${missingLabelSlots
+            .map((slot) => `${slot.id} (${slot.category})`)
+            .join(", ")}`,
+        );
+      }
+      if (missingProvenanceSlots.length > 0) {
+        console.log(
+          `  labels without reviewedBy/reviewedAt provenance: slots ${missingProvenanceSlots.join(", ")}`,
+        );
+      }
       if (labelledResults === 0) {
         console.log(
           "real-world quality: insufficient real-world reviewed examples; no precision or recall score is reported",

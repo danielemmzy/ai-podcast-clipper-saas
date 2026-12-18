@@ -43,6 +43,7 @@ import {
 } from "./ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 
+import { formatUtcDate } from "~/lib/utils";
 import type { FinishedClipRow } from "~/server/clips-service";
 
 interface SourceRow {
@@ -398,9 +399,7 @@ export function DashboardClient({
                                   ·
                                 </span>
                                 <span>
-                                  {new Date(
-                                    source.createdAt,
-                                  ).toLocaleDateString()}
+                                  {formatUtcDate(source.createdAt)}
                                 </span>
                               </p>
                             </div>
@@ -455,7 +454,7 @@ export function DashboardClient({
                           {item.filename}
                         </TableCell>
                         <TableCell className="text-muted-foreground text-sm">
-                          {new Date(item.createdAt).toLocaleDateString()}
+                          {formatUtcDate(item.createdAt)}
                         </TableCell>
                         <TableCell>
                           {item.status === "no credits" ||

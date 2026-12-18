@@ -66,6 +66,68 @@ describe("reviewed highlight schema", () => {
     assert.ok(codes.includes("BAD_REVIEWED_HIGHLIGHT"));
     assert.ok(codes.includes("OVERLAPPING_REVIEWED_HIGHLIGHTS"));
   });
+
+  it("rejects duplicate reviewed highlight ids and duplicate approved URLs", () => {
+    const verdict = validateEvalSheet({
+      approvedByOperator: true,
+      slots: [
+        {
+          id: 1,
+          category: "podcast",
+          targetDurationSec: [600, 1200],
+          platform: "youtube",
+          url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+          approved: true,
+          rightsNote: "operator-owned recording",
+          reviewedBy: "operator",
+          reviewedAt: "2026-12-16T00:00:00Z",
+          reviewedHighlights: [
+            { id: "h1", title: "A", startSec: 10, endSec: 20 },
+            { id: "h1", title: "B", startSec: 30, endSec: 40 },
+          ],
+        },
+        {
+          id: 2,
+          category: "interview",
+          targetDurationSec: [600, 1200],
+          platform: "youtube",
+          url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+          approved: true,
+          rightsNote: "operator-owned recording",
+        },
+      ],
+    });
+    const codes = verdict.problems.map((problem) => problem.code);
+    assert.ok(codes.includes("DUPLICATE_HIGHLIGHT_ID"));
+    assert.ok(codes.includes("DUPLICATE_URL"));
+  });
+
+  it("accepts optional label provenance and rejects an invalid reviewedAt", () => {
+    const parsed = EvalSlotSchema.parse({
+      id: 1,
+      category: "podcast",
+      targetDurationSec: [600, 1200],
+      platform: "upload",
+      url: null,
+      approved: false,
+      reviewedBy: "operator",
+      reviewedAt: "2026-12-16T00:00:00Z",
+      reviewNotes: "checked against the source timeline",
+    });
+    assert.equal(parsed.reviewedBy, "operator");
+    assert.equal(
+      EvalSlotSchema.safeParse({
+        id: 1,
+        category: "podcast",
+        targetDurationSec: [600, 1200],
+        platform: "upload",
+        url: null,
+        approved: false,
+        reviewedAt: "not-a-date",
+      }).success,
+      false,
+    );
+  });
 });
 
 describe("evaluateReviewedCandidates (synthetic)", () => {
