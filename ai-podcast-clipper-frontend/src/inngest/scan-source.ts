@@ -14,10 +14,7 @@ import { db } from "~/server/db";
 import { createPrismaProducerStore } from "~/server/producer-store";
 
 import { inngest } from "./client";
-
-interface ScanSourceEventData {
-  sourceId?: unknown;
-}
+import { parseScanSourceEventData } from "./event-schemas";
 
 export const scanSource = inngest.createFunction(
   {
@@ -27,14 +24,8 @@ export const scanSource = inngest.createFunction(
   },
   { event: "scan/source.requested" },
   async ({ event, step }): Promise<ProduceReport> => {
-    const data = event.data as ScanSourceEventData;
-    if (typeof data.sourceId !== "string" || data.sourceId.length === 0) {
-      // Retrying cannot fix a malformed payload.
-      throw new Error(
-        "scan/source.requested requires a non-empty data.sourceId",
-      );
-    }
-    const sourceId = data.sourceId;
+    // Retrying cannot fix a malformed payload.
+    const { sourceId } = parseScanSourceEventData(event.data);
 
     return step.run("produce-source", async () => {
       const report = await produceSource(

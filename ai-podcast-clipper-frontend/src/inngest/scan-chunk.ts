@@ -39,11 +39,7 @@ import { createPrismaProducerStore } from "~/server/producer-store";
 import { preflightWorker } from "~/server/readiness";
 
 import { inngest } from "./client";
-
-interface ScanChunkEventData {
-  chunkId?: unknown;
-  approvalId?: unknown;
-}
+import { parseScanChunkEventData } from "./event-schemas";
 
 export const scanChunk = inngest.createFunction(
   {
@@ -53,18 +49,8 @@ export const scanChunk = inngest.createFunction(
   },
   { event: "scan/chunk.requested" },
   async ({ event, step }) => {
-    const data = event.data as ScanChunkEventData;
-
-    if (typeof data.chunkId !== "string" || data.chunkId.length === 0) {
-      // Retrying cannot fix a malformed payload.
-      throw new Error("scan/chunk.requested requires a non-empty data.chunkId");
-    }
-    const chunkId = data.chunkId;
-
-    const approvalId =
-      typeof data.approvalId === "string" && data.approvalId.length > 0
-        ? data.approvalId
-        : undefined;
+    // Retrying cannot fix a malformed payload.
+    const { chunkId, approvalId } = parseScanChunkEventData(event.data);
 
     const steps: StepRunner = {
       // Inngest serialises step results as JSON, so its type is `Jsonify<T>`.
@@ -96,7 +82,12 @@ export const scanChunk = inngest.createFunction(
         confirmations: createPrismaConfirmationStore(db),
         capUsd: env.MODAL_MONTHLY_CAP_USD,
         dashboardRemainingUsd: env.MODAL_DASHBOARD_REMAINING_USD,
+        dashboardBalanceObservedAt:
+          env.MODAL_DASHBOARD_BALANCE_OBSERVED_AT ?? null,
         protectedReserveUsd: env.MODAL_PROTECTED_RESERVE_USD,
+        ...(env.MODAL_PROJECT_CEILING_USD === undefined
+          ? {}
+          : { projectCeilingUsd: env.MODAL_PROJECT_CEILING_USD }),
         anchor: env.MODAL_CREDIT_PERIOD_START ?? null,
         withLock: createPrismaBudgetLock(db),
       }),

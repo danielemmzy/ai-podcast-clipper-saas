@@ -35,10 +35,7 @@ import { sourceFullyDrafted } from "~/server/finalize-service";
 import { s3Bucket, s3Client } from "~/server/s3";
 
 import { inngest } from "./client";
-
-interface DraftChunkEventData {
-  chunkId?: unknown;
-}
+import { parseDraftChunkEventData } from "./event-schemas";
 
 export const draftChunk = inngest.createFunction(
   {
@@ -48,13 +45,7 @@ export const draftChunk = inngest.createFunction(
   },
   { event: "candidates/draft.requested" },
   async ({ event, step }) => {
-    const data = event.data as DraftChunkEventData;
-    if (typeof data.chunkId !== "string" || data.chunkId.length === 0) {
-      throw new Error(
-        "candidates/draft.requested requires a non-empty data.chunkId",
-      );
-    }
-    const chunkId = data.chunkId;
+    const { chunkId } = parseDraftChunkEventData(event.data);
 
     return step.run("draft-chunk", async () => {
       let service;

@@ -16,10 +16,7 @@ import { createPrismaCandidateStore } from "~/server/candidate-store";
 import { createFinalizeService } from "~/server/finalize-service";
 
 import { inngest } from "./client";
-
-interface FinalizeEventData {
-  sourceId?: unknown;
-}
+import { parseFinalizeSourceEventData } from "./event-schemas";
 
 export const finalizeSource = inngest.createFunction(
   {
@@ -29,13 +26,7 @@ export const finalizeSource = inngest.createFunction(
   },
   { event: "candidates/finalize.requested" },
   async ({ event, step }) => {
-    const data = event.data as FinalizeEventData;
-    if (typeof data.sourceId !== "string" || data.sourceId.length === 0) {
-      throw new Error(
-        "candidates/finalize.requested requires a non-empty data.sourceId",
-      );
-    }
-    const sourceId = data.sourceId;
+    const { sourceId } = parseFinalizeSourceEventData(event.data);
 
     return step.run("finalize-source", async () => {
       const candidateStore = createPrismaCandidateStore(db);
