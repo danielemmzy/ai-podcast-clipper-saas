@@ -391,19 +391,33 @@ describe("dispatchBudgetDeps", () => {
     MODAL_DASHBOARD_BALANCE_OBSERVED_AT: "2026-12-08T10:55:00Z",
   };
 
-  it("passes the dashboard balance through to the gate", () => {
+  it("passes the dashboard balance and its observation time through to the gate", () => {
     const result = dispatchBudgetDeps(READY);
     assert.equal(result.ok, true);
     if (!result.ok) return;
     assert.equal(result.dashboardRemainingUsd, 29.97);
     assert.equal(result.deps.dashboardRemainingUsd, 29.97);
+    assert.equal(
+      result.deps.dashboardBalanceObservedAt,
+      READY.MODAL_DASHBOARD_BALANCE_OBSERVED_AT,
+    );
   });
 
   it("omits absent optional limits so the reviewed defaults apply", () => {
-    const result = dispatchBudgetDeps(READY);
+    const result = dispatchBudgetDeps({
+      MODAL_DASHBOARD_REMAINING_USD: READY.MODAL_DASHBOARD_REMAINING_USD,
+    });
     assert.equal(result.ok, true);
     if (!result.ok) return;
     assert.deepEqual(Object.keys(result.deps), ["dashboardRemainingUsd"]);
+    assert.equal(result.deps.dashboardBalanceObservedAt, undefined);
+  });
+
+  it("carries an explicit project ceiling without clamping it", () => {
+    const result = dispatchBudgetDeps({ ...READY, MODAL_PROJECT_CEILING_USD: "22" });
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.equal(result.deps.projectCeilingUsd, 22);
   });
 
   it("carries a configured cap and reserve without clamping them", () => {

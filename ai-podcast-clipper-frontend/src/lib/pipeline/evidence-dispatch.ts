@@ -288,6 +288,8 @@ export type DispatchBudgetEnv = Readonly<Record<string, string | undefined>>;
 export interface DispatchBudgetDeps {
   capUsd?: number;
   dashboardRemainingUsd?: number;
+  dashboardBalanceObservedAt?: string;
+  projectCeilingUsd?: number;
   protectedReserveUsd?: number;
 }
 
@@ -326,12 +328,17 @@ export function dispatchBudgetDeps(
 
   let capUsd: number | undefined;
   let dashboardRemainingUsd: number | undefined;
+  let projectCeilingUsd: number | undefined;
   let protectedReserveUsd: number | undefined;
   try {
     capUsd = parse("MODAL_MONTHLY_CAP_USD", env.MODAL_MONTHLY_CAP_USD);
     dashboardRemainingUsd = parse(
       "MODAL_DASHBOARD_REMAINING_USD",
       env.MODAL_DASHBOARD_REMAINING_USD,
+    );
+    projectCeilingUsd = parse(
+      "MODAL_PROJECT_CEILING_USD",
+      env.MODAL_PROJECT_CEILING_USD,
     );
     protectedReserveUsd = parse(
       "MODAL_PROTECTED_RESERVE_USD",
@@ -345,11 +352,17 @@ export function dispatchBudgetDeps(
     };
   }
 
+  const observedAt = env.MODAL_DASHBOARD_BALANCE_OBSERVED_AT?.trim();
+
   return {
     ok: true,
     deps: {
       ...(capUsd === undefined ? {} : { capUsd }),
       ...(dashboardRemainingUsd === undefined ? {} : { dashboardRemainingUsd }),
+      ...(observedAt === undefined || observedAt === ""
+        ? {}
+        : { dashboardBalanceObservedAt: observedAt }),
+      ...(projectCeilingUsd === undefined ? {} : { projectCeilingUsd }),
       ...(protectedReserveUsd === undefined ? {} : { protectedReserveUsd }),
     },
     dashboardRemainingUsd: dashboardRemainingUsd ?? null,

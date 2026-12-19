@@ -220,6 +220,12 @@ describe("assessBudget", () => {
     assert.ok(report.codes.includes("cap-invalid"));
   });
 
+  it("refuses a project ceiling above the $22 policy ceiling", () => {
+    const report = assessBudget({ ...ready, projectCeilingUsd: 23 });
+    assert.equal(report.ok, false);
+    assert.ok(report.codes.includes("project-ceiling-invalid"));
+  });
+
   it("refuses a reserve below the protected floor", () => {
     const report = assessBudget({ ...ready, reserveUsd: 2 });
     assert.equal(report.ok, false);

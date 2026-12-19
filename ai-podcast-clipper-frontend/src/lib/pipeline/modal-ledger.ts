@@ -241,6 +241,10 @@ export type DispatchRefusal =
   | "reserve-invalid"
   | "dashboard-remaining-unset"
   | "dashboard-remaining-invalid"
+  /** The balance has no usable observation time, so freshness cannot be proven. */
+  | "dashboard-balance-unobserved"
+  /** The balance observation is older than the 30-minute freshness window. */
+  | "dashboard-balance-stale"
   | "ledger-invalid"
   | "estimate-invalid"
   | "no-dashboard-confirmation"

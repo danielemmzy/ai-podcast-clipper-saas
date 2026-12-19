@@ -99,6 +99,10 @@ export interface EvidenceRunDeps {
   capUsd?: number;
   /** The dashboard remaining balance (O-01). Absent means the reserve cannot be enforced. */
   dashboardRemainingUsd?: number;
+  /** When the dashboard balance was observed. Missing/stale blocks dispatch. */
+  dashboardBalanceObservedAt?: string | number | Date | null;
+  /** Optional project ceiling; defaults to $22 and cannot be raised above it. */
+  projectCeilingUsd?: number;
   /** Defaults to the protected $6; values below $6 throw. */
   protectedReserveUsd?: number;
   now?: () => number;
@@ -599,12 +603,13 @@ export async function runEvidenceOnce(
     ...(deps.dashboardRemainingUsd === undefined
       ? {}
       : { dashboardRemainingUsd: deps.dashboardRemainingUsd }),
+    dashboardBalanceObservedAt: deps.dashboardBalanceObservedAt ?? null,
     ...(deps.protectedReserveUsd === undefined
       ? {}
       : { protectedReserveUsd: deps.protectedReserveUsd }),
     // The reviewed project ceiling. It is passed explicitly so a higher dashboard
     // balance cannot raise what this project may spend.
-    projectCeilingUsd: Number(PROJECT_CEILING_USD),
+    projectCeilingUsd: deps.projectCeilingUsd ?? Number(PROJECT_CEILING_USD),
     anchor: deps.anchor ?? null,
     withLock: createPrismaBudgetLock(db),
     now,

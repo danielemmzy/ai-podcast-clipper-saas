@@ -24,6 +24,10 @@
  */
 
 import {
+  parseDashboardBalance,
+  resolveProjectCeilingUsd,
+} from "../lib/pipeline/billing.ts";
+import {
   EVIDENCE_OPERATION,
   evaluateModalDispatch,
   measuredCostUsd,
@@ -164,11 +168,20 @@ export interface ModalDispatchGateDeps {
    * refuses. There is deliberately no default.
    */
   dashboardRemainingUsd?: number;
+  /**
+   * When the operator read the dashboard balance. The gate refuses a missing,
+   * unparseable or older-than-30-minute observation so a point-in-time claim
+   * cannot authorize a dispatch indefinitely.
+   */
+  dashboardBalanceObservedAt?: string | number | Date | null;
+  /** Freshness window for the balance observation; defaults to 30 minutes. */
+  balanceMaxAgeMs?: number;
   /** Defaults to the protected `$6`; values below `$6` throw. */
   protectedReserveUsd?: number;
   /**
-   * An explicit project ceiling below the cap, so a higher dashboard balance
-   * cannot silently raise what this project is allowed to spend.
+   * The project ceiling, so a higher dashboard balance cannot raise what this
+   * project is allowed to spend. Defaults to the reviewed $22 ceiling; values
+   * above $22 throw.
    */
   projectCeilingUsd?: number;
   /** MODAL_CREDIT_PERIOD_START. Absent means pause at the boundary. */
@@ -209,16 +222,52 @@ function storeRefusal(
   };
 }
 
+function hasObservedInstant(value: string | number | Date | null | undefined): boolean {
+  if (value === undefined || value === null) return false;
+  if (typeof value === "string") return value.trim() !== "" && !Number.isNaN(Date.parse(value));
+  if (value instanceof Date) return !Number.isNaN(value.getTime());
+  return Number.isFinite(value);
+}
+
 export function createModalDispatchGate(
   deps: ModalDispatchGateDeps,
 ): ModalDispatchGate {
   const capUsd = resolveCapUsd(deps.capUsd);
   const protectedReserveUsd = resolveReserveUsd(deps.protectedReserveUsd);
+  const projectCeilingUsd = resolveProjectCeilingUsd(deps.projectCeilingUsd);
   const now = deps.now ?? Date.now;
 
   const authorize = async (input: AuthorizeInput): Promise<AuthorizeResult> => {
     const at = now();
     const period = resolveCreditPeriod({ now: at, anchor: deps.anchor });
+
+    // A stale or unlabelled balance cannot authorize a dispatch. Checked before
+    // the ledger read and approval lookup so a refusal consumes nothing.
+    if (
+      period.ok &&
+      typeof deps.dashboardRemainingUsd === "number" &&
+      Number.isFinite(deps.dashboardRemainingUsd) &&
+      deps.dashboardRemainingUsd >= 0
+    ) {
+      const balance = parseDashboardBalance({
+        remaining: deps.dashboardRemainingUsd,
+        observedAt: deps.dashboardBalanceObservedAt ?? null,
+        now: at,
+        ...(deps.balanceMaxAgeMs === undefined
+          ? {}
+          : { maxAgeMs: deps.balanceMaxAgeMs }),
+      });
+      if (!balance.ok) {
+        const observed = hasObservedInstant(deps.dashboardBalanceObservedAt);
+        return {
+          ok: false,
+          reason: observed
+            ? "dashboard-balance-stale"
+            : "dashboard-balance-unobserved",
+          message: balance.problem.message,
+        };
+      }
+    }
 
     let measuredUsd = 0;
     let reservedUsd = 0;
@@ -263,6 +312,7 @@ export function createModalDispatchGate(
         : { projectCeilingUsd: deps.projectCeilingUsd }),
       dashboardConfirmed: confirmation !== null,
       period,
+      projectCeilingUsd,
       ...(confirmation === null
         ? {}
         : { approvalEstimateUsd: confirmation.estimatedCostUsd }),

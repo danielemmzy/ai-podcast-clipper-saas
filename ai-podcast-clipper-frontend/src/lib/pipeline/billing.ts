@@ -48,6 +48,26 @@ export const DEFAULT_BALANCE_MAX_AGE_MS = 30 * 60 * 1_000;
  */
 export const PROJECT_CEILING_USD = "22";
 
+/**
+ * Resolve the effective project ceiling. The reviewed $22 policy ceiling is the
+ * maximum; configuration may lower it, never raise it.
+ */
+export function resolveProjectCeilingUsd(configured?: number): number {
+  if (configured === undefined) return Number(PROJECT_CEILING_USD);
+  if (!Number.isFinite(configured) || configured <= 0) {
+    throw new RangeError(
+      `MODAL_PROJECT_CEILING_USD must be a positive number, got ${configured}`,
+    );
+  }
+  if (configured > Number(PROJECT_CEILING_USD) + 1e-9) {
+    throw new RangeError(
+      `MODAL_PROJECT_CEILING_USD cannot exceed the $${PROJECT_CEILING_USD} project ceiling ` +
+        `(got ${configured}).`,
+    );
+  }
+  return configured;
+}
+
 export type AnchorCode =
   | "anchor-unset"
   | "anchor-not-utc"
@@ -404,19 +424,21 @@ export function assessBudget(input: BudgetInput): BudgetReport {
   if (input.projectCeilingUsd !== undefined) {
     try {
       const candidate = usd(input.projectCeilingUsd);
-      if (compareMoney(candidate, { micros: 0 }) <= 0) {
-        push(
-          "project-ceiling-invalid",
-          "MODAL_PROJECT_CEILING_USD must be positive.",
-        );
-        projectCeiling = null;
-      } else if (cap !== null && compareMoney(candidate, cap) > 0) {
-        push(
-          "project-ceiling-invalid",
-          `MODAL_PROJECT_CEILING_USD cannot exceed the ${formatMoney(cap)} application cap.`,
-        );
-        projectCeiling = null;
-      } else {
+              if (compareMoney(candidate, { micros: 0 }) <= 0) {
+          push(
+            "project-ceiling-invalid",
+            "MODAL_PROJECT_CEILING_USD must be positive.",
+          );
+          projectCeiling = null;
+        } else if (
+          compareMoney(candidate, usd(PROJECT_CEILING_USD)) > 0
+        ) {
+          push(
+            "project-ceiling-invalid",
+            `MODAL_PROJECT_CEILING_USD cannot exceed the $${PROJECT_CEILING_USD} project ceiling.`,
+          );
+          projectCeiling = null;
+        } else {
         projectCeiling = candidate;
       }
     } catch (error) {

@@ -87,6 +87,19 @@ export const env = createEnv({
      */
     MODAL_DASHBOARD_REMAINING_USD: z.coerce.number().nonnegative().optional(),
     /**
+     * When the operator read the dashboard balance. A missing or stale
+     * observation blocks dispatch; it must be under 30 minutes old.
+     */
+    MODAL_DASHBOARD_BALANCE_OBSERVED_AT: z
+      .string()
+      .refine((value) => !Number.isNaN(Date.parse(value)), {
+        message:
+          "MODAL_DASHBOARD_BALANCE_OBSERVED_AT must be a parseable date",
+      })
+      .optional(),
+    /** Optional project ceiling. Defaults to $22 and cannot be raised above it. */
+    MODAL_PROJECT_CEILING_USD: z.coerce.number().positive().optional(),
+    /**
      * The protected safety reserve. Defaults to $6 and cannot be lowered;
      * raising it is allowed but not automatic.
      */
@@ -169,6 +182,9 @@ export const env = createEnv({
     MODAL_CREDIT_PERIOD_START: process.env.MODAL_CREDIT_PERIOD_START,
     MODAL_MONTHLY_CAP_USD: process.env.MODAL_MONTHLY_CAP_USD,
     MODAL_DASHBOARD_REMAINING_USD: process.env.MODAL_DASHBOARD_REMAINING_USD,
+    MODAL_DASHBOARD_BALANCE_OBSERVED_AT:
+      process.env.MODAL_DASHBOARD_BALANCE_OBSERVED_AT,
+    MODAL_PROJECT_CEILING_USD: process.env.MODAL_PROJECT_CEILING_USD,
     MODAL_PROTECTED_RESERVE_USD: process.env.MODAL_PROTECTED_RESERVE_USD,
     GEMINI_API_KEY: process.env.GEMINI_API_KEY,
     GEMINI_ANALYSIS_CONSENT: process.env.GEMINI_ANALYSIS_CONSENT,

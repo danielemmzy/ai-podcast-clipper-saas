@@ -139,7 +139,9 @@ function setup(
     anchor?: string | null;
     capUsd?: number;
     dashboardRemainingUsd?: number;
+    dashboardBalanceObservedAt?: string | null;
     protectedReserveUsd?: number;
+    projectCeilingUsd?: number;
   } = {},
 ) {
   const ledger = new FakeLedger();
@@ -153,9 +155,16 @@ function setup(
       options.dashboardRemainingUsd === undefined
         ? 1000
         : options.dashboardRemainingUsd,
+    dashboardBalanceObservedAt:
+      options.dashboardBalanceObservedAt === undefined
+        ? new Date(NOW - 60_000).toISOString()
+        : options.dashboardBalanceObservedAt,
     ...(options.protectedReserveUsd === undefined
       ? {}
       : { protectedReserveUsd: options.protectedReserveUsd }),
+    ...(options.projectCeilingUsd === undefined
+      ? {}
+      : { projectCeilingUsd: options.projectCeilingUsd }),
     withLock: serialLock(),
     now: () => NOW,
   });
@@ -181,7 +190,8 @@ test("a confirmed dispatch under the cap is authorized and consumed", async () =
   if (result.ok) {
     assert.equal(result.approvalId, row.id);
     assert.equal(result.periodStart, FEBRUARY_10);
-    assert.equal(result.remainingUsd, 23);
+    assert.equal(result.effectiveCeilingUsd, 22);
+    assert.equal(result.remainingUsd, 21);
   }
   assert.equal(row.consumedAt, NOW);
 });
@@ -629,4 +639,92 @@ test("recordMeasured forwards the run key and skips release on a duplicate repla
   assert.deepEqual(result, { usdSpent: 0.1626, duplicate: true });
   assert.deepEqual(keys, ["modal-measured:run-1"]);
   assert.deepEqual(ledger.releases, [], "a replay must not release another hold");
+});
+
+/* -------------------------------------------------- balance freshness/ceiling */
+
+test("a stale balance blocks dispatch before the ledger or approval is touched", async () => {
+  const { ledger, confirmations, gate } = setup({
+    dashboardRemainingUsd: 28,
+    dashboardBalanceObservedAt: new Date(NOW - 31 * 60_000).toISOString(),
+  });
+  const row = confirmations.add({ estimatedCostUsd: 100 });
+
+  const result = await gate.authorize(AUTHORIZE);
+
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, "dashboard-balance-stale");
+  assert.equal(ledger.reads, 0);
+  assert.equal(row.consumedAt, null);
+  assert.equal(ledger.reserved, 0);
+});
+
+test("a missing balance observation time blocks dispatch", async () => {
+  const { ledger, confirmations, gate } = setup({
+    dashboardRemainingUsd: 28,
+    dashboardBalanceObservedAt: null,
+  });
+  const row = confirmations.add({ estimatedCostUsd: 100 });
+
+  const result = await gate.authorize(AUTHORIZE);
+
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, "dashboard-balance-unobserved");
+  assert.equal(ledger.reads, 0);
+  assert.equal(row.consumedAt, null);
+  assert.equal(ledger.reserved, 0);
+});
+
+test("an unparseable balance observation time blocks dispatch", async () => {
+  const { confirmations, gate } = setup({
+    dashboardRemainingUsd: 28,
+    dashboardBalanceObservedAt: "yesterday",
+  });
+  confirmations.add({ estimatedCostUsd: 100 });
+
+  const result = await gate.authorize(AUTHORIZE);
+
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, "dashboard-balance-unobserved");
+});
+
+test("the $22 project ceiling is enforced even with a larger dashboard balance", async () => {
+  const allowedSetup = setup({ dashboardRemainingUsd: 29.98 });
+  allowedSetup.confirmations.add({ estimatedCostUsd: 100 });
+  const allowed = await allowedSetup.gate.authorize({
+    ...AUTHORIZE,
+    estimateUsd: 22,
+  });
+  assert.equal(allowed.ok, true);
+  if (allowed.ok) {
+    assert.equal(allowed.remainingUsd, 22);
+    assert.equal(allowed.effectiveCeilingUsd, 22);
+  }
+
+  const refusedSetup = setup({ dashboardRemainingUsd: 29.98 });
+  const row = refusedSetup.confirmations.add({ estimatedCostUsd: 100 });
+  const refused = await refusedSetup.gate.authorize({
+    ...AUTHORIZE,
+    estimateUsd: 22.01,
+  });
+  assert.equal(refused.ok, false);
+  assert.equal(row.consumedAt, null);
+  assert.equal(refusedSetup.ledger.reserved, 0);
+});
+
+test("a project ceiling above $22 is a loud construction error", () => {
+  const ledger = new FakeLedger();
+  const confirmations = new FakeConfirmations();
+
+  assert.throws(
+    () =>
+      createModalDispatchGate({
+        ledger,
+        confirmations,
+        projectCeilingUsd: 23,
+        anchor: ANCHOR,
+        now: () => NOW,
+      }),
+    RangeError,
+  );
 });
