@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   ConsentRequiredError,
   DiscoveryHttpError,
+  DiscoveryTimeoutError,
   DiscoveryValidationError,
   GEMINI_API_BASE,
   GEMINI_DATA_USE_NOTICE,
@@ -17,6 +18,7 @@ import {
   createDiscoveryClient,
   parseDiscoveryText,
   readUsageMetadata,
+  redactProviderDetail,
   remainingSourceCapacity,
 } from "../../src/lib/pipeline/discovery.ts";
 import type {
@@ -551,4 +553,78 @@ test("a quota refusal records no usage: the call was not billed", async () => {
 
   await assert.rejects(() => client.discover(CONTEXT), QuotaExhaustedError);
   assert.equal(seen.length, 0);
+});
+
+/* ---------------------------------------------------- contract hardening */
+
+test("the provider error detail redacts the API key and credential shapes", async () => {
+  const secret = "AIzaSySyntheticKeyValue1234567890";
+  const fake = harness([
+    {
+      status: 403,
+      body: `denied for x-goog-api-key=${secret}; Bearer topsecret123 api_key=other`,
+    },
+  ]);
+  const client = createDiscoveryClient({
+    apiKey: secret,
+    fetchImpl: fake.fetchImpl,
+  });
+
+  await assert.rejects(
+    () => client.discover(CONTEXT),
+    (error: unknown) => {
+      if (!(error instanceof DiscoveryHttpError)) return false;
+      assert.equal(error.detail.includes(secret), false);
+      assert.equal(error.detail.includes("other"), false);
+      assert.match(error.detail, /\[redacted\]/);
+      return true;
+    },
+  );
+  assert.equal(redactProviderDetail(`key=${secret}`, "").includes(secret), false);
+});
+
+test("a timed-out request aborts and throws a typed error without retrying", async () => {
+  let calls = 0;
+  const fetchImpl: DiscoveryFetch = (_url, init) => {
+    calls += 1;
+    return new Promise<DiscoveryFetchResponse>((_resolve, reject) => {
+      init.signal?.addEventListener("abort", () => {
+        reject(new Error("aborted"));
+      });
+    });
+  };
+  const client = createDiscoveryClient({
+    apiKey: "test-key",
+    timeoutMs: 20,
+    fetchImpl,
+  });
+
+  await assert.rejects(
+    () => client.discover(CONTEXT),
+    (error: unknown) =>
+      error instanceof DiscoveryTimeoutError && error.timeoutMs === 20,
+  );
+  assert.equal(calls, 1, "a timeout is not retried automatically");
+});
+
+test("a server error makes exactly one request, not an automatic retry", async () => {
+  const fake = harness([{ status: 503, body: "provider outage" }]);
+  const client = createDiscoveryClient({
+    apiKey: "test-key",
+    fetchImpl: fake.fetchImpl,
+  });
+
+  await assert.rejects(() => client.discover(CONTEXT), DiscoveryHttpError);
+  assert.equal(fake.calls.length, 1);
+});
+
+test("a key with whitespace is refused at construction", () => {
+  assert.throws(
+    () =>
+      createDiscoveryClient({
+        apiKey: "test key",
+        fetchImpl: harness([{ body: "{}" }]).fetchImpl,
+      }),
+    /whitespace/,
+  );
 });

@@ -34,6 +34,9 @@ export const GEMINI_DATA_USE_NOTICE =
 /** A long chunk's transcript still fits comfortably; refuse to balloon it. */
 export const MAX_TRANSCRIPT_CHARS = 30_000;
 
+/** One request cannot hang forever; the caller can lower this per client. */
+export const DEFAULT_DISCOVERY_TIMEOUT_MS = 60_000;
+
 export class ConsentRequiredError extends Error {
   constructor() {
     super(
@@ -57,6 +60,33 @@ export class QuotaExhaustedError extends Error {
     this.name = "QuotaExhaustedError";
     this.retryAfterSec = retryAfterSec;
   }
+}
+
+export class DiscoveryTimeoutError extends Error {
+  readonly timeoutMs: number;
+
+  constructor(timeoutMs: number) {
+    super(
+      `Gemini request timed out after ${timeoutMs} ms. No automatic retry was made.`,
+    );
+    this.name = "DiscoveryTimeoutError";
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+/** Remove the API key and common credential shapes from provider error text. */
+export function redactProviderDetail(text: string, apiKey: string): string {
+  let redacted = text;
+  if (apiKey.trim() !== "") {
+    redacted = redacted.split(apiKey).join("[redacted]");
+  }
+  redacted = redacted.replace(/\bAIza[0-9A-Za-z_-]{10,}\b/g, "[redacted]");
+  redacted = redacted.replace(
+    /\b(x-goog-api-key|api[_-]?key|key)\b\s*[:=]\s*[^\s,"'&}]+/gi,
+    (_match, head: string) => `${head}=[redacted]`,
+  );
+  redacted = redacted.replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [redacted]");
+  return redacted;
 }
 
 export class DiscoveryHttpError extends Error {
@@ -164,6 +194,8 @@ export interface DiscoveryClientOptions {
   apiKey: string;
   /** Defaults to the single free-tier model; no fallback exists. */
   model?: string;
+  /** Per-request timeout; defaults to 60 s. */
+  timeoutMs?: number;
   fetchImpl: DiscoveryFetch;
   /**
    * Called once per successful response with the provider's own usage figures.
@@ -504,14 +536,26 @@ export function readUsageMetadata(
 export function createDiscoveryClient(
   options: DiscoveryClientOptions,
 ): DiscoveryClient {
-  if (options.apiKey.trim() === "") {
+  const apiKey = options.apiKey.trim();
+  if (apiKey === "") {
     throw new Error(
       "A Gemini API key is required; no unauthenticated fallback exists.",
+    );
+  }
+  if (/[\s\u0000-\u001f\u007f]/.test(apiKey)) {
+    throw new Error(
+      "A Gemini API key must not contain whitespace or control characters.",
     );
   }
   const model = options.model ?? GEMINI_FREE_MODEL;
   if (model.trim() === "") {
     throw new Error("The Gemini model id is empty.");
+  }
+  const timeoutMs = options.timeoutMs ?? DEFAULT_DISCOVERY_TIMEOUT_MS;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new RangeError(
+      `timeoutMs must be a finite number > 0, got ${timeoutMs}`,
+    );
   }
 
   let exhausted = false;
@@ -543,19 +587,40 @@ export function createDiscoveryClient(
         },
       });
 
-      const response = await options.fetchImpl(
-        `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            // Header, not a query parameter: keys do not belong in URLs/logs.
-            "x-goog-api-key": options.apiKey,
+      const controller = new AbortController();
+      let timedOut = false;
+      const forwardAbort = () => controller.abort();
+      if (context.signal !== undefined) {
+        if (context.signal.aborted) controller.abort();
+        else context.signal.addEventListener("abort", forwardAbort, { once: true });
+      }
+      const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs);
+
+      let response;
+      try {
+        response = await options.fetchImpl(
+          `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              // Header, not a query parameter: keys do not belong in URLs/logs.
+              "x-goog-api-key": apiKey,
+            },
+            body,
+            signal: controller.signal,
           },
-          body,
-          ...(context.signal === undefined ? {} : { signal: context.signal }),
-        },
-      );
+        );
+      } catch (error) {
+        if (timedOut) throw new DiscoveryTimeoutError(timeoutMs);
+        throw error;
+      } finally {
+        clearTimeout(timer);
+        context.signal?.removeEventListener("abort", forwardAbort);
+      }
 
       const responseBody = await response.text();
 
@@ -568,7 +633,10 @@ export function createDiscoveryClient(
       if (!response.ok) {
         throw new DiscoveryHttpError(
           response.status,
-          responseBody.slice(0, 500) || "no response body",
+          redactProviderDetail(
+            responseBody.slice(0, 500) || "no response body",
+            apiKey,
+          ),
         );
       }
 

@@ -405,20 +405,32 @@ describe("draft service", () => {
 describe("discovery wiring", () => {
   const okFetch = async () => new Response("", { status: 200 });
 
-  it("refuses to build a client without consent", () => {
+  it("refuses to build a client without consent before any network call", () => {
+    let calls = 0;
+    const countedFetch = async () => {
+      calls += 1;
+      return new Response("", { status: 200 });
+    };
     assert.throws(
       () =>
-        resolveDiscoveryClient({ apiKey: "key", consented: false }, okFetch),
+        resolveDiscoveryClient({ apiKey: "key", consented: false }, countedFetch),
       /GEMINI_ANALYSIS_CONSENT/,
     );
+    assert.equal(calls, 0);
   });
 
-  it("refuses to build a client without a key", () => {
+  it("refuses to build a client without a key before any network call", () => {
+    let calls = 0;
+    const countedFetch = async () => {
+      calls += 1;
+      return new Response("", { status: 200 });
+    };
     assert.throws(
       () =>
-        resolveDiscoveryClient({ apiKey: undefined, consented: true }, okFetch),
+        resolveDiscoveryClient({ apiKey: undefined, consented: true }, countedFetch),
       /GEMINI_API_KEY/,
     );
+    assert.equal(calls, 0);
   });
 
   it("refuses a whitespace-only key", () => {

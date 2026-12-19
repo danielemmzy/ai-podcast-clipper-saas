@@ -347,6 +347,7 @@ const AUTH_PATTERN =
   /members-only|members only|join this channel|subscriber|subscription|sign in to confirm|login required|requires authentication|premium/i;
 const PRIVATE_PATTERN = /private video|video is private|\bprivate\b/i;
 const FORBIDDEN_PATTERN = /http error 403|403 forbidden|\bforbidden\b/i;
+const RATE_LIMIT_PATTERN = /http error 429|too many requests|rate.?limit/i;
 const UNAVAILABLE_PATTERN =
   /video unavailable|is unavailable|not available in your country|removed by the uploader/i;
 
@@ -371,6 +372,12 @@ export function classifyYtDlpFailure(
     return new SourceRejectedError(
       "DRM",
       "DRM-protected content is never processed",
+    );
+  }
+  if (RATE_LIMIT_PATTERN.test(message)) {
+    return new SourceRejectedError(
+      "UNKNOWN",
+      `the provider is rate limiting requests; try again later: ${message}`,
     );
   }
   if (PRIVATE_PATTERN.test(message) || FORBIDDEN_PATTERN.test(message)) {
