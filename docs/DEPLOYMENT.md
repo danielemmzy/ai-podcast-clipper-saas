@@ -23,6 +23,24 @@ Commands run from the repository root unless stated otherwise.
 The laptop that runs the app also runs FFmpeg for rendering. A deployed app
 without a renderer can review and approve, but cannot produce a clip.
 
+### Safe preflight (no network, no writes)
+
+Run these before any deployment review. They print no secret values:
+
+```bash
+cd ai-podcast-clipper-frontend
+node scripts/check-integrations.mjs   # presence/format only
+npm run release:preflight             # explicit local/external gates, JSON
+npm run eval:report -- --json         # evaluation readiness
+npm run eval:labels                   # real reviewed labels validation
+```
+
+`release:preflight` exits 0 when no local structural blocker exists. External
+blockers (`migration-rehearsal`, `budget-observation`, `b2-isolated-test`,
+`gemini`, `twitch`, `inngest`, `stripe`, `modal-worker`,
+`evaluation-real-labels`, `deployment`) remain explicit and need operator
+credentials or authorization. It never calls a provider, the database or S3.
+
 ---
 
 ## 1. Configuration
@@ -40,12 +58,18 @@ without a renderer can review and approve, but cannot produce a clip.
 3. Budget values that are policy, not preference:
    - `MODAL_MONTHLY_CAP_USD` can be lowered, never raised above 24.
    - `MODAL_PROTECTED_RESERVE_USD` defaults to 6 and cannot be lowered.
+   - `MODAL_PROJECT_CEILING_USD` defaults to 22 and cannot be raised above 22.
    - `MODAL_CREDIT_PERIOD_START` must be the exact UTC start of the current
-     Modal included-credit period. Unset pauses the ledger on purpose.
+     Modal included-credit period. The approved anchor is
+     `2026-12-01T00:00:00Z`; a different value blocks the preflight.
    - `MODAL_DASHBOARD_REMAINING_USD` plus `MODAL_DASHBOARD_BALANCE_OBSERVED_AT`
-     must be re-read within 30 minutes of any dispatch.
+     must be re-read within 30 minutes of any dispatch. The dispatch gate now
+     refuses a missing, unparseable or stale observation before reading the
+     ledger or consuming an approval.
 4. Leave `WORKER_PIPELINE_READY` unset until `/api/health` reports a measured
    ready pipeline. It is an attestation, not a switch.
+5. Keep the public signup closed (`SIGNUP_ENABLED=false`) unless an invite code
+   is configured. The operator-only install has no public signup.
 
 ---
 
@@ -58,6 +82,12 @@ cd ai-podcast-clipper-frontend
 npx prisma migrate status     # expect: up to date, 0001_phase0_pipeline applied
 npx prisma generate
 ```
+
+Migration order is `0000_base_schema` then `0001_phase0_pipeline`. Verify the
+starting production schema read-only on an isolated branch first; the exact
+baseline rules are in `prisma/migrations/README.md`. Do not run `migrate resolve`
+or `migrate deploy` against production without an approved snapshot/branch
+rehearsal and an explicit deployment window.
 
 To apply a *future* migration:
 
@@ -102,6 +132,10 @@ Cloud:
    app, and the Inngest dashboard lists `scan-source`, `scan-chunk`,
    `draft-chunk`, `finalize-source`, `reconcile-chunks`.
 
+Event payloads are validated by `src/inngest/event-schemas.ts`. Malformed
+events fail before any database or worker call. Each function uses bounded
+retries, concurrency 1, and database compare-and-set for duplicate delivery.
+
 The reconciliation cron (`*/5 * * * *`) is what recovers a chunk whose event was
 lost; without a running Inngest there is no recovery.
 
@@ -111,14 +145,17 @@ lost; without a running Inngest there is no recovery.
 
 1. The bucket must be **private**. Nothing in the app makes an object public;
    playback and download use short-lived presigned URLs.
-2. CORS must allow the browser's presigned PUT for direct uploads:
+2. Use a dedicated application key scoped to the bucket. Never test against the
+   production bucket: isolated verification needs a separate test bucket and
+   key, which is currently not configured and requires explicit authorization.
+3. CORS must allow the browser's presigned PUT for direct uploads:
 
    ```bash
    node ai-podcast-clipper-frontend/scripts/b2-cors-apply.mjs
    node ai-podcast-clipper-frontend/scripts/cors-check.mjs
    ```
 
-3. Verify connectivity and the existing fixture objects (read-only):
+4. Verify connectivity and the existing fixture objects (read-only):
 
    ```bash
    cd ai-podcast-clipper-frontend && npm run fixture:verify
@@ -139,6 +176,11 @@ cd ai-podcast-clipper-backend
 Then set `WORKER_GATEWAY=http`, `WORKER_URL` and `WORKER_TOKEN` in `.env.local`.
 The worker's `/v1/health` route is CPU-served: a 200 means the service is alive,
 not that the GPU can transcribe. `/api/health` reports those separately.
+
+Before any GPU dispatch, re-read the Modal dashboard balance and record both
+`MODAL_DASHBOARD_REMAINING_USD` and `MODAL_DASHBOARD_BALANCE_OBSERVED_AT`. A
+stale or missing observation blocks the gate. Do not refresh or invent the
+balance from a script, and do not reuse a consumed approval.
 
 ---
 
@@ -167,14 +209,37 @@ Then, as the operator:
 3. Approve one candidate and render it.
 4. Download the clip from the dashboard.
 
+Operator acceptance checks: protected routes redirect when signed out; an
+invalid login is refused; upload validation rejects bad type/size and requires
+rights confirmation; a failed upload leaves no READY source; review edit,
+approve, reject and retry work; the usage page shows the anchor, measured vs
+reserved vs committed spend and all blocker reasons; `/api/health` never leaks
+credentials or hosts to a signed-out caller.
+
 ---
 
-## 8. Rollback
+## 8. Monitoring and logging
+
+- `/api/health` is the liveness/readiness probe. Signed-out callers receive only
+  `status`, `ready` and `checkedAt`; signed-in operators receive per-dependency
+  checks and blockers. Degraded responses are logged by the app without host
+  names or secrets.
+- Application logs go through `src/lib/pipeline/log.ts`. Presigned URL queries,
+  bearer tokens, connection strings, access keys and long opaque blobs are
+  redacted before writing. Storage errors returned to clients pass through
+  `src/server/storage-errors.ts`.
+- A degraded health response returns HTTP 503 so uptime monitoring fails loudly.
+- No external error-monitoring service is configured; confirm the host's log
+  retention before production use.
+
+---
+
+## 9. Rollback
 
 | Change | Rollback |
 |---|---|
 | App code | redeploy the previous build; no schema change is required by app code |
-| Migration | forward-only: Neon point-in-time restore (the branch keeps a 6 h history by default) |
+| Migration | forward-only: restore the pre-apply Neon snapshot/branch; never run reverse SQL by hand |
 | Worker | redeploy the previous Modal image; `WORKER_GATEWAY=disabled` stops all dispatch immediately |
 | Spend | set `MODAL_MONTHLY_CAP_USD` to the current committed amount: the gate refuses anything above it |
 
@@ -183,11 +248,17 @@ operation without touching stored work.
 
 ---
 
-## 9. What has not been verified
+## 10. What has not been verified
 
 - No deployment of this app has run end to end.
+- The production-schema migration rehearsal against a real Neon branch has not
+  run; only disposable PostgreSQL 16 fixture rehearsals passed.
 - The Modal worker image was built and deployed earlier (build `33bddef`), but
   its pipeline reports every stage false, so a chunk cannot complete until a GPU
   run is measured and attested.
+- No real isolated B2 upload/playback test has run; storage lifecycle was
+  verified with fake S3 and real local PostgreSQL.
+- No live Gemini draft, Twitch request, Stripe transaction, production Inngest
+  workflow or real Twitch chat fetch has run.
 - No real captioned clip has been rendered (Anton font, O-03).
-- No live Gemini draft and no live Twitch chat fetch have run.
+- No real reviewed evaluation URLs or candidate labels have been supplied.

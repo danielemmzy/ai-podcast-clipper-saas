@@ -55,8 +55,59 @@ labels is never scored for precision or recall. The report prints
 `insufficient real-world reviewed examples` until at least one real source has
 human-reviewed labels.
 
+## Real reviewed candidate labels (`reviewed-labels.json`)
+`fixtures/reviewed-labels.json` is the separate store for human labels on real
+reviewed candidates. It never mixes with `tests/fixtures/eval-synthetic.json`.
+
+Each label records:
+
+```json
+{
+  "id": "label-1",
+  "sourceRef": "slot:1",
+  "candidateId": "cand-...",
+  "label": "accepted",
+  "reason": "Self-contained story with a clear payoff.",
+  "category": "podcast",
+  "reviewedBy": "operator",
+  "reviewedAt": "2026-12-19T00:00:00Z"
+}
+```
+
+- `sourceRef`: the slot reference (`slot:<id>`), source id, or source URL.
+- `candidateId`: the candidate row id from the review page.
+- `label`: `accepted` or `rejected`.
+- `reason`: one line explaining the decision.
+- `category`: optional; use the slot's category.
+- `reviewedBy` / `reviewedAt`: required provenance.
+
+Validate, import and export with local files only:
+
+```bash
+cd ai-podcast-clipper-frontend
+npm run eval:labels                         # validate fixtures/reviewed-labels.json
+npm run eval:labels -- --validate path.json
+npm run eval:labels -- --import incoming.json            # dry run
+npm run eval:labels -- --import incoming.json --apply    # merge into --out
+npm run eval:labels -- --export backup.json --apply      # normalised copy
+npm run eval:report                         # includes real label summary
+npm run eval:report -- --json
+```
+
+Rules enforced by `eval:labels` and `eval:report`:
+
+- a file must have `"kind": "real-reviewed-labels"`;
+- synthetic fixtures or `"synthetic": true` are refused;
+- reason, reviewedBy, reviewedAt, label and candidate id are required;
+- duplicate label ids and duplicate `(sourceRef, candidateId)` pairs are refused;
+- an import is all-or-nothing: no partial merge and no silent overwrite;
+- the report shows real labels, missing labels, runnable/deferred slots and
+  separately counted synthetic examples. With zero real labels it reports
+  `insufficient-real-world-reviewed-examples` and no precision or recall score.
+
 ## Synthetic data stays separate
 
 `tests/fixtures/eval-synthetic.json` is marked `"synthetic": true`. It exists
 only to test the matching maths and must never be copied into
-`fixtures/sources.json` or reported as real-world quality evidence.
+`fixtures/sources.json` or `fixtures/reviewed-labels.json` or reported as
+real-world quality evidence.

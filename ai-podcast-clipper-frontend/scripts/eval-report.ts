@@ -17,7 +17,7 @@
  * 4 database, 5 usage.
  */
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { PrismaClient } from "@prisma/client";
@@ -36,6 +36,15 @@ import type {
   EvalSourceFacts,
   EvalSourceResult,
 } from "../src/lib/pipeline/eval.ts";
+import {
+  summariseReviewedLabels,
+  validateReviewedLabels,
+} from "../src/lib/pipeline/eval-labels.ts";
+import type {
+  ReviewedLabelSummary,
+  ReviewedLabelsFile,
+  ReviewedLabelsProblem,
+} from "../src/lib/pipeline/eval-labels.ts";
 import { parseSourceUrl } from "../src/lib/sources/url.ts";
 
 const EXIT_OK = 0;
@@ -59,6 +68,7 @@ interface Options {
   score: boolean;
   json: boolean;
   sheetPath: string;
+  labelsPath: string;
   ceilingUsd: number;
 }
 
@@ -66,6 +76,7 @@ function parseArgs(argv: string[]): Options {
   let score = false;
   let json = false;
   let sheetPath = resolve(process.cwd(), "fixtures/sources.json");
+  let labelsPath = resolve(process.cwd(), "fixtures/reviewed-labels.json");
   let ceilingUsd = DEFAULT_CEILING_USD;
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -77,6 +88,11 @@ function parseArgs(argv: string[]): Options {
       if (next === undefined) throw new Error("--sheet needs a path");
       sheetPath = resolve(process.cwd(), next);
       index += 1;
+    } else if (arg === "--labels") {
+      const next = argv[index + 1];
+      if (next === undefined) throw new Error("--labels needs a path");
+      labelsPath = resolve(process.cwd(), next);
+      index += 1;
     } else if (arg.startsWith("--ceiling-usd=")) {
       ceilingUsd = Number(arg.slice("--ceiling-usd=".length));
       if (!Number.isFinite(ceilingUsd) || ceilingUsd <= 0) {
@@ -84,10 +100,11 @@ function parseArgs(argv: string[]): Options {
       }
     } else if (arg === "--help" || arg === "-h") {
       console.log(
-        "eval:report [--score] [--json] [--sheet <path>] [--ceiling-usd=<n>]",
+        "eval:report [--score] [--json] [--sheet <path>] [--labels <path>] [--ceiling-usd=<n>]",
       );
       console.log("  default: validate the sheet and show the plan");
       console.log("  --score: also score every source the sheet names");
+      console.log("  --labels: real reviewed candidate labels file (default fixtures/reviewed-labels.json)");
       console.log("  read-only: never dispatches, never renders, never writes");
       process.exit(EXIT_OK);
     } else {
@@ -95,7 +112,100 @@ function parseArgs(argv: string[]): Options {
     }
   }
 
-  return { score, json, sheetPath, ceilingUsd };
+  return { score, json, sheetPath, labelsPath, ceilingUsd };
+}
+
+interface LabelsReport {
+  present: boolean;
+  ok: boolean;
+  problems: ReviewedLabelsProblem[];
+  file: ReviewedLabelsFile | null;
+  summary: ReviewedLabelSummary;
+}
+
+function loadLabels(path: string): LabelsReport {
+  const empty = summariseReviewedLabels([]);
+  if (!existsSync(path)) {
+    return {
+      present: false,
+      ok: true,
+      problems: [],
+      file: null,
+      summary: empty,
+    };
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(path, "utf8")) as unknown;
+  } catch {
+    return {
+      present: true,
+      ok: false,
+      problems: [
+        {
+          index: null,
+          code: "INVALID_FILE",
+          message: "labels file is not valid JSON",
+        },
+      ],
+      file: null,
+      summary: empty,
+    };
+  }
+  const verdict = validateReviewedLabels(raw);
+  return {
+    present: true,
+    ok: verdict.ok,
+    problems: verdict.problems,
+    file: verdict.file,
+    summary: summariseReviewedLabels(verdict.file?.labels ?? []),
+  };
+}
+
+interface SyntheticReport {
+  present: boolean;
+  highlights: number;
+  candidates: number;
+  synthetic: true;
+  excludedFromRealMetrics: true;
+}
+
+function loadSynthetic(): SyntheticReport {
+  const path = resolve(
+    process.cwd(),
+    "tests/fixtures/eval-synthetic.json",
+  );
+  if (!existsSync(path)) {
+    return {
+      present: false,
+      highlights: 0,
+      candidates: 0,
+      synthetic: true,
+      excludedFromRealMetrics: true,
+    };
+  }
+  try {
+    const raw = JSON.parse(readFileSync(path, "utf8")) as {
+      synthetic?: unknown;
+      slot?: { reviewedHighlights?: unknown[] };
+      candidates?: unknown[];
+    };
+    return {
+      present: raw.synthetic === true,
+      highlights: raw.slot?.reviewedHighlights?.length ?? 0,
+      candidates: raw.candidates?.length ?? 0,
+      synthetic: true,
+      excludedFromRealMetrics: true,
+    };
+  } catch {
+    return {
+      present: true,
+      highlights: 0,
+      candidates: 0,
+      synthetic: true,
+      excludedFromRealMetrics: true,
+    };
+  }
 }
 
 function loadSheet(path: string) {
@@ -230,11 +340,60 @@ function printPlan(plan: ReturnType<typeof planEvalRun>): void {
   }
 }
 
+function realLabelsJson(
+  report: LabelsReport,
+  synthetic: SyntheticReport,
+  qualityEvidence: string,
+) {
+  return {
+    realReviewedExamples: {
+      present: report.present,
+      valid: report.ok,
+      labelCount: report.summary.total,
+      accepted: report.summary.accepted,
+      rejected: report.summary.rejected,
+      acceptanceRate: report.summary.acceptanceRate,
+      provenanceComplete: report.summary.provenanceComplete,
+      byCategory: report.summary.byCategory,
+      problems: report.problems,
+      qualityEvidence,
+    },
+    syntheticExamples: synthetic,
+  };
+}
+
+function printRealLabels(
+  report: LabelsReport,
+  synthetic: SyntheticReport,
+): void {
+  console.log(
+    `real reviewed candidate labels: ${report.summary.total} ` +
+      `(accepted ${report.summary.accepted}, rejected ${report.summary.rejected})`,
+  );
+  console.log(
+    `  candidate acceptance rate: ${
+      report.summary.acceptanceRate === null
+        ? "n/a (no real labels yet)"
+        : `${Math.round(report.summary.acceptanceRate * 100)}%`
+    } · provenance complete: ${report.summary.provenanceComplete}`,
+  );
+  for (const problem of report.problems) {
+    console.log(
+      `  labels problem: ${problem.index === null ? "-" : `label ${problem.index}`} ${problem.code} — ${problem.message}`,
+    );
+  }
+  console.log(
+    `  synthetic examples (excluded from real metrics): ${synthetic.highlights} highlight(s), ${synthetic.candidates} candidate(s)`,
+  );
+}
+
 async function main(): Promise<number> {
   const options = parseArgs(process.argv.slice(2));
   const sheet = loadSheet(options.sheetPath);
   const plan = planEvalRun(sheet);
   const verdict = validateEvalSheet(sheet);
+  const labels = loadLabels(options.labelsPath);
+  const synthetic = loadSynthetic();
 
   const labelledSlotList = sheet.slots.filter(
     (slot) => (slot.reviewedHighlights?.length ?? 0) > 0,
@@ -247,10 +406,11 @@ async function main(): Promise<number> {
   const missingProvenanceSlots = labelledSlotList
     .filter((slot) => slot.reviewedBy === undefined || slot.reviewedAt === undefined)
     .map((slot) => slot.id);
-  const qualityEvidence =
-    labelledSlots === 0
-      ? "insufficient-real-world-reviewed-examples"
-      : "reviewed-labels-present";
+  const hasRealReviewedEvidence =
+    labelledSlots > 0 || (labels.ok && labels.summary.total > 0);
+  const qualityEvidence = hasRealReviewedEvidence
+    ? "real-reviewed-evidence-present"
+    : "insufficient-real-world-reviewed-examples";
 
   if (!options.score) {
     if (options.json) {
@@ -269,6 +429,7 @@ async function main(): Promise<number> {
               missingProvenanceSlots,
               qualityEvidence,
             },
+            ...realLabelsJson(labels, synthetic, qualityEvidence),
           },
           null,
           2,
@@ -292,14 +453,24 @@ async function main(): Promise<number> {
           `  labels without reviewedBy/reviewedAt provenance: slots ${missingProvenanceSlots.join(", ")}`,
         );
       }
-      if (labelledSlots === 0) {
+      printRealLabels(labels, synthetic);
+      if (!hasRealReviewedEvidence) {
         console.log(
           "real-world quality: insufficient real-world reviewed examples; no precision or recall score is reported",
+        );
+      } else {
+        console.log(
+          "real-world quality: reviewed evidence present; small samples are directional and are not a benchmark",
         );
       }
       console.log(`sheet valid: ${verdict.ok}`);
     }
-    return verdict.ok ? EXIT_OK : EXIT_SHEET;
+    return verdict.ok && labels.ok ? EXIT_OK : EXIT_SHEET;
+  }
+
+  if (!labels.ok) {
+    printRealLabels(labels, synthetic);
+    return EXIT_SHEET;
   }
 
   requireEnv("DATABASE_URL");
@@ -322,6 +493,10 @@ async function main(): Promise<number> {
     const labelledResults = summary.results.filter(
       (result) => result.reviewed?.labelled === true,
     ).length;
+    const scoreQualityEvidence =
+      labelledResults > 0 || labels.summary.total > 0
+        ? "real-reviewed-evidence-present"
+        : "insufficient-real-world-reviewed-examples";
 
     if (options.json) {
       console.log(
@@ -334,11 +509,9 @@ async function main(): Promise<number> {
               unlabelledSources: summary.results.length - labelledResults,
               missingLabelSlots,
               missingProvenanceSlots,
-              qualityEvidence:
-                labelledResults === 0
-                  ? "insufficient-real-world-reviewed-examples"
-                  : "reviewed-labels-present",
+              qualityEvidence: scoreQualityEvidence,
             },
+            ...realLabelsJson(labels, synthetic, scoreQualityEvidence),
           },
           null,
           2,
@@ -365,7 +538,8 @@ async function main(): Promise<number> {
           `  labels without reviewedBy/reviewedAt provenance: slots ${missingProvenanceSlots.join(", ")}`,
         );
       }
-      if (labelledResults === 0) {
+      printRealLabels(labels, synthetic);
+      if (labelledResults === 0 && labels.summary.total === 0) {
         console.log(
           "real-world quality: insufficient real-world reviewed examples; no precision or recall score is reported",
         );

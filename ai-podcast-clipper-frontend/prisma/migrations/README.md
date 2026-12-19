@@ -78,6 +78,30 @@ requires explicit operator authorization and may change production
 infrastructure. Do not describe the fixture rehearsal above as production
 validation.
 
+### Live read-only Neon inspection — 2026-12-19
+
+Checked with the installed Neon CLI/API in read-only mode (no branch, snapshot,
+restore, compute or write was created):
+
+- Project `lingering-bird-33477939` (`ai-podcast-clipper`), PostgreSQL 18,
+  region `aws-us-east-1`, plan `free_v3`, branch limit 10.
+- Only branch: `br-tiny-breeze-bbu61plm` (`production`, primary/default,
+  protected `false`), state `archived` since `2026-12-17T05:52:52Z`, logical
+  size `32,948,224` bytes, history retention 21,600 s (6 h).
+- No snapshots (`/snapshots` returned an empty list) and no backup schedule
+  (`/branches/.../backup_schedule` returned an empty schedule).
+- One compute endpoint `ep-holy-sunset-bbyy9ha6`, currently idle/suspended with
+  a read-write role; the branch auto-unarchived on the previous read-only
+  `SELECT 1` and re-archived afterwards, so any connection can briefly wake the
+  production branch.
+- Creating a disposable branch from `production` is possible within the branch
+  limit and does not write production data, but it may unarchive/attach the
+  production branch and needs explicit operator approval. Proposed operation:
+  `POST /projects/lingering-bird-33477939/branches` with
+  `{"branch":{"parent_id":"br-tiny-breeze-bbu61plm","name":"migration-rehearsal-2026-12-19"}}`
+  (plus `suspend_timeout_seconds` to limit wake time). No branch was created;
+  approval is pending.
+
 ## Rules
 
 1. **Never run `prisma db push` against production.** It is not a migration:

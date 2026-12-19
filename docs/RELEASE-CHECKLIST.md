@@ -1,6 +1,6 @@
 # Release candidate 1 — checklist and rollback
 
-**Last updated:** 2026-12-18
+**Last updated:** 2026-12-19
 **Scope:** operator-only AI Podcast Clipper. No public signup, no billing UI.
 
 This checklist separates three different states. Do not treat one as another.
@@ -45,22 +45,31 @@ node scripts/check-integrations.mjs
 #   node scripts/browser-release-qa.mjs
 ```
 
-Verified on 2026-12-18:
+Verified on 2026-12-19 (latest session) and retaining 2026-12-18 checks:
 
-- Unit/integration suite: **1,449 tests, 1,448 passed, 0 failed, 1 skipped**
+- Unit/integration suite: **1,494 tests, 1,493 passed, 0 failed, 1 skipped**
   (PostgreSQL integration file skipped when `TEST_DATABASE_URL` is unset).
 - Real PostgreSQL suite on a disposable PostgreSQL 16 container: **17 passed,
   0 failed**. Includes the upload begin/confirm lifecycle, concurrent
-  confirmation, idempotent measured Modal spend and Stripe replay.
+  confirmation, idempotent measured Modal spend, budget lock and Stripe replay.
+  The container was removed after the run.
 - Type check: exit 0. Lint: exit 0 with the same 3 pre-existing warnings.
-  Production build: exit 0 (one transient Windows build-worker failure was
-  retried; the retry completed with exit 0).
+  Production build: exit 0.
 - Operator simulation with real FFmpeg: exit 0, 2 candidates, 1080×1920,
   30.5 s clip, all 11 resilience checks true. Uses the explicit Impact font
   fallback; Anton is not installed.
 - Evaluation report: exit 0, `sheet valid: true`, 0 runnable, 0 deferred,
-  0 slots with reviewed labels, 9 missing label slots listed by id/category,
-  and explicit insufficient real-world evidence message.
+  0 slots with reviewed highlights, 0 real candidate labels, 9 missing label
+  slots listed by id/category, synthetic fixture counted separately and
+  excluded, and explicit insufficient real-world evidence message.
+- `npm run eval:labels`: exit 0, template valid, 0 real labels.
+- `npm run release:preflight`: exit 0 with no local structural blockers and
+  explicit external blockers (migration rehearsal, fresh balance, isolated B2,
+  Gemini, Twitch, Inngest cloud, Stripe, Modal dispatch, real labels,
+  deployment). Prints no secret values.
+- Migration fixture test suite: 18 passed, 0 failed. Authenticated Chrome QA was
+  not repeated this session because no UI component changed; the previous
+  mobile/desktop QA evidence remains valid for the reviewed UI.
 - **Authenticated browser QA** on local seeded data with fake local storage and
   fake local Inngest, at **390×844 mobile** and **1440×900 desktop**:
   protected-route redirect, invalid login, valid login, session persistence,
@@ -85,6 +94,33 @@ Verified on 2026-12-18:
   repeated deploy no-op, clean `migrate status`, clean `migrate diff`, and a
   wrong-order failure (`P3018`, `relation "Post" already exists`). This is a
   fixture rehearsal, **not** a production-schema snapshot.
+- **Neon read-only inspection** on 2026-12-19: project
+  `lingering-bird-33477939`, plan `free_v3`, only branch
+  `br-tiny-breeze-bbu61plm` (`production`, archived since 2026-12-17),
+  logical size ~32.9 MB, no snapshots, no backup schedule, one suspended
+  read-write endpoint. No branch/snapshot/restore was created. Proposed
+  disposable branch operation is recorded in `prisma/migrations/README.md` and
+  awaits explicit approval.
+- **Budget dispatch gate hardening**: normal Inngest dispatch now passes the
+  balance observation time and the project ceiling. A missing, unparseable or
+  >30-minute-old balance blocks dispatch before ledger read/approval consume;
+  the $22 ceiling is enforced even when the dashboard balance is larger.
+- **Gemini client hardening**: per-request 60 s timeout with abort, provider
+  error detail redacts API keys/credential shapes, no automatic retry, key
+  format validation; consent/key gates verified to make zero network calls.
+- **Twitch contract tests**: 12 deterministic mocked tests cover valid/missing/
+  private/subscriber/DRM/rate-limited/outage/timeout/malformed VOD responses and
+  chat replay unavailability.
+- **Inngest contracts**: event payload schemas extracted and tested; function
+  definitions, retries, concurrency, cron and gate wiring checked.
+- **Evaluation labels workflow**: `fixtures/reviewed-labels.json` +
+  `src/lib/pipeline/eval-labels.ts` + `scripts/eval-labels.ts` support
+  sourceRef/candidateId/label/reason/category/provenance, duplicate detection,
+  validation, deterministic export/import and real-vs-synthetic separation.
+- **Storage error/lifecycle unit tests**: added 6 deterministic tests for
+  upload begin/redaction alongside the real PostgreSQL lifecycle suite.
+- **Release preflight** (`scripts/release-preflight.mjs`): read-only local gate
+  report with no network calls and no secret output.
 
 Defects fixed in this session:
 
@@ -101,11 +137,14 @@ Defects fixed in this session:
 
 Known local gaps:
 
-- Real private-storage upload against an isolated B2 bucket was not run.
+- Real private-storage upload against an isolated B2 bucket was not run; no
+  isolated B2 test bucket/key variables are configured. The production bucket
+  was not contacted or modified.
 - Production-schema migration rehearsal against an actual production
-  backup/branch was not run.
+  backup/branch was not run; the only branch is archived and has no snapshot.
 - No real Gemini call, Twitch request, Modal GPU dispatch or Stripe live
   transaction was run.
+- No real reviewed evaluation URLs or candidate labels have been supplied.
 - Keyboard testing covered the upload dropzone and account menu; it was not a
   full screen-reader audit.
 
@@ -116,13 +155,17 @@ Confirm each item in the target environment before release:
 - **Neon / PostgreSQL**: production `DATABASE_URL` and `DATABASE_URL_UNPOOLED`;
   a disposable branch or verified backup created from the current production
   schema; read-only verification of `_prisma_migrations` and existing tables;
-  `prisma migrate status` clean after the approved migration. On 2026-12-18 the
+  `prisma migrate status` clean after the approved migration. On 2026-12-19 the
   Neon project listed only the `production` branch
-  (`br-tiny-breeze-bbu61plm`, state `archived`). No branch or snapshot was
-  created.
+  (`br-tiny-breeze-bbu61plm`, state `archived`), with no snapshots and no
+  backup schedule. No branch or snapshot was created. Creating a branch from
+  the archived production branch can briefly wake production and needs explicit
+  approval; proposed name `migration-rehearsal-2026-12-19`.
 - **Backblaze B2**: private bucket, application key scoped to it, CORS for
   direct uploads, lifecycle/retention policy for temp and source objects.
   Confirm upload HEAD verification and signed playback against the real bucket.
+  Isolated verification needs separate test-bucket credentials; none are
+  configured and the production bucket must not be used for tests.
 - **Modal worker**: worker image deployed from the reviewed backend revision,
   health endpoint reachable with its token, current month dashboard balance
   observed fresh (not stale), budget anchor `2026-12-01T00:00:00Z`, `$30`
@@ -145,8 +188,9 @@ Confirm each item in the target environment before release:
   Until then captioned render refuses, or an explicit fallback is configured for
   local simulation only.
 - **Evaluation inputs**: eight operator-approved real source URLs and
-  human-reviewed highlight labels with `reviewedBy`/`reviewedAt` provenance.
-  See `ai-podcast-clipper-frontend/fixtures/README.md`. Synthetic fixtures are
+  human-reviewed highlight/candidate labels with `reviewedBy`/`reviewedAt`
+  provenance (`fixtures/reviewed-labels.json`). See
+  `ai-podcast-clipper-frontend/fixtures/README.md`. Synthetic fixtures are
   test math only and must never be reported as content quality.
 - **Health checks**: `/api/health` distinguishes database, storage, worker,
   Inngest and pipeline readiness. Local browser QA confirmed the public response

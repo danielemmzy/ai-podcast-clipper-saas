@@ -1,5 +1,114 @@
 # AI Podcast Clipper — next-session handoff
 
+## 0E. Final external validation push — 2026-12-19
+
+Started from commit `cba819d` on `main`. The dirty pre-existing
+`ai-podcast-clipper-backend/asd` gitlink was preserved untouched. No push, no
+deploy, no Neon branch, no B2 write, no GPU dispatch, no live Gemini/Twitch/
+Stripe call, no production Inngest event, no budget change and no secret was
+printed. All changes in this session are local commits on `main`.
+
+**Implemented in this session:**
+
+- **Modal budget gate hardening** (`src/server/modal-gate.ts`,
+  `src/lib/pipeline/billing.ts`, `src/lib/pipeline/modal-ledger.ts`,
+  `src/inngest/scan-chunk.ts`, `src/server/evidence-run.ts`,
+  `src/lib/pipeline/evidence-dispatch.ts`, `src/env.js`, `.env.example`).
+  The real dispatch gate now enforces the $22 project ceiling and refuses a
+  missing, unparseable or >30-minute-old dashboard balance observation *before*
+  reading the ledger or touching an approval. New refusal codes
+  `dashboard-balance-unobserved` and `dashboard-balance-stale`; policy remains
+  $30 credits / $24 hard cap / $6 reserve / $22 project ceiling / anchor
+  `2026-12-01T00:00:00Z`. Tests cover stale/missing balance, over-cap and
+  ceiling enforcement; the atomic ledger and idempotent measured spend tests
+  remain green.
+- **Gemini client hardening** (`src/lib/pipeline/discovery.ts`). Per-request
+  60 s timeout with abort + caller signal, API-key format validation, provider
+  error detail redaction, no automatic retry and no paid-model fallback.
+  Consent/key gates are tested to make zero network calls.
+- **Twitch contract coverage** (`src/lib/sources/ytdlp.ts`,
+  `tests/sources/twitch-provider-contract.test.ts`). Rate-limit yt-dlp
+  failures map to `SourceRejectedError`, not a generic crash. 12 deterministic
+  mocked tests cover valid public VOD, invalid URL, missing/private/auth/DRM,
+  rate limit, outage, timeout, malformed output and chat replay failures;
+  GQL Client-ID errors are classified without any live request.
+- **Inngest contracts** (`src/inngest/event-schemas.ts` and the four workflow
+  modules). Zod payload schemas validate events before DB/worker work, wired
+  into `scan-source`, `scan-chunk`, `draft-chunk`, `finalize-source`.
+  `tests/inngest/workflows.test.ts` checks schemas, retries, concurrency,
+  cancellation, reconciliation cron and gate wiring.
+- **Storage unit coverage** (`tests/server/storage-errors.test.ts`). Six mocked
+  tests for credential/signed-URL redaction and the upload begin lifecycle.
+- **Evaluation real-label workflow** (`src/lib/pipeline/eval-labels.ts`,
+  `scripts/eval-labels.ts`, `fixtures/reviewed-labels.json`,
+  `scripts/eval-report.ts`, `tests/pipeline/eval-labels.test.ts`,
+  `fixtures/README.md`). Real reviewed labels have a strict schema and separate
+  kind, reject synthetic data, detect duplicate ids and `(sourceRef,candidateId)`
+  pairs, validate provenance/reason/date and support deterministic export and
+  all-or-nothing import via `npm run eval:labels`. `eval:report` distinguishes
+  real labels, missing slot labels, runnable/deferred slots and synthetic
+  examples; with zero real labels it reports insufficient evidence and no
+  precision/recall score.
+- **Release preflight** (`scripts/release-preflight.mjs`,
+  `package.json`). Read-only local check: env ignore, migrations present,
+  budget policy/anchor, synthetic separation, ops surface; exits 0 with clear
+  external blockers and prints no secrets. `npm run release:preflight`.
+- **Docs** (`docs/DEPLOYMENT.md`, `docs/RELEASE-CHECKLIST.md`,
+  `prisma/migrations/README.md`, `fixtures/README.md`). Added live Neon
+  read-only evidence, gate/preflight commands, monitoring/redaction,
+  rollback, operator acceptance checks and the current verified counts.
+
+**Verified in this session:**
+
+- `npm test`: **1,494 tests, 1,493 passed, 0 failed, 1 skipped** (PostgreSQL
+  skipped without `TEST_DATABASE_URL`). Exit 0.
+- Real PostgreSQL 16 suite on a disposable Docker container: **17 passed,
+  0 failed**, exit 0. Container removed afterwards.
+- `npx tsc --noEmit`: exit 0. `npm run lint`: exit 0 (3 pre-existing unused
+  warnings). `npm run build`: exit 0.
+- `npm run simulate:operator` with explicit Impact fallback: exit 0, 2
+  candidates, 1080×1920, 30.5 s clip, all 11 resilience checks true.
+- `npm run eval:report`: exit 0; 0 runnable, 0 deferred, 0 real candidate
+  labels, 9 missing label slots, synthetic 2 highlights/5 candidates excluded,
+  `insufficient-real-world-reviewed-examples`. `npm run eval:labels`: exit 0,
+  valid empty template.
+- `npm run release:preflight`: exit 0, `ok: true`, no local blockers, external
+  blockers listed explicitly.
+- Migration fixture test file: 18 passed, 0 failed. The full suite includes it.
+- Browser QA was not repeated because no UI component changed this session;
+  the 2026-12-18 390×844 and 1440×900 Chrome QA remains the latest UI evidence.
+
+**Neon inspection (read-only, 2026-12-19):** project `lingering-bird-33477939`,
+PostgreSQL 18, plan `free_v3`, branch limit 10. Only branch
+`br-tiny-breeze-bbu61plm` (`production`, archived since 2026-12-17T05:52:52Z),
+logical size ~32.9 MB, history retention 6 h. No snapshots; no backup schedule.
+One suspended read-write endpoint `ep-holy-sunset-bbyy9ha6`; prior `SELECT 1`
+briefly unarchived the branch and it re-archived afterwards. No branch,
+snapshot or restore was created.
+
+**Explicit Neon approval request (not yet approved):** create a disposable
+branch from `production` for the real production-schema migration rehearsal.
+Exact operation:
+`POST /projects/lingering-bird-33477939/branches` with body
+`{"branch":{"parent_id":"br-tiny-breeze-bbu61plm","name":"migration-rehearsal-2026-12-19"}}`
+(or `neon branches create --project-id lingering-bird-33477939 --parent br-tiny-breeze-bbu61plm --name migration-rehearsal-2026-12-19 --no-secrets`).
+Effect: copies the branch's current data/schema (~33 MB logical) to a new
+branch, same free project (well within 10-branch limit/1 GB); no production
+data or schema writes; may briefly wake/attach production compute. Cost:
+expected within the free plan, negligible compute while active; suspend timeout
+should be set. Cleanup: delete the disposable branch after evidence collection
+(`DELETE /projects/lingering-bird-33477939/branches/<new-id>`), which also
+needs approval unless included with this request.
+
+**Still blocked or unverified:** real Neon production-schema snapshot rehearsal
+(awaiting approval above); isolated B2 upload/playback (no dedicated test bucket
+or key; production bucket untouched); live Gemini (missing consent/key in
+`.env.local`); live Twitch (missing Client-ID; no live requests); Modal GPU
+dispatch (`WORKER_PIPELINE_READY` unset, balance observation stale, O-06
+approval consumed); Inngest cloud (dev mode only, no event key; no production
+event sent); Stripe live (placeholders); deployment and GitHub push; real
+reviewed evaluation URLs/labels; full screen-reader audit.
+
 ## 0D. Release validation and integration readiness — 2026-12-18
 
 Started from `94011e3` on `main`. The pre-existing dirty

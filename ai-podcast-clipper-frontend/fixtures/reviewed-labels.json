@@ -1,0 +1,5 @@
+{
+  "kind": "real-reviewed-labels",
+  "note": "Operator-supplied candidate labels for real reviewed sources only. Synthetic test fixtures never belong here. See fixtures/README.md.",
+  "labels": []
+}
