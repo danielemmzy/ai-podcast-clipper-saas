@@ -17,6 +17,7 @@
 
 import { HeadBucketCommand } from "@aws-sdk/client-s3";
 
+import { resolveInngestHealthConfig } from "~/lib/pipeline/inngest-config";
 import {
   workerEnvFromProcess,
   resolveWorkerConfig,
@@ -70,13 +71,11 @@ function workerProbe(): HealthProbeDeps["worker"] {
 }
 
 function inngestConfig(): HealthProbeDeps["inngest"] {
-  if ((process.env.INNGEST_DEV ?? "").trim() !== "") {
-    return { configured: true, mode: "dev" };
-  }
-  if ((process.env.INNGEST_EVENT_KEY ?? "").trim() !== "") {
-    return { configured: true, mode: "cloud" };
-  }
-  return { configured: false, mode: "unset" };
+  return resolveInngestHealthConfig({
+    dev: process.env.INNGEST_DEV,
+    eventKey: process.env.INNGEST_EVENT_KEY,
+    signingKey: process.env.INNGEST_SIGNING_KEY,
+  });
 }
 
 export async function GET(): Promise<Response> {

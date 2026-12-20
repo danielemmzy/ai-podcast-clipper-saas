@@ -152,6 +152,21 @@ describe("probeHealth", () => {
     assert.deepEqual(report.summary.blockers, ["inngest"]);
   });
 
+  it("names missing Inngest variables when cloud configuration is incomplete", async () => {
+    const report = await probeHealth(
+      deps({
+        inngest: {
+          configured: false,
+          mode: "unset",
+          missingVariables: ["INNGEST_SIGNING_KEY"],
+        },
+      }),
+    );
+    const inngest = check(report, "inngest");
+    assert.equal(inngest.state, "degraded");
+    assert.match(inngest.message, /INNGEST_SIGNING_KEY/);
+  });
+
   it("measures a round trip per check with the injected clock", async () => {
     // The database and storage probes run in parallel, so the clock is read in
     // whatever order they start and finish; what must hold is that every check

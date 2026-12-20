@@ -49,6 +49,8 @@ export interface HealthProbeDeps {
     configured: boolean;
     /** `dev`, `cloud` or `unset`. */
     mode: "dev" | "cloud" | "unset";
+    /** Exact missing variable names, shown to signed-in operators only. */
+    missingVariables?: string[];
   };
   /** `WORKER_PIPELINE_READY=1`: the operator's attestation, not a measurement. */
   attested: boolean;
@@ -172,13 +174,17 @@ export async function probeHealth(
 
   const checks: HealthCheck[] = [database, storage];
 
+  const missingInngest = deps.inngest.missingVariables ?? [];
   checks.push({
     name: "inngest",
     state: deps.inngest.configured ? "ok" : "degraded",
     message: deps.inngest.configured
       ? `events are sent to the ${deps.inngest.mode} Inngest runtime`
-      : "no Inngest event key and no dev server, so new events cannot be " +
-        "enqueued; existing runs are unaffected",
+      : missingInngest.length > 0
+        ? `Inngest is not configured: missing ${missingInngest.join(", ")}; ` +
+          "new events cannot be enqueued; existing runs are unaffected"
+        : "no Inngest event key and no dev server, so new events cannot be " +
+          "enqueued; existing runs are unaffected",
     facts: { mode: deps.inngest.mode },
   });
 
