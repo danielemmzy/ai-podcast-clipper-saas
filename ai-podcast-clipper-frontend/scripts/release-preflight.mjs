@@ -162,13 +162,33 @@ const isolatedBucketKeys = [
   "B2_TEST_SECRET_ACCESS_KEY",
 ];
 const isolatedConfigured = isolatedBucketKeys.every(has);
+const sharesProductionBucket =
+  has("S3_BUCKET_NAME") &&
+  has("B2_TEST_BUCKET_NAME") &&
+  values.B2_TEST_BUCKET_NAME === values.S3_BUCKET_NAME;
+const sharesProductionKey =
+  (has("AWS_ACCESS_KEY_ID") &&
+    has("B2_TEST_ACCESS_KEY_ID") &&
+    values.B2_TEST_ACCESS_KEY_ID === values.AWS_ACCESS_KEY_ID) ||
+  (has("AWS_SECRET_ACCESS_KEY") &&
+    has("B2_TEST_SECRET_ACCESS_KEY") &&
+    values.B2_TEST_SECRET_ACCESS_KEY === values.AWS_SECRET_ACCESS_KEY);
+const isolatedSafe = isolatedConfigured && !sharesProductionBucket && !sharesProductionKey;
 gate(
   "b2-isolated-test",
-  isolatedConfigured ? "ok" : "blocked-external",
-  isolatedConfigured
-    ? "isolated B2 test-bucket variables are present (live test still needs authorization)"
-    : "no isolated B2 test bucket/key is configured; never use the production bucket for tests",
-  { requiresAuthorization: !isolatedConfigured, isolatedConfigured },
+  isolatedSafe ? "ok" : sharesProductionBucket || sharesProductionKey ? "blocked-local" : "blocked-external",
+  isolatedSafe
+    ? "isolated B2 test-bucket variables are present and differ from production (live test still needs authorization)"
+    : sharesProductionBucket || sharesProductionKey
+      ? "isolated B2 test settings reuse the production bucket or key; tests must never use production storage"
+      : "no isolated B2 test bucket/key is configured; never use the production bucket for tests",
+  {
+    requiresAuthorization: !isolatedSafe,
+    isolatedConfigured,
+    sharesProductionBucket,
+    sharesProductionKey,
+    requiredVariables: isolatedBucketKeys,
+  },
 );
 
 /* --------------------------------------------------------------- providers */
@@ -193,25 +213,61 @@ gate(
   { configured: twitchReady, requiresAuthorization: true },
 );
 const inngestCloud = has("INNGEST_EVENT_KEY") && !has("INNGEST_DEV");
+const inngestSigningKey = has("INNGEST_SIGNING_KEY");
 gate(
   "inngest",
   "blocked-external",
-  inngestCloud
-    ? "cloud Inngest event key present; production workflow execution still needs authorization"
-    : "local Inngest dev mode only; cloud event key and production sync are not verified",
-  { devMode: has("INNGEST_DEV"), eventKey: has("INNGEST_EVENT_KEY") },
+  inngestCloud && inngestSigningKey
+    ? "cloud Inngest event and signing keys present; production workflow execution still needs authorization"
+    : inngestCloud
+      ? "cloud event key present but INNGEST_SIGNING_KEY is missing; /api/inngest signature verification is not configured"
+      : "local Inngest dev mode only; cloud event key, signing key and production sync are not verified",
+  {
+    devMode: has("INNGEST_DEV"),
+    eventKey: has("INNGEST_EVENT_KEY"),
+    signingKey: inngestSigningKey,
+  },
 );
-const stripePlaceholder =
-  !has("STRIPE_SECRET_KEY") ||
-  /placeholder/i.test(values.STRIPE_SECRET_KEY) ||
-  !values.STRIPE_SECRET_KEY.startsWith("sk_test_");
+const stripeProblems = [];
+const stripeKeyOk =
+  has("STRIPE_SECRET_KEY") &&
+  !/placeholder/i.test(values.STRIPE_SECRET_KEY) &&
+  values.STRIPE_SECRET_KEY.startsWith("sk_test_");
+if (!stripeKeyOk) stripeProblems.push("STRIPE_SECRET_KEY must be a non-placeholder sk_test_ key");
+const publishableKeyOk =
+  has("NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY") &&
+  !/placeholder/i.test(values.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY) &&
+  values.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY.startsWith("pk_test_");
+if (!publishableKeyOk) {
+  stripeProblems.push("NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY must be a non-placeholder pk_test_ key");
+}
+const webhookSecretOk =
+  has("STRIPE_WEBHOOK_SECRET") &&
+  !/placeholder/i.test(values.STRIPE_WEBHOOK_SECRET) &&
+  values.STRIPE_WEBHOOK_SECRET.startsWith("whsec_");
+if (!webhookSecretOk) stripeProblems.push("STRIPE_WEBHOOK_SECRET must be a non-placeholder whsec_ secret");
+const packNames = ["STRIPE_SMALL_CREDIT_PACK", "STRIPE_MEDIUM_CREDIT_PACK", "STRIPE_LARGE_CREDIT_PACK"];
+const seenPackPrices = new Map();
+for (const name of packNames) {
+  const value = has(name) ? values[name].trim() : "";
+  if (value === "") {
+    stripeProblems.push(`${name} is missing`);
+  } else if (/placeholder/i.test(value)) {
+    stripeProblems.push(`${name} is a placeholder`);
+  } else if (seenPackPrices.has(value)) {
+    stripeProblems.push(`${seenPackPrices.get(value)} and ${name} share one price id`);
+  } else {
+    seenPackPrices.set(value, name);
+  }
+}
+const stripeConfigured = stripeProblems.length === 0;
 gate(
   "stripe",
   "blocked-external",
-  stripePlaceholder
-    ? "Stripe test/live credentials and webhook secret are placeholders or missing"
-    : "Stripe test key present; no live transaction was run and webhook setup is still required",
-  { requiresAuthorization: true },
+  stripeConfigured
+    ? "Stripe test-mode configuration is consistent; no live transaction was run and webhook setup is still required"
+    : "Stripe test/live credentials, webhook secret or price ids are missing, placeholders or duplicated",
+  { configured: stripeConfigured, problems: stripeProblems, requiresAuthorization: true },
 );
 const modalStale = !balanceFresh;
 gate(
@@ -221,6 +277,31 @@ gate(
     ? "GPU dispatch is blocked until a fresh balance observation exists; no GPU run is performed"
     : "worker configuration is present; GPU dispatch still needs explicit authorization",
   { workerGateway: values.WORKER_GATEWAY ?? "missing", requiresAuthorization: true },
+);
+
+const dispatchBlockers = [];
+if (!has("MODAL_DASHBOARD_REMAINING_USD")) {
+  dispatchBlockers.push("MODAL_DASHBOARD_REMAINING_USD is missing");
+} else if (num("MODAL_DASHBOARD_REMAINING_USD") === null) {
+  dispatchBlockers.push("MODAL_DASHBOARD_REMAINING_USD is not numeric");
+}
+if (!balanceObserved) dispatchBlockers.push("MODAL_DASHBOARD_BALANCE_OBSERVED_AT is missing or invalid");
+else if (!balanceFresh) dispatchBlockers.push("dashboard balance observation is older than 30 minutes");
+if (!anchorMatchesPolicy) dispatchBlockers.push("MODAL_CREDIT_PERIOD_START does not match the approved anchor");
+if (values.WORKER_GATEWAY !== "http") dispatchBlockers.push("WORKER_GATEWAY is not http");
+if (!isUrl("WORKER_URL", ["https:", "http:"])) dispatchBlockers.push("WORKER_URL is missing or invalid");
+if (!has("WORKER_TOKEN")) dispatchBlockers.push("WORKER_TOKEN is missing");
+if (has("WORKER_PIPELINE_READY")) {
+  dispatchBlockers.push("WORKER_PIPELINE_READY is set; it must stay unset until a measured GPU run proves readiness");
+}
+dispatchBlockers.push(
+  "ledger, reservation and approval state are not read by this local preflight; run npm run evidence:dry-run before any dispatch decision",
+);
+gate(
+  "dispatch-preflight",
+  "blocked-external",
+  "GPU dispatch is not allowed by this preflight; review every blocker and obtain explicit authorization",
+  { dispatchAllowed: false, blockers: dispatchBlockers, requiresAuthorization: true },
 );
 
 /* ------------------------------------------------------------- evaluation */
@@ -288,6 +369,28 @@ gate(
   { requiresAuthorization: true },
 );
 
+const localGateIds = [
+  "environment",
+  "env-ignore",
+  "migrations-present",
+  "budget-policy",
+  "evaluation-synthetic-separation",
+  "ops-surface",
+];
+const externalGateIds = [
+  "migration-rehearsal",
+  "budget-observation",
+  "b2-isolated-test",
+  "gemini",
+  "twitch",
+  "inngest",
+  "stripe",
+  "modal-worker",
+  "dispatch-preflight",
+  "evaluation-real-labels",
+  "deployment",
+];
+const gateById = new Map(gates.map((entry) => [entry.id, entry]));
 const localBlockers = gates.filter((entry) => entry.state === "blocked-local");
 const externalBlockers = gates.filter((entry) => entry.state === "blocked-external");
 console.log(
@@ -296,6 +399,19 @@ console.log(
       ok: localBlockers.length === 0,
       localBlockers: localBlockers.map((entry) => entry.id),
       externalBlockers: externalBlockers.map((entry) => entry.id),
+      summary: {
+        localStructural: {
+          passed: localGateIds.filter((id) => gateById.get(id)?.state === "ok"),
+          blocked: localGateIds.filter((id) => gateById.get(id)?.state !== "ok"),
+        },
+        externalValidation: {
+          passed: externalGateIds.filter((id) => gateById.get(id)?.state === "ok"),
+          blocked: externalGateIds.filter((id) => gateById.get(id)?.state !== "ok"),
+        },
+        explicitAuthorization: gates
+          .filter((entry) => entry.requiresAuthorization === true)
+          .map((entry) => entry.id),
+      },
       gates,
     },
     null,

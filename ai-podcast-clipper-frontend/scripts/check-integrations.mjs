@@ -95,6 +95,7 @@ const report = {
   inngest: {
     devMode: has("INNGEST_DEV") ? "configured" : "missing",
     eventKey: has("INNGEST_EVENT_KEY") ? "configured" : "missing",
+    signingKey: has("INNGEST_SIGNING_KEY") ? "configured" : "missing",
     connectivity: "not tested; no production workflow triggered",
   },
   stripe: {
