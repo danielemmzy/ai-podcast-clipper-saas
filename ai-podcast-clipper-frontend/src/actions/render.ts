@@ -324,7 +324,7 @@ export async function runRenderQueue(
   }
 
   sweepStaleTempQuietly();
-  const result = await renderService.drain(limit);
+  const result = await renderService.drain(limit, userId);
 
   if (result.ok) {
     log.info({

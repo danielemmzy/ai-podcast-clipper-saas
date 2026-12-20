@@ -48,6 +48,7 @@ function harness(options: {
   renderError?: Error;
   uploadError?: Error;
   complete?: boolean;
+  completeError?: Error;
 }) {
   const calls: Calls = {
     recovered: [],
@@ -79,6 +80,7 @@ function harness(options: {
       return options.begin ?? true;
     },
     async complete(id, proof, now) {
+      if (options.completeError) throw options.completeError;
       calls.completed.push({ id, proof, now });
       return options.complete ?? true;
     },
@@ -225,6 +227,37 @@ test("an upload failure leaves the job failed rather than done", async () => {
   assert.equal(result.kind, "failed");
   assert.equal(calls.completed.length, 0);
   assert.match(calls.failed[0]?.message ?? "", /B2 unavailable/);
+});
+
+test("a storage error with a signed URL is redacted before it is stored or returned", async () => {
+  const { deps, calls } = harness({
+    jobs: [job()],
+    uploadError: new Error(
+      "PUT https://bucket.example/key?X-Amz-Signature=topsecret failed with Bearer secret-token",
+    ),
+  });
+
+  const result = await runQueueOnce(deps);
+
+  assert.equal(result.kind, "failed");
+  if (result.kind !== "failed") return;
+  assert.doesNotMatch(result.message, /topsecret|secret-token/);
+  assert.doesNotMatch(calls.failed[0]?.message ?? "", /topsecret|secret-token/);
+  assert.match(result.message, /\[redacted\]/);
+});
+
+test("a thrown completion error fails the job and never reports rendered", async () => {
+  const { deps, calls } = harness({
+    jobs: [job()],
+    completeError: new Error("database connection lost after upload"),
+  });
+
+  const result = await runQueueOnce(deps);
+
+  assert.equal(result.kind, "failed");
+  assert.equal(calls.uploaded.length, 1);
+  assert.equal(calls.completed.length, 0);
+  assert.equal(calls.failed.length, 1);
 });
 
 test("a completion that loses its race is reported, not counted as success", async () => {

@@ -81,6 +81,7 @@ class FakeStore implements RenderQueueStore {
   completed: { id: string; proof: unknown }[] = [];
   failed: { id: string; message: string }[] = [];
   enqueueResult: EnqueueResult | null = null;
+  listedUserIds: Array<string | undefined> = [];
 
   async enqueueApproved(input: {
     candidateId: string;
@@ -99,7 +100,8 @@ class FakeStore implements RenderQueueStore {
     };
   }
 
-  async list(): Promise<QueueJob[]> {
+  async list(_limit?: number, userId?: string): Promise<QueueJob[]> {
+    this.listedUserIds.push(userId);
     return this.jobs
       .filter((job) => job.status === "QUEUED" || job.status === "RENDERING")
       .map((job) => ({ ...job }));
@@ -466,4 +468,22 @@ test("drain renders one queued job and reports it", async () => {
   assert.deepEqual(result.results, [{ kind: "rendered", jobId: "job-1" }]);
   assert.deepEqual(store.begun, ["job-1"]);
   assert.equal(store.completed.length, 1);
+});
+
+test("drain and enqueue scope queue reads to the session user", async () => {
+  const store = new FakeStore();
+  store.jobs.push(queuedJob());
+  const { service } = harness({ store });
+
+  const drained = await service.drain(1, "user-owner");
+  assert.equal(drained.ok, true);
+  assert.deepEqual(store.listedUserIds, ["user-owner"]);
+
+  store.listedUserIds.length = 0;
+  const enqueued = await service.enqueue({
+    candidateId: "candidate-1",
+    userId: "user-second",
+  });
+  assert.equal(enqueued.ok, true);
+  assert.deepEqual(store.listedUserIds, ["user-second"]);
 });

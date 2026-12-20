@@ -540,6 +540,22 @@ test(
         select: { status: true },
       });
       assert.equal(recoveredRow.status, "QUEUED");
+
+      // A session-scoped queue list never shows or recovers another user's job.
+      const other = await user();
+      const otherIds = await seedSource(db, other);
+      const otherCandidate = await seedCandidate(db, otherIds, { status: "APPROVED" });
+      const otherQueued = await store.enqueueApproved({
+        candidateId: otherCandidate.id,
+        userId: other,
+      });
+      assert.equal(otherQueued.ok, true);
+      if (!otherQueued.ok) return;
+      const ownerJobs = await store.list(100, owner);
+      assert.equal(ownerJobs.some((job) => job.id === otherQueued.jobId), false);
+      assert.ok(ownerJobs.every((job) => job.sourceId === ids.sourceId));
+      const otherJobs = await store.list(100, other);
+      assert.deepEqual(otherJobs.map((job) => job.id), [otherQueued.jobId]);
     });
 
     await t.test("chunk claim CAS, commit and stale requeue are single-winner", async () => {

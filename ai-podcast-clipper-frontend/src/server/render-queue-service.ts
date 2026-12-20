@@ -97,7 +97,7 @@ export interface RenderQueueService {
     candidateId: string;
     userId: string;
   }): Promise<EnqueueRenderResult>;
-  drain(max?: number): Promise<RunRenderQueueResult>;
+  drain(max?: number, userId?: string): Promise<RunRenderQueueResult>;
 }
 
 const QUEUE_BUSY_MESSAGE =
@@ -296,7 +296,7 @@ export function createRenderQueueService(
             return failure(enqueued.code, enqueued.message);
           }
 
-          const run = await runQueueOnce(runnerDeps);
+          const run = await runQueueOnce({ ...runnerDeps, userId });
           return { ok: true, jobId: enqueued.jobId, run };
         },
       );
@@ -307,7 +307,7 @@ export function createRenderQueueService(
       return outcome.value;
     },
 
-    async drain(max = 1) {
+    async drain(max = 1, userId?: string) {
       const outcome = await exclusive(
         async (): Promise<RunRenderQueueResult> => {
           const verdict = evaluateRenderPreflight({
@@ -321,7 +321,7 @@ export function createRenderQueueService(
               message: verdict.message,
             };
           }
-          const results = await drainQueue(runnerDeps, max);
+          const results = await drainQueue({ ...runnerDeps, userId }, max);
           return { ok: true, results };
         },
       );

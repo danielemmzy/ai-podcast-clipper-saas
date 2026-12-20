@@ -222,6 +222,26 @@ test("queue rows expose effective bounds and derive FIFO time from the cuid", as
   });
 });
 
+test("a user-scoped list filters by the candidate owner", async () => {
+  const queries: unknown[] = [];
+  const db = {
+    renderJob: {
+      async findMany(call: unknown) {
+        queries.push(call);
+        return [];
+      },
+    },
+  } as unknown as PrismaClient;
+  const store = createPrismaRenderQueueStore(db);
+
+  await store.list(10, "user-owner");
+
+  assert.deepEqual((queries[0] as { where: unknown }).where, {
+    status: { in: ["QUEUED", "RENDERING"] },
+    candidate: { source: { userId: "user-owner" } },
+  });
+});
+
 test("a non-cuid id falls back to epoch zero for the planner tie-break", async () => {
   const db = {
     renderJob: {

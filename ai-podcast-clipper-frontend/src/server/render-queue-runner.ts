@@ -17,6 +17,7 @@ import {
 } from "../lib/pipeline/render-queue.ts";
 import type { QueueJob } from "../lib/pipeline/render-queue.ts";
 import type { RenderCompletionProof } from "./render-job-store.ts";
+import { sanitizeStorageError } from "./storage-errors.ts";
 
 export class QueueSourceError extends Error {
   readonly code: "UNSUPPORTED_SOURCE" | "SOURCE_MISSING" | "RANGE_FAILED";
@@ -30,7 +31,7 @@ export class QueueSourceError extends Error {
 
 export interface QueueRunnerStore {
   /** Recent jobs, newest or oldest; the planner sorts. */
-  list(limit: number): Promise<QueueJob[]>;
+  list(limit: number, userId?: string): Promise<QueueJob[]>;
   /** RENDERING -> QUEUED for rows that cannot still be alive. */
   recoverStale(ids: readonly string[], now: number): Promise<number>;
   nextJob(): Promise<QueueJob | null>;
@@ -82,6 +83,8 @@ export interface QueueUploader {
 
 export interface QueueRunnerDeps {
   store: QueueRunnerStore;
+  /** When set, only jobs owned by this account are read or recovered. */
+  userId?: string;
   source: QueueSource;
   renderer: QueueRenderer;
   uploader: QueueUploader;
@@ -99,10 +102,12 @@ export type QueueRunResult =
 
 function describe(error: unknown): string {
   if (error instanceof QueueSourceError) {
-    return `${error.code}: ${error.message}`;
+    return `${error.code}: ${sanitizeStorageError(error)}`;
   }
-  if (error instanceof Error) return `${error.name}: ${error.message}`;
-  return String(error);
+  if (error instanceof Error) {
+    return `${error.name}: ${sanitizeStorageError(error)}`;
+  }
+  return sanitizeStorageError(error);
 }
 
 /**
@@ -114,7 +119,7 @@ export async function runQueueOnce(
 ): Promise<QueueRunResult> {
   const now = deps.now?.() ?? Date.now();
 
-  const jobs = await deps.store.list(100);
+  const jobs = await deps.store.list(100, deps.userId);
   const stale = staleRenderingIds(jobs, now);
   if (stale.length > 0) {
     await deps.store.recoverStale(stale, now);
@@ -122,7 +127,7 @@ export async function runQueueOnce(
   }
 
   const step = planQueueStep({
-    jobs: stale.length > 0 ? await deps.store.list(100) : jobs,
+    jobs: stale.length > 0 ? await deps.store.list(100, deps.userId) : jobs,
     freeBytes: deps.freeBytes(),
     now,
   });

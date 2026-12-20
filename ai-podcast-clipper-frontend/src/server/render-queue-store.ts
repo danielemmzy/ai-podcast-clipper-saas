@@ -216,11 +216,18 @@ export function createPrismaRenderQueueStore(
       });
     },
 
-    async list(limit) {
+    async list(limit, userId) {
       // Only active rows matter to the planner. Returning the newest 100 rows
       // instead would hide an old QUEUED job behind a wall of finished ones.
+      // A session-scoped drain also filters by owner so one account cannot
+      // process or recover another account's queued render.
       const rows = await db.renderJob.findMany({
-        where: { status: { in: ["QUEUED", "RENDERING"] } },
+        where: {
+          status: { in: ["QUEUED", "RENDERING"] },
+          ...(userId === undefined
+            ? {}
+            : { candidate: { source: { userId } } }),
+        },
         // cuid v1 is time-ordered, so id asc is the enqueue order.
         orderBy: { id: "asc" },
         take: limit,
