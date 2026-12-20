@@ -209,6 +209,80 @@ test("session retrieval failure returns 500 and applies no credits", async () =>
   assert.equal(calls.length, 0);
 });
 
+test("an async payment success applies credits once, while failure and refund events do not", async () => {
+  const asyncPaid = deps();
+  const paidResponse = await handleStripeWebhook(
+    signedRequest(
+      checkoutEvent({
+        id: "evt_async",
+        type: "checkout.session.async_payment_succeeded",
+      }),
+    ),
+    asyncPaid.base,
+  );
+  assert.equal(paidResponse.status, 200);
+  assert.equal(asyncPaid.calls.length, 1);
+  assert.equal(asyncPaid.calls[0]?.eventId, "evt_async");
+
+  for (const type of [
+    "checkout.session.async_payment_failed",
+    "charge.refunded",
+    "charge.dispute.created",
+  ]) {
+    const ignored = deps();
+    const response = await handleStripeWebhook(
+      signedRequest(checkoutEvent({ id: `evt_${type}`, type })),
+      ignored.base,
+    );
+    assert.equal(response.status, 200);
+    assert.equal(ignored.calls.length, 0);
+  }
+});
+
+test("a checkout with multiple line items grants no credits", async () => {
+  const { base, calls, errors } = deps({
+    retrieveSession: async () => ({
+      line_items: {
+        data: [
+          { price: { id: packs.medium } },
+          { price: { id: packs.large } },
+        ],
+      },
+    }),
+  });
+  const response = await handleStripeWebhook(signedRequest(checkoutEvent()), base);
+  assert.equal(response.status, 200);
+  assert.equal(calls.length, 0);
+  assert.equal(errors.length, 1);
+});
+
+test("a retry after a failed credit transaction applies the credit once", async () => {
+  const event = checkoutEvent({ id: "evt_retry" });
+  const store = new Set<string>();
+  let credits = 0;
+  let failFirst = true;
+  const { base } = deps({
+    applyCredit: async (input): Promise<ApplyCheckoutCreditResult> => {
+      if (failFirst) {
+        failFirst = false;
+        throw new Error("customer not found");
+      }
+      if (store.has(input.eventId)) {
+        return { applied: false, duplicate: true, credits: 0 };
+      }
+      store.add(input.eventId);
+      credits += creditsForPrice(input.priceId, input.packs);
+      return { applied: true, duplicate: false, credits: 150 };
+    },
+  });
+
+  const first = await handleStripeWebhook(signedRequest(event), base);
+  const second = await handleStripeWebhook(signedRequest(event), base);
+  assert.equal(first.status, 500);
+  assert.equal(second.status, 200);
+  assert.equal(credits, 150);
+});
+
 test("the same event delivered twice keeps the event id stable for idempotency", async () => {
   const event = checkoutEvent({ id: "evt_duplicate" });
   const applied = new Set<string>();

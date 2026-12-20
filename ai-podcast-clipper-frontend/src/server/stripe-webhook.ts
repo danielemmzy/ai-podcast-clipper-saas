@@ -17,6 +17,35 @@ export interface CreditPackPrices {
   large: string | undefined;
 }
 
+/** Configuration problems that must be fixed before trusting a paid webhook. */
+export function creditPackConfigurationProblems(
+  packs: CreditPackPrices,
+): string[] {
+  const problems: string[] = [];
+  const entries = Object.entries(packs) as Array<[
+    keyof CreditPackPrices,
+    string | undefined,
+  ]>;
+  const seen = new Map<string, keyof CreditPackPrices>();
+  for (const [name, raw] of entries) {
+    const priceId = (raw ?? "").trim();
+    if (priceId === "") {
+      problems.push(`${name} price id is missing`);
+      continue;
+    }
+    if (/placeholder/i.test(priceId)) {
+      problems.push(`${name} price id is still a placeholder`);
+    }
+    const previous = seen.get(priceId);
+    if (previous !== undefined) {
+      problems.push(`${previous} and ${name} share the same price id`);
+    } else {
+      seen.set(priceId, name);
+    }
+  }
+  return problems;
+}
+
 /** Number of credits sold by each configured Stripe price, or 0 if unknown. */
 export function creditsForPrice(
   priceId: string | null | undefined,

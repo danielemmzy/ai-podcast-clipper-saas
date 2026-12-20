@@ -53,7 +53,13 @@ export async function handleStripeWebhook(
       });
     }
 
-    if (event.type === "checkout.session.completed") {
+    // Refunds and disputes never grant credits. They are acknowledged so
+    // Stripe stops retrying; any credit correction is a manual operator action
+    // recorded in the deployment policy.
+    if (
+      event.type === "checkout.session.completed" ||
+      event.type === "checkout.session.async_payment_succeeded"
+    ) {
       const session = event.data.object;
 
       // Async payment methods can complete the session before payment settles.
@@ -69,7 +75,17 @@ export async function handleStripeWebhook(
       }
 
       const retrieved = await deps.retrieveSession(session.id);
-      const priceId = retrieved.line_items?.data[0]?.price?.id ?? null;
+      const items = retrieved.line_items?.data ?? [];
+      if (items.length !== 1) {
+        // One checkout grants credits for exactly one configured pack. Multiple
+        // or missing items are not trusted to choose a credit amount.
+        deps.logError?.(
+          "Checkout session has an unexpected line item count",
+          new Error(`line item count ${items.length}`),
+        );
+        return new Response(null, { status: 200 });
+      }
+      const priceId = items[0]?.price?.id ?? null;
 
       await deps.applyCredit({
         eventId: event.id,
