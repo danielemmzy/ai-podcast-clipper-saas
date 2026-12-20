@@ -102,6 +102,16 @@ restore, compute or write was created):
   (plus `suspend_timeout_seconds` to limit wake time). No branch was created;
   approval is pending.
 
+### Re-check — 2026-12-20
+
+A second read-only `neon branches list` call returned the same single branch
+`br-tiny-breeze-bbu61plm` (`production`, `current_state: "archived"`, logical
+size `32948224`, primary/default, not protected) and no snapshots. No branch,
+snapshot, restore or compute write was created. The proposed
+`migration-rehearsal-2026-12-19` branch request and its later cleanup deletion
+remain unapproved; do not retry the create call without explicit written
+approval.
+
 ## Rules
 
 1. **Never run `prisma db push` against production.** It is not a migration:

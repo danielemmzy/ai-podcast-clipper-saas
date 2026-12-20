@@ -1,6 +1,6 @@
 # Release candidate 1 — checklist and rollback
 
-**Last updated:** 2026-12-19
+**Last updated:** 2026-12-20
 **Scope:** operator-only AI Podcast Clipper. No public signup, no billing UI.
 
 This checklist separates three different states. Do not treat one as another.
@@ -45,14 +45,15 @@ node scripts/check-integrations.mjs
 #   node scripts/browser-release-qa.mjs
 ```
 
-Verified on 2026-12-19 (latest session) and retaining 2026-12-18 checks:
+Verified on 2026-12-20 (latest session), retaining 2026-12-19 and 2026-12-18
+checks:
 
-- Unit/integration suite: **1,494 tests, 1,493 passed, 0 failed, 1 skipped**
+- Unit/integration suite: **1,506 tests, 1,505 passed, 0 failed, 1 skipped**
   (PostgreSQL integration file skipped when `TEST_DATABASE_URL` is unset).
 - Real PostgreSQL suite on a disposable PostgreSQL 16 container: **17 passed,
   0 failed**. Includes the upload begin/confirm lifecycle, concurrent
-  confirmation, idempotent measured Modal spend, budget lock and Stripe replay.
-  The container was removed after the run.
+  confirmation, idempotent measured Modal spend, budget lock, Stripe replay and
+  render-queue owner scoping. The container was removed after the run.
 - Type check: exit 0. Lint: exit 0 with the same 3 pre-existing warnings.
   Production build: exit 0.
 - Operator simulation with real FFmpeg: exit 0, 2 candidates, 1080×1920,
@@ -63,13 +64,24 @@ Verified on 2026-12-19 (latest session) and retaining 2026-12-18 checks:
   slots listed by id/category, synthetic fixture counted separately and
   excluded, and explicit insufficient real-world evidence message.
 - `npm run eval:labels`: exit 0, template valid, 0 real labels.
-- `npm run release:preflight`: exit 0 with no local structural blockers and
-  explicit external blockers (migration rehearsal, fresh balance, isolated B2,
-  Gemini, Twitch, Inngest cloud, Stripe, Modal dispatch, real labels,
-  deployment). Prints no secret values.
+- `npm run release:preflight`: exit 0, `ok: true`, no local structural
+  blockers, and explicit external blockers (migration rehearsal, fresh
+  balance, isolated B2, Gemini, Twitch, Inngest cloud, Stripe, Modal worker,
+  `dispatch-preflight`, real labels, deployment). The JSON `summary` separates
+  local structural checks, external validation and explicit authorization. It
+  reports Stripe placeholder/missing/duplicate settings, rejects isolated B2
+  test values equal to production values, and lists local dispatch blockers
+  (`dispatchAllowed: false`). Prints no secret values.
 - Migration fixture test suite: 18 passed, 0 failed. Authenticated Chrome QA was
   not repeated this session because no UI component changed; the previous
   mobile/desktop QA evidence remains valid for the reviewed UI.
+- Security and contract regressions from this session: signing/presign/probe
+  and queue error descriptions redact storage credentials and signed URLs;
+  Twitch provider pasted output is redacted before classification; render
+  queue drain/list is scoped to the signed-in owner both in unit tests and on
+  real PostgreSQL; Stripe async payment success, multi-line refusal,
+  refund/dispute acknowledgement and price-config checks are covered; eval
+  label categories reject unknown values with `INVALID_CATEGORY`.
 - **Authenticated browser QA** on local seeded data with fake local storage and
   fake local Inngest, at **390×844 mobile** and **1440×900 desktop**:
   protected-route redirect, invalid login, valid login, session persistence,
@@ -122,7 +134,28 @@ Verified on 2026-12-19 (latest session) and retaining 2026-12-18 checks:
 - **Release preflight** (`scripts/release-preflight.mjs`): read-only local gate
   report with no network calls and no secret output.
 
-Defects fixed in this session:
+Defects fixed in the 2026-12-20 hardening session:
+
+- Render queue drain/list was not scoped by owner `userId`; a signed-in user
+  could trigger/process queued jobs from another user's candidates. Store,
+  service, runner and action now filter by `source.userId` and retain a
+  cross-user isolation assertion in the real PostgreSQL suite.
+- Signing, presign, source-probe and queue errors could include storage
+  credentials or signed URLs; all now pass through the storage sanitizer.
+  Twitch yt-dlp failure text is redacted before classification.
+- Stripe webhook ignored delayed async payment success, could trust a
+  multi-line checkout session, and did not validate pack price configuration.
+  It now handles `checkout.session.async_payment_succeeded`, refuses
+  multi-line sessions without granting credits, and reports missing,
+  placeholder or duplicate pack price ids. Refund/dispute events are
+  acknowledged without automatic credit deduction (manual operator policy).
+- Evaluation labels accepted unknown category strings. They now validate
+  against the nine slot categories.
+- Release preflight now has a `dispatch-preflight` gate with local blockers,
+  an isolated B2 variable check that rejects production reuse, Stripe
+  configuration problems, and an Inngest `INNGEST_SIGNING_KEY` check.
+
+Defects fixed in the 2026-12-18 session:
 
 - Dashboard date formatting used locale-dependent `toLocaleDateString()`,
   causing a server/client hydration mismatch and broken React handlers. Replaced
@@ -138,12 +171,15 @@ Defects fixed in this session:
 Known local gaps:
 
 - Real private-storage upload against an isolated B2 bucket was not run; no
-  isolated B2 test bucket/key variables are configured. The production bucket
-  was not contacted or modified.
+  isolated B2 test bucket/key variables (`B2_TEST_BUCKET_NAME`,
+  `B2_TEST_ACCESS_KEY_ID`, `B2_TEST_SECRET_ACCESS_KEY`) are configured. The
+  production bucket was not contacted or modified.
 - Production-schema migration rehearsal against an actual production
   backup/branch was not run; the only branch is archived and has no snapshot.
+  The branch-creation request remains unapproved.
 - No real Gemini call, Twitch request, Modal GPU dispatch or Stripe live
-  transaction was run.
+  transaction was run. Stripe keys are still placeholders; Inngest has no
+  cloud event or signing key.
 - No real reviewed evaluation URLs or candidate labels have been supplied.
 - Keyboard testing covered the upload dropzone and account menu; it was not a
   full screen-reader audit.
@@ -164,26 +200,30 @@ Confirm each item in the target environment before release:
 - **Backblaze B2**: private bucket, application key scoped to it, CORS for
   direct uploads, lifecycle/retention policy for temp and source objects.
   Confirm upload HEAD verification and signed playback against the real bucket.
-  Isolated verification needs separate test-bucket credentials; none are
-  configured and the production bucket must not be used for tests.
+  Isolated verification needs a separate private test bucket and restricted key
+  set through `B2_TEST_BUCKET_NAME`, `B2_TEST_ACCESS_KEY_ID` and
+  `B2_TEST_SECRET_ACCESS_KEY`; none are configured, production values must not
+  be reused (preflight rejects this), and live testing needs explicit approval.
 - **Modal worker**: worker image deployed from the reviewed backend revision,
   health endpoint reachable with its token, current month dashboard balance
   observed fresh (not stale), budget anchor `2026-12-01T00:00:00Z`, `$30`
   monthly credits, `$24` hard cap, `$6` reserve, `$22` project ceiling
-  unchanged. Current local balance observation is stale (over 12,000 minutes
-  old), so dispatch is blocked.
+  unchanged. Current local balance observation is stale (about 15,030 minutes
+  old on 2026-12-19), so dispatch is blocked.
 - **Inngest**: app synced to the target environment, function URLs and signing
   keys correct, events flowing to production handlers. Local config has
-  `INNGEST_DEV=1` and no `INNGEST_EVENT_KEY`.
+  `INNGEST_DEV=1` and no `INNGEST_EVENT_KEY` or `INNGEST_SIGNING_KEY`.
 - **Gemini**: `GEMINI_API_KEY` and explicit `GEMINI_ANALYSIS_CONSENT=true`;
   verify a single capped request before enabling operator runs. Both are
   currently missing locally.
 - **Twitch chat (optional)**: `TWITCH_CLIENT_ID` and one approved verification
   request. Chat evidence is optional; absence must remain non-fatal. Currently
   missing locally.
-- **Stripe**: local keys are placeholders; live/test keys, webhook secret and
-  price IDs must be supplied for the target environment. No live transaction
-  was run.
+- **Stripe**: local keys are placeholders; test/live `sk_test_`/`pk_test_`,
+  `whsec_` and distinct price IDs for the three packs must be supplied for the
+  target environment. Refund/dispute events are acknowledged without automatic
+  credit deduction; any clawback is a manual operator adjustment. No live or
+  test-mode transaction was run.
 - **Font (O-03)**: licensed Anton font present in the expected asset directory.
   Until then captioned render refuses, or an explicit fallback is configured for
   local simulation only.
@@ -201,12 +241,17 @@ Confirm each item in the target environment before release:
 
 Do not run these without a recorded decision from the operator:
 
-- Creating a Neon branch/snapshot or applying any migration to production Neon.
+- Creating or deleting a Neon branch/snapshot, or applying any migration to
+  production Neon. The pending request is to create
+  `migration-rehearsal-2026-12-19` from the archived production branch and
+  later delete it after evidence collection; both steps need approval.
+- Creating or deleting a disposable B2 test bucket/key, or writing to the
+  production B2 bucket. Live isolated B2 testing needs its own approval.
 - Dispatching paid Modal GPU runs or changing budget limits/anchor.
 - Running paid Gemini discovery on real sources.
 - Processing real Twitch VODs or making live Twitch requests.
-- Creating or capturing live Stripe payments.
-- Writing to or deleting from the production B2 bucket.
+- Creating or capturing Stripe test-mode or live payments and webhook events.
+- Sending live Gemini/Twitch requests or production Inngest events.
 - Downloading or bundling third-party fonts.
 - Deploying frontend, worker or Inngest changes.
 - Pushing commits to GitHub.
@@ -274,4 +319,7 @@ at mobile and desktop sizes, deterministic storage lifecycle, and read-only
 evaluation validation all pass. The release is **not cleared for production**
 until the real production-schema snapshot rehearsal, isolated B2 verification,
 real provider credentials/connectivity, and explicit operator authorization are
-completed. No claim of production readiness is made.
+completed. The 2026-12-20 hardening session added local regression fixes for
+queue ownership, error redaction, Stripe webhook behavior, evaluation category
+validation and preflight coverage, but these do not replace external
+validation. No claim of production readiness is made.

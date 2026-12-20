@@ -37,9 +37,13 @@ npm run eval:labels                   # real reviewed labels validation
 
 `release:preflight` exits 0 when no local structural blocker exists. External
 blockers (`migration-rehearsal`, `budget-observation`, `b2-isolated-test`,
-`gemini`, `twitch`, `inngest`, `stripe`, `modal-worker`,
+`gemini`, `twitch`, `inngest`, `stripe`, `modal-worker`, `dispatch-preflight`,
 `evaluation-real-labels`, `deployment`) remain explicit and need operator
-credentials or authorization. It never calls a provider, the database or S3.
+credentials or authorization. Its JSON includes a `summary` that separates
+`localStructural`, `externalValidation` and `explicitAuthorization`, plus a
+`dispatch-preflight` gate with every known dispatch blocker. It never calls a
+provider, the database or S3. Test, build, TypeScript, lint and browser results
+are verified separately and recorded in `docs/RELEASE-CHECKLIST.md`.
 
 ---
 
@@ -70,6 +74,28 @@ credentials or authorization. It never calls a provider, the database or S3.
    ready pipeline. It is an attestation, not a switch.
 5. Keep the public signup closed (`SIGNUP_ENABLED=false`) unless an invite code
    is configured. The operator-only install has no public signup.
+
+### Stripe and credit policy
+
+Stripe credentials in `.env.local` are placeholders and no live transaction has
+run. When billing is approved:
+
+- Use test-mode keys first (`sk_test_`, `pk_test_`, `whsec_`) and distinct
+  `STRIPE_SMALL_CREDIT_PACK`, `STRIPE_MEDIUM_CREDIT_PACK` and
+  `STRIPE_LARGE_CREDIT_PACK` price ids. Release preflight reports missing,
+  placeholder or duplicated values.
+- Credits are granted once for `checkout.session.completed` and
+  `checkout.session.async_payment_succeeded` only when `payment_status=paid`, a
+  customer id exists, and the retrieved session has exactly one line item with a
+  configured pack price. Unpaid, missing-customer, multiple-line-item and
+  unknown-price sessions grant no credits.
+- Replayed events are idempotent by Stripe event id. A failed credit
+transaction returns HTTP 500 so Stripe retries; the first successful attempt
+  grants once.
+- Refund and dispute events (`charge.refunded`, `charge.dispute.created`) never
+grant credits and are acknowledged without automatic credit deduction. Credit
+clawback is a manual operator decision because credits are a balance that can be
+already spent; record the adjustment in the audit trail.
 
 ---
 
@@ -131,6 +157,11 @@ Cloud:
 4. Confirm the functions are registered: `/api/inngest` answers a GET for the
    app, and the Inngest dashboard lists `scan-source`, `scan-chunk`,
    `draft-chunk`, `finalize-source`, `reconcile-chunks`.
+5. Production checklist: unset `INNGEST_DEV`; set `INNGEST_EVENT_KEY` and
+   `INNGEST_SIGNING_KEY` from the Inngest app; confirm the function URL is
+   `https://<origin>/api/inngest`; verify `/api/health` reports `inngest` as
+   configured in cloud mode; then send one test event only with explicit
+   approval. Do not keep dev mode and a cloud key together.
 
 Event payloads are validated by `src/inngest/event-schemas.ts`. Malformed
 events fail before any database or worker call. Each function uses bounded
@@ -146,8 +177,21 @@ lost; without a running Inngest there is no recovery.
 1. The bucket must be **private**. Nothing in the app makes an object public;
    playback and download use short-lived presigned URLs.
 2. Use a dedicated application key scoped to the bucket. Never test against the
-   production bucket: isolated verification needs a separate test bucket and
-   key, which is currently not configured and requires explicit authorization.
+   production bucket. Isolated verification currently has no test bucket/key and
+   requires explicit authorization. Minimum safe setup when approved:
+   - Create a separate private bucket (for example `aipc-isolated-test`) in the
+     same region as `S3_ENDPOINT`; never reuse `S3_BUCKET_NAME`.
+   - Create an application key restricted to that bucket with only the
+     read/write/delete/list permissions needed for the tiny lifecycle test.
+   - Set `B2_TEST_BUCKET_NAME`, `B2_TEST_ACCESS_KEY_ID` and
+     `B2_TEST_SECRET_ACCESS_KEY` in `.env.local`; leave production `S3_*` and
+     `AWS_*` values unchanged.
+   - Run `npm run release:preflight`; it rejects test values equal to the
+     production bucket or keys. Live upload still needs explicit approval.
+   - Use only a tiny synthetic fixture, verify presigned PUT expiry (600 s),
+     HEAD, single confirmation/artifact, owner-only playback and expired URL
+     rejection, then delete the test object and confirm cleanup. Never call
+     production storage from tests.
 3. CORS must allow the browser's presigned PUT for direct uploads:
 
    ```bash
@@ -180,7 +224,11 @@ not that the GPU can transcribe. `/api/health` reports those separately.
 Before any GPU dispatch, re-read the Modal dashboard balance and record both
 `MODAL_DASHBOARD_REMAINING_USD` and `MODAL_DASHBOARD_BALANCE_OBSERVED_AT`. A
 stale or missing observation blocks the gate. Do not refresh or invent the
-balance from a script, and do not reuse a consumed approval.
+balance from a script, and do not reuse a consumed approval. Run
+`npm run release:preflight` to see local dispatch blockers and
+`npm run evidence:dry-run` for the read-only ledger/approval/worker preflight;
+neither command dispatches GPU work. `WORKER_PIPELINE_READY` stays unset until a
+measured GPU run proves readiness.
 
 ---
 
@@ -262,3 +310,7 @@ operation without touching stored work.
   workflow or real Twitch chat fetch has run.
 - No real captioned clip has been rendered (Anton font, O-03).
 - No real reviewed evaluation URLs or candidate labels have been supplied.
+- The dashboard balance observation is stale (about 15,030 minutes on
+  2026-12-19); no dispatch is permitted until a real operator observation.
+- Neon still exposes only the archived `production` branch; the real
+  production-schema migration rehearsal awaits explicit branch approval.

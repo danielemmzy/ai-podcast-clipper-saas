@@ -1,5 +1,118 @@
 # AI Podcast Clipper — next-session handoff
 
+## 0F. Hardening, tests and preflight follow-up — 2026-12-20
+
+Started from commit `e040baf` on `main`. The pre-existing dirty
+`ai-podcast-clipper-backend/asd` gitlink was left untouched (never entered,
+staged, reset or modified). Nothing was pushed, deployed, or run against a live
+provider, Neon branch write, production B2 write, GPU dispatch, Stripe payment,
+Stripe webhook or production Inngest event. No secret was printed. Budget policy
+is unchanged ($30 credits, $24 hard cap, $6 reserve, $22 project ceiling, anchor
+`2026-12-01T00:00:00Z`); `WORKER_PIPELINE_READY` stays unset; O-06 remains
+consumed. All session changes are local commits on `main` after `e040baf`
+(listed by `git log --oneline e040baf..HEAD`); this handoff is in the final
+docs commit.
+
+**Implemented in this session:**
+
+- **Render queue ownership scoping** (`src/server/render-queue-store.ts`,
+  `render-queue-service.ts`, `render-queue-runner.ts`, `src/actions/render.ts`).
+  `list()` and `drain()` accept an optional `userId` and filter on
+  `candidate.source.userId`; the render action drains only the signed-in user's
+  jobs. A real PostgreSQL assertion and unit/service tests cover cross-user
+  isolation. Runner completion-error descriptions are also sanitized.
+- **Error redaction** (`src/server/playback-service.ts`,
+  `source-preview-service.ts`, `src/actions/sources.ts`, `src/actions/scan.ts`,
+  `src/lib/sources/ytdlp.ts`). Storage signing/presign/probe failures use
+  `sanitizeStorageError`; yt-dlp failure text is redacted before classification
+  and truncation. Regression tests added for signed-URL/credential leak cases.
+- **Stripe webhook hardening** (`src/server/stripe-webhook.ts`,
+  `stripe-webhook-route.ts`). Added `creditPackConfigurationProblems()` to flag
+  missing, placeholder or duplicated pack price ids. Handles both
+  `checkout.session.completed` and `checkout.session.async_payment_succeeded`
+  for paid, single-customer sessions. Multi-line checkout sessions are logged
+  and refused without granting credits. Refund/dispute events
+  (`charge.refunded`, `charge.dispute.created`) are acknowledged as no-ops;
+  credit clawback is a documented manual operator adjustment. Tests cover async
+  success, unpaid/failed payment, multi-line refusal, config problems, refund,
+  dispute and retry after a failed credit transaction.
+- **Evaluation category validation** (`src/lib/pipeline/eval-labels.ts`). Labels
+  now use the nine slot categories and map unknown categories to
+  `INVALID_CATEGORY`; `fixtures/README.md` lists the allowed values.
+- **Release preflight** (`scripts/release-preflight.mjs`,
+  `scripts/check-integrations.mjs`, `.env.example`). Added a
+  `dispatch-preflight` gate with `dispatchAllowed: false` and local blockers,
+  isolated B2 env checks that reject reuse of production values and expose
+  `requiredVariables`, Stripe configuration problems, and an Inngest
+  `INNGEST_SIGNING_KEY` check. Added top-level `summary` with
+  `localStructural`, `externalValidation` and `explicitAuthorization`; existing
+  `ok`, `localBlockers`, `externalBlockers` and `gates` fields remain.
+- **Docs** (`docs/DEPLOYMENT.md`, `docs/RELEASE-CHECKLIST.md`,
+  `prisma/migrations/README.md`, `fixtures/README.md`). Added Stripe and
+  refund/dispute policy, exact isolated B2 setup steps, Inngest production
+  checklist including signing key, dispatch preflight guidance, current
+  verified counts and the repeated Neon read-only status.
+
+**Verified in this session:**
+
+- `npx tsc --noEmit`: exit 0.
+- `npm run lint`: exit 0 with the same 3 pre-existing unused warnings.
+- `npm run build`: exit 0.
+- `npm test`: **1,506 tests, 1,505 passed, 0 failed, 1 skipped**, exit 0
+  (PostgreSQL test skipped without `TEST_DATABASE_URL`).
+- Real PostgreSQL 16 suite on disposable container `aipc-pg-rc1-s2`
+  (port 55434, real `prisma db push --skip-generate`, then
+  `TEST_DATABASE_URL=... npm run test:postgres`): **17 passed, 0 failed**,
+  exit 0. Container removed afterwards.
+- Focused regression run covering Stripe, playback/preview, render queue,
+  Twitch contract, eval labels and storage errors: 101 passed, exit 0.
+- `npm run simulate:operator` with explicit Impact fallback: exit 0, 2
+  candidates, 1080×1920, 30.5 s clip, all 11 resilience checks true.
+- `npm run eval:report`: exit 0; 0 runnable, 0 deferred, 0 real candidate
+  labels, 9 missing slot labels, synthetic examples excluded, insufficient
+  real-world evidence reported. `npm run eval:labels`: exit 0, valid empty
+  template.
+- Migration fixture test file: 18 passed, 0 failed.
+- `npm run release:preflight`: exit 0, `ok: true`, no local blockers, 11
+  external blockers (`migration-rehearsal`, `budget-observation`,
+  `b2-isolated-test`, `gemini`, `twitch`, `inngest`, `stripe`, `modal-worker`,
+  `dispatch-preflight`, `evaluation-real-labels`, `deployment`).
+- Browser QA was not repeated: no UI component changed. The 2026-12-18 Chrome
+  QA at 390×844 and 1440×900 remains the latest UI evidence.
+
+**Neon recheck (read-only) and pending approval:** `neon branches list` still
+returns only `br-tiny-breeze-bbu61plm` (`production`, `current_state: "archived"`,
+logical size `32948224`, primary/default, protected false), with no snapshots.
+No branch or write was made. Exact pending request: create a disposable branch
+`migration-rehearsal-2026-12-19` from `br-tiny-breeze-bbu61plm` via
+`POST /projects/lingering-bird-33477939/branches` with
+`{"branch":{"parent_id":"br-tiny-breeze-bbu61plm","name":"migration-rehearsal-2026-12-19"}}`
+(optionally with a short `suspend_timeout_seconds`). It may briefly wake the
+archived production branch; no production data/schema write occurs. Deleting
+the disposable branch after rehearsal needs separate explicit approval.
+
+**B2 isolated test remains blocked:** `check-integrations` shows production B2
+configured but untested; `B2_TEST_BUCKET_NAME`, `B2_TEST_ACCESS_KEY_ID` and
+`B2_TEST_SECRET_ACCESS_KEY` are missing. Exact setup when approved: create a
+separate private bucket in the same region, create a bucket-restricted key with
+only needed read/write/delete/list permissions, set the three `B2_TEST_*`
+variables in `.env.local` (never reuse production `S3_BUCKET_NAME`/`AWS_*`),
+run preflight (it rejects production reuse), then run the tiny synthetic
+fixture lifecycle (presigned PUT 600 s, HEAD, one confirmation/artifact,
+owner-only playback, expired URL rejection, cleanup object and confirm empty).
+No live B2 call was made.
+
+**Remaining blockers / authorization requests:** (1) create and later delete
+the disposable Neon rehearsal branch; (2) create a disposable B2 test bucket
+and restricted key, then approve one isolated upload/playback lifecycle test;
+(3) supply/approve live Gemini (`GEMINI_API_KEY`,
+`GEMINI_ANALYSIS_CONSENT=true`), Twitch (`TWITCH_CLIENT_ID`), Inngest cloud
+(`INNGEST_EVENT_KEY` + `INNGEST_SIGNING_KEY`, unset `INNGEST_DEV`), Stripe
+test-mode keys/price ids/webhook and Modal worker; (4) refresh the real Modal
+dashboard balance observation (last local observation is about 15,030 minutes
+old) and approve a dispatch only after the worker/gates pass; (5) deploy and
+push, neither of which was done.
+
 ## 0E. Final external validation push — 2026-12-19
 
 Started from commit `cba819d` on `main`. The dirty pre-existing
