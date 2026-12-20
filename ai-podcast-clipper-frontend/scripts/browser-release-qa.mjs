@@ -743,6 +743,39 @@ try {
   };
   record("usage-health-operator");
 
+  /* 8b. Billing disabled: no purchase calls, no purchase buttons, webhook off. */
+  await navigate(
+    "/dashboard",
+    `document.body.innerText.includes("QA Seeded Source")`,
+  );
+  const dashboardHasBuyCredits = await evalJson(
+    `return document.body.innerText.includes("Buy credits");`,
+  );
+  await navigate(
+    "/dashboard/billing",
+    `document.body.innerText.includes("Billing is disabled")`,
+  );
+  await sleep(300);
+  const billingSnap = await snapshotPage();
+  await shot("billing-disabled");
+  const webhookDisabled = await evalJson(`
+    const response = await fetch('/api/webhooks/stripe', {
+      method: 'POST',
+      headers: { 'stripe-signature': 'invalid' },
+      body: '{}',
+    });
+    return { status: response.status, body: await response.text() };
+  `);
+  snapshot = {
+    dashboardHasBuyCredits,
+    billingDisabledNotice: billingSnap.text.includes("Billing is disabled"),
+    billingPurchaseButtonsAbsent: !billingSnap.text.includes("Buy 50 credits") && !billingSnap.text.includes("Buy 150 credits"),
+    overflowX: billingSnap.overflowX,
+    unlabeledInteractive: billingSnap.unlabeledInteractive,
+    webhookStatus: webhookDisabled.status,
+  };
+  record("billing-disabled");
+
   /* 9. Logout and public health shape. */
   await evalJson(`
     const button = document.querySelector('[aria-label^="Account menu"]');

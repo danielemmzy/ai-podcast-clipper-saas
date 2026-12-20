@@ -75,15 +75,26 @@ if (has("DATABASE_URL_UNPOOLED") && !isUrl("DATABASE_URL_UNPOOLED", ["postgresql
 }
 if (has("BASE_URL") && !isUrl("BASE_URL", ["http:", "https:"])) urlProblems.push("BASE_URL");
 if (has("S3_ENDPOINT") && !isUrl("S3_ENDPOINT", ["https:", "http:"])) urlProblems.push("S3_ENDPOINT");
+const flagProblems = [];
+if (has("BILLING_ENABLED") && !["true", "false"].includes(values.BILLING_ENABLED)) {
+  flagProblems.push("BILLING_ENABLED must be true or false");
+}
+if (has("FEATURE_SOURCE_V2") && values.FEATURE_SOURCE_V2 !== "true") {
+  flagProblems.push("FEATURE_SOURCE_V2 must be true for the V1 source pipeline");
+}
+const billingEnabled = values.BILLING_ENABLED === "true";
 
-if (envMissing.length === 0 && urlProblems.length === 0) {
-  gate("environment", "ok", "required local environment names and URL shapes are present");
+if (envMissing.length === 0 && urlProblems.length === 0 && flagProblems.length === 0) {
+  gate("environment", "ok", "required local environment names, URL shapes and mode flags are valid", {
+    billingEnabled,
+    featureSourceV2: values.FEATURE_SOURCE_V2 ?? "default true",
+  });
 } else {
   gate(
     "environment",
     "blocked-local",
     "missing or malformed local environment entries (values not shown)",
-    { missing: envMissing, malformed: urlProblems },
+    { missing: envMissing, malformed: urlProblems, invalidFlags: flagProblems },
   );
 }
 gate(
@@ -261,14 +272,23 @@ for (const name of packNames) {
   }
 }
 const stripeConfigured = stripeProblems.length === 0;
-gate(
-  "stripe",
-  "blocked-external",
-  stripeConfigured
-    ? "Stripe test-mode configuration is consistent; no live transaction was run and webhook setup is still required"
-    : "Stripe test/live credentials, webhook secret or price ids are missing, placeholders or duplicated",
-  { configured: stripeConfigured, problems: stripeProblems, requiresAuthorization: true },
-);
+if (!billingEnabled) {
+  gate(
+    "stripe",
+    "disabled",
+    "billing is disabled (BILLING_ENABLED is not true); checkout and the Stripe webhook are inactive and Stripe values are optional for operator-only V1",
+    { billingEnabled: false, configured: false, problems: [], requiresAuthorization: false }
+  );
+} else {
+  gate(
+    "stripe",
+    "blocked-external",
+    stripeConfigured
+      ? "Stripe test-mode configuration is consistent; no live transaction was run and webhook setup is still required"
+      : "Stripe test/live credentials, webhook secret or price ids are missing, placeholders or duplicated",
+    { billingEnabled: true, configured: stripeConfigured, problems: stripeProblems, requiresAuthorization: true },
+  );
+}
 const modalStale = !balanceFresh;
 gate(
   "modal-worker",
@@ -406,7 +426,8 @@ console.log(
         },
         externalValidation: {
           passed: externalGateIds.filter((id) => gateById.get(id)?.state === "ok"),
-          blocked: externalGateIds.filter((id) => gateById.get(id)?.state !== "ok"),
+          blocked: externalGateIds.filter((id) => gateById.get(id)?.state === "blocked-external"),
+          disabled: externalGateIds.filter((id) => gateById.get(id)?.state === "disabled"),
         },
         explicitAuthorization: gates
           .filter((entry) => entry.requiresAuthorization === true)

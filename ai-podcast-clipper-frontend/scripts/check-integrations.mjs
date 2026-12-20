@@ -53,28 +53,121 @@ const ageMinutes = (key) => {
   if (!validDate(key)) return null;
   return Math.round((Date.now() - Date.parse(values[key])) / 60000);
 };
+const missing = (...keys) => keys.filter((key) => !has(key));
+const isLoopbackUrl = (key) => {
+  if (!validUrl(key)) return false;
+  try {
+    const url = new URL(values[key]);
+    return ["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname);
+  } catch {
+    return false;
+  }
+};
+const billingEnabled = values.BILLING_ENABLED === "true";
+const workerConfigProblems = [];
+if (!has("WORKER_GATEWAY")) workerConfigProblems.push("WORKER_GATEWAY is missing");
+else if (!["disabled", "fake", "http"].includes(values.WORKER_GATEWAY)) {
+  workerConfigProblems.push("WORKER_GATEWAY must be disabled, fake or http");
+}
+if (values.WORKER_GATEWAY === "http") {
+  if (!validUrl("WORKER_URL")) workerConfigProblems.push("WORKER_URL is missing or invalid");
+  else if (
+    new URL(values.WORKER_URL).protocol === "http:" &&
+    !isLoopbackUrl("WORKER_URL")
+  ) {
+    workerConfigProblems.push("WORKER_URL uses plain http outside loopback");
+  }
+  if (!has("WORKER_TOKEN")) workerConfigProblems.push("WORKER_TOKEN is missing");
+}
+const stripeMissing = billingEnabled
+  ? missing(
+      "STRIPE_SECRET_KEY",
+      "NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY",
+      "STRIPE_WEBHOOK_SECRET",
+      "STRIPE_SMALL_CREDIT_PACK",
+      "STRIPE_MEDIUM_CREDIT_PACK",
+      "STRIPE_LARGE_CREDIT_PACK",
+    )
+  : [];
+const stripeProblems = [];
+if (billingEnabled) {
+  if (has("STRIPE_SECRET_KEY") && !/^sk_(test|live)_/.test(values.STRIPE_SECRET_KEY)) {
+    stripeProblems.push("STRIPE_SECRET_KEY has an unexpected prefix or placeholder");
+  }
+  if (
+    has("NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY") &&
+    !/^pk_(test|live)_/.test(values.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY)
+  ) {
+    stripeProblems.push("NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY has an unexpected prefix or placeholder");
+  }
+  if (has("STRIPE_WEBHOOK_SECRET") && !/^whsec_/.test(values.STRIPE_WEBHOOK_SECRET)) {
+    stripeProblems.push("STRIPE_WEBHOOK_SECRET has an unexpected prefix or placeholder");
+  }
+  const packs = [
+    "STRIPE_SMALL_CREDIT_PACK",
+    "STRIPE_MEDIUM_CREDIT_PACK",
+    "STRIPE_LARGE_CREDIT_PACK",
+  ].map((key) => values[key] ?? "");
+  if (new Set(packs.filter((value) => value !== "")).size !== packs.filter((value) => value !== "").length) {
+    stripeProblems.push("credit pack price ids must be distinct");
+  }
+}
+const balanceAge = ageMinutes("MODAL_DASHBOARD_BALANCE_OBSERVED_AT");
+const b2TestMissing = missing(
+  "B2_TEST_BUCKET_NAME",
+  "B2_TEST_ACCESS_KEY_ID",
+  "B2_TEST_SECRET_ACCESS_KEY",
+);
+const b2TestReusesProduction =
+  has("B2_TEST_BUCKET_NAME") && values.B2_TEST_BUCKET_NAME === values.S3_BUCKET_NAME ||
+  has("B2_TEST_ACCESS_KEY_ID") &&
+    values.B2_TEST_ACCESS_KEY_ID === values.AWS_ACCESS_KEY_ID ||
+  has("B2_TEST_SECRET_ACCESS_KEY") &&
+    values.B2_TEST_SECRET_ACCESS_KEY === values.AWS_SECRET_ACCESS_KEY;
+const inngestCloudReady =
+  has("INNGEST_EVENT_KEY") && has("INNGEST_SIGNING_KEY") && !has("INNGEST_DEV");
 
 const report = {
   gemini: {
     apiKey: has("GEMINI_API_KEY") ? "configured" : "missing",
-    analysisConsent: has("GEMINI_ANALYSIS_CONSENT") ? "configured" : "missing",
+    apiKeyFormat:
+      has("GEMINI_API_KEY") && !/[\s\u0000-\u001f\u007f]/.test(values.GEMINI_API_KEY)
+        ? "valid"
+        : "missing-or-invalid",
+    analysisConsent: values.GEMINI_ANALYSIS_CONSENT === "true" ? "enabled" : "disabled",
+    model: "gemini-2.5-flash (single free-tier model; no paid fallback)",
+    timeoutMs: 60000,
+    retryPolicy: "no automatic retry",
+    missingVariables: [
+      ...missing("GEMINI_API_KEY"),
+      ...(values.GEMINI_ANALYSIS_CONSENT === "true" ? [] : ["GEMINI_ANALYSIS_CONSENT"]),
+    ],
     connectivity: "not tested; live calls require explicit authorization",
   },
   twitch: {
     clientId: has("TWITCH_CLIENT_ID") ? "configured" : "missing",
+    chatReplay: has("TWITCH_CLIENT_ID") ? "enabled" : "unavailable (optional)",
     urlIngestionEnabled: has("URL_INGESTION_ENABLED") ? "configured" : "default true",
+    missingVariables: missing("TWITCH_CLIENT_ID"),
+    optional: true,
     connectivity: "not tested; live requests require explicit authorization",
   },
   modal: {
     workerGateway: has("WORKER_GATEWAY") ? values.WORKER_GATEWAY : "missing",
     workerUrlValid: validUrl("WORKER_URL"),
+    workerUrlHttpsOrLoopback:
+      validUrl("WORKER_URL") &&
+      (new URL(values.WORKER_URL).protocol === "https:" || isLoopbackUrl("WORKER_URL")),
     workerToken: has("WORKER_TOKEN") ? "configured" : "missing",
+    workerConfigProblems,
     creditPeriodStartValid: validDate("MODAL_CREDIT_PERIOD_START"),
     dashboardRemainingValid: numeric("MODAL_DASHBOARD_REMAINING_USD"),
     balanceObservedAtValid: validDate("MODAL_DASHBOARD_BALANCE_OBSERVED_AT"),
-    balanceAgeMinutes: ageMinutes("MODAL_DASHBOARD_BALANCE_OBSERVED_AT"),
+    balanceAgeMinutes: balanceAge,
+    balanceFresh: balanceAge !== null && balanceAge <= 30,
     monthlyCap: has("MODAL_MONTHLY_CAP_USD") ? "configured" : "default 24",
     protectedReserve: has("MODAL_PROTECTED_RESERVE_USD") ? "configured" : "default 6",
+    dispatchReady: false,
     connectivity: "not tested; no GPU dispatch or worker call",
   },
   backblazeB2: {
@@ -83,6 +176,9 @@ const report = {
     accessKey: has("AWS_ACCESS_KEY_ID") ? "configured" : "missing",
     secretKey: has("AWS_SECRET_ACCESS_KEY") ? "configured" : "missing",
     region: has("AWS_REGION") ? "configured" : "missing",
+    isolatedTestConfigured: b2TestMissing.length === 0 && !b2TestReusesProduction,
+    isolatedTestMissingVariables: b2TestMissing,
+    isolatedTestReusesProduction: b2TestReusesProduction,
     connectivity: "not tested; no production bucket call",
   },
   neon: {
@@ -96,9 +192,13 @@ const report = {
     devMode: has("INNGEST_DEV") ? "configured" : "missing",
     eventKey: has("INNGEST_EVENT_KEY") ? "configured" : "missing",
     signingKey: has("INNGEST_SIGNING_KEY") ? "configured" : "missing",
+    cloudReady: inngestCloudReady,
+    missingVariables: missing("INNGEST_EVENT_KEY", "INNGEST_SIGNING_KEY"),
     connectivity: "not tested; no production workflow triggered",
   },
   stripe: {
+    billingEnabled: billingEnabled ? "enabled" : "disabled (default)",
+    required: billingEnabled ? "yes" : "no",
     secretKey: prefix("STRIPE_SECRET_KEY"),
     publishableKey: prefix("NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY"),
     webhookSecret: prefix("STRIPE_WEBHOOK_SECRET"),
@@ -107,7 +207,11 @@ const report = {
       medium: has("STRIPE_MEDIUM_CREDIT_PACK") ? "configured" : "missing",
       large: has("STRIPE_LARGE_CREDIT_PACK") ? "configured" : "missing",
     },
-    connectivity: "not tested; no live transaction",
+    missingVariables: stripeMissing,
+    problems: stripeProblems,
+    connectivity: billingEnabled
+      ? "not tested; no live transaction"
+      : "disabled; no Stripe call is made",
   },
   auth: {
     secret: has("AUTH_SECRET") ? "configured" : "missing",
