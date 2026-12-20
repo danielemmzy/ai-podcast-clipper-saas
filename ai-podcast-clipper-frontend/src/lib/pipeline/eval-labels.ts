@@ -20,13 +20,26 @@ import { z } from "zod";
 
 export const REVIEWED_LABELS_KIND = "real-reviewed-labels";
 
+/** The nine reviewed evaluation slot categories in `fixtures/sources.json`. */
+export const REVIEWED_LABEL_CATEGORIES = [
+  "podcast",
+  "interview",
+  "movie-compilation",
+  "gaming-twitch",
+  "gaming-youtube",
+  "educational",
+  "documentary",
+  "short-control",
+  "long-stream",
+] as const;
+
 export const ReviewedLabelSchema = z.object({
   id: z.string().trim().min(1).optional(),
   sourceRef: z.string().trim().min(1),
   candidateId: z.string().trim().min(1),
   label: z.enum(["accepted", "rejected"]),
   reason: z.string().trim().min(1),
-  category: z.string().trim().min(1).optional(),
+  category: z.enum(REVIEWED_LABEL_CATEGORIES).optional(),
   reviewedBy: z.string().trim().min(1),
   reviewedAt: z
     .string()
@@ -54,6 +67,7 @@ export type ReviewedLabelsProblemCode =
   | "MISSING_PROVENANCE"
   | "INVALID_DATE"
   | "INVALID_LABEL"
+  | "INVALID_CATEGORY"
   | "DUPLICATE_ID"
   | "DUPLICATE_CANDIDATE";
 
@@ -92,6 +106,7 @@ function mapIssueToCode(
   }
   if (field.endsWith("reviewedBy")) return "MISSING_PROVENANCE";
   if (field.endsWith("label")) return "INVALID_LABEL";
+  if (field.endsWith("category")) return "INVALID_CATEGORY";
   return "INVALID_FIELD";
 }
 
@@ -266,7 +281,7 @@ function normaliseLabel(label: ReviewedLabel): ReviewedLabel {
     candidateId: label.candidateId.trim(),
     label: label.label,
     reason: label.reason.trim(),
-    ...(label.category === undefined ? {} : { category: label.category.trim() }),
+    ...(label.category === undefined ? {} : { category: label.category }),
     reviewedBy: label.reviewedBy.trim(),
     reviewedAt: label.reviewedAt,
   };

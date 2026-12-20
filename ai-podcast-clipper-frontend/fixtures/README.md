@@ -78,7 +78,7 @@ Each label records:
 - `candidateId`: the candidate row id from the review page.
 - `label`: `accepted` or `rejected`.
 - `reason`: one line explaining the decision.
-- `category`: optional; use the slot's category.
+- `category`: optional; one of the nine slot categories in `fixtures/sources.json` (`podcast`, `interview`, `movie-compilation`, `gaming-twitch`, `gaming-youtube`, `educational`, `documentary`, `short-control`, `long-stream`).
 - `reviewedBy` / `reviewedAt`: required provenance.
 
 Validate, import and export with local files only:

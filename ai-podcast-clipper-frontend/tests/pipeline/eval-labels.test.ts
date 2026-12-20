@@ -84,6 +84,19 @@ test("missing reason, invalid label and missing provenance are reported by code"
   assert.ok(codes.includes("INVALID_DATE"));
 });
 
+test("an unknown category is refused and a known category is accepted", () => {
+  const invalid = validateReviewedLabels(
+    file([label({ id: "bad-cat", candidateId: "c1", category: "talk-show" })]),
+  );
+  assert.equal(invalid.ok, false);
+  assert.ok(invalid.problems.some((problem) => problem.code === "INVALID_CATEGORY"));
+
+  const valid = validateReviewedLabels(
+    file([label({ id: "good-cat", candidateId: "c2", category: "long-stream" })]),
+  );
+  assert.equal(valid.ok, true);
+});
+
 test("duplicate ids and duplicate (sourceRef, candidateId) labels are refused", () => {
   const duplicateId = validateReviewedLabels(
     file([
