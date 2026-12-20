@@ -1,5 +1,144 @@
 # AI Podcast Clipper — next-session handoff
 
+## 0G. V1 completion push — 2026-12-20
+
+Started from commit `b53cdeb` on `main`. The dirty pre-existing
+`ai-podcast-clipper-backend/asd` gitlink was preserved untouched. Nothing was
+pushed, deployed, or run against a live Stripe/Gemini/Twitch/Inngest call, Neon
+branch write, production B2 write, or GPU dispatch. No secret was printed.
+Budget policy is unchanged ($30 credits, $24 hard cap, $6 reserve, $22 project
+ceiling, anchor `2026-12-01T00:00:00Z`); O-06 remains consumed;
+`WORKER_PIPELINE_READY` stays unset. Local commits after `b53cdeb` are listed
+by `git log --oneline b53cdeb..HEAD`; this handoff is in the final docs commit.
+
+**Implemented in this session:**
+
+- **Safe billing-disabled V1** (`src/lib/pipeline/billing-config.ts`,
+  `src/env.js`, `src/actions/stripe.ts`, `src/actions/auth.ts`,
+  `src/app/api/webhooks/stripe/route.ts`, billing/layout/dashboard/nav
+  components, `.env.example`, tests). `BILLING_ENABLED` defaults to false;
+  Stripe env values are optional and production boot validation succeeds with
+  no Stripe values. Dashboard hides "Buy credits"; `/dashboard/billing` shows a
+  disabled notice; checkout refuses before creating a Stripe client; signup
+  skips Stripe and redacts failure detail; `POST /api/webhooks/stripe` returns
+  503 without verifying or granting credits. When enabled, incomplete,
+  placeholder or duplicate Stripe settings fail closed. V1 can deploy safely
+  with billing disabled; do not set `BILLING_ENABLED=true` without real tested
+  configuration.
+- **Inngest cloud readiness** (`src/lib/pipeline/inngest-config.ts`,
+  `src/app/api/health/route.ts`, `src/server/health-probe.ts`, tests). Cloud
+  mode now requires both `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY`; a partial
+  setup is degraded and names the missing variable to signed-in operators.
+- **Source pipeline default** (`src/env.js`, `scripts/release-preflight.mjs`).
+  `FEATURE_SOURCE_V2` now defaults to true; preflight flags explicit false as a
+  local V1 blocker.
+- **Readiness output and preflight** (`scripts/check-integrations.mjs`,
+  `scripts/release-preflight.mjs`). Check output lists exact missing variables
+  for Gemini, Twitch, Inngest, isolated B2 and Modal config problems without
+  values. Preflight reports `stripe` as `disabled` when billing is off and adds
+  `summary.externalValidation.disabled`; local dispatch blockers and isolated
+  B2 requirements remain explicit.
+- **Browser QA** (`scripts/browser-release-qa.mjs`). Added a `billing-disabled`
+  step: no Buy credits button, disabled notice, no purchase buttons and
+  webhook HTTP 503.
+- **Docs** (`docs/DEPLOYMENT.md`, `docs/RELEASE-CHECKLIST.md`,
+  `prisma/migrations/README.md`, `scripts/create-test-user.mjs`). Added
+  required-vs-optional V1 settings, provider readiness matrix,
+  billing-disabled deployment policy, bounded isolated B2 lifecycle steps,
+  final GPU dispatch checklist, smoke checks and updated counts.
+
+**Verified in this session:**
+
+- `npm test`: **1,514 tests, 1,513 passed, 0 failed, 1 skipped**, exit 0.
+- Real PostgreSQL 16 suite on disposable container (port 55436,
+  `prisma db push --skip-generate`, `TEST_DATABASE_URL=... npm run test:postgres`):
+  **17 passed, 0 failed**, exit 0. Container removed.
+- `npx tsc --noEmit`: exit 0. `npm run lint`: exit 0 (same 3 pre-existing
+  warnings). `npm run build`: exit 0 (including `/dashboard/billing` built as a
+  server component).
+- Focused storage/provider/config suite (migration, storage, upload, Twitch,
+  Gemini, worker, billing, Inngest): **100 passed, 0 failed**, exit 0.
+- `npm run simulate:operator` with Impact fallback: exit 0, 2 candidates,
+  1080×1920, 30.5 s clip, 11 resilience checks true.
+- `npm run eval:report` and `npm run eval:labels`: exit 0; valid, 0 real labels,
+  9 missing label slots, synthetic examples excluded, insufficient real-world
+  evidence reported.
+- `node scripts/check-integrations.mjs`: exit 0, no secrets printed; lists
+  missing provider variables. `node scripts/check-tools.mjs`: exit 0; FFmpeg/
+  FFprobe present, yt-dlp and Anton missing. `node --check` on edited scripts:
+  exit 0.
+- `npm run release:preflight`: exit 0, `ok: true`, no local blockers;
+  external blockers: `migration-rehearsal`, `budget-observation`,
+  `b2-isolated-test`, `gemini`, `twitch`, `inngest`, `modal-worker`,
+  `dispatch-preflight`, `evaluation-real-labels`, `deployment`; `stripe` is
+  `disabled`; dispatch is blocked by stale balance and unread ledger/approval.
+- Production env validation with Stripe variables unset: exit 0;
+  `BILLING_ENABLED=false`, `FEATURE_SOURCE_V2=true`, Stripe values undefined.
+- **Browser QA re-run** against a disposable PostgreSQL database, local dev
+  server, fake S3 and fake Inngest at **390×844 mobile** and **1440×900
+  desktop**: exit 0, 22 steps each, 0 uncaught exceptions, 0 console errors, 0
+  failed requests, 0 unlabelled controls, 0 horizontal overflow. The
+  `billing-disabled` step confirmed no Buy credits button, disabled notice, no
+  purchase buttons and webhook 503. Local server/container were stopped and
+  removed; production data/storage stayed untouched.
+
+**Neon status and approval:** read-only `neon branches list` on 2026-12-20
+returned only `br-tiny-breeze-bbu61plm` (`production`, archived, logical size
+`32948224`, primary/default, not protected) and no snapshots. State, cost,
+impact and procedure are unchanged. **No branch was created.** Exact pending
+approval: create `migration-rehearsal-2026-12-19` from
+`br-tiny-breeze-bbu61plm` via
+`POST /projects/lingering-bird-33477939/branches` with
+`{"branch":{"parent_id":"br-tiny-breeze-bbu61plm","name":"migration-rehearsal-2026-12-19"}}`
+(optionally with `suspend_timeout_seconds`); it may briefly wake the archived
+production branch and does not write production data/schema. Deletion after
+rehearsal needs separate approval.
+
+**B2 isolated status:** production B2 remains configured and untested;
+`B2_TEST_BUCKET_NAME`, `B2_TEST_ACCESS_KEY_ID` and
+`B2_TEST_SECRET_ACCESS_KEY` are missing; preflight reports
+`isolatedConfigured: false`, no production reuse. Exact setup when approved:
+separate private test bucket, restricted key, set the three `B2_TEST_*` values
+in `.env.local`, confirm preflight rejects production reuse, then run the
+bounded synthetic lifecycle documented in `docs/DEPLOYMENT.md` (upload, HEAD,
+confirmation, private playback, expiry, duplicate confirmation, mismatch
+rejection, cleanup). No live B2 call was made.
+
+**Provider / dispatch readiness:**
+
+- Gemini: `GEMINI_API_KEY` and `GEMINI_ANALYSIS_CONSENT=true` missing; model
+  `gemini-2.5-flash`, base URL and 60 s timeout configured; no automatic retry
+  or paid fallback; consent/key gates block calls.
+- Twitch: `TWITCH_CLIENT_ID` missing; chat replay optional/unavailable; local
+  `yt-dlp` missing so URL ingestion is unavailable until the approved binary is
+  present. Upload-only V1 is not blocked by this.
+- Inngest: dev mode only; `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY` missing;
+  cloud health requires both and remains degraded locally.
+- Modal: gateway `http`, URL valid/secure, token configured, budget anchor
+  valid; dashboard balance observation is stale (about 15,725 minutes on
+  2026-12-20); no dispatch. O-06 is consumed; get fresh dashboard balance,
+  timestamp and a new approval; follow the final dispatch checklist.
+- Stripe: placeholder keys; billing disabled; no Stripe call made. Billing
+  disabled is safe for operator-only V1. Enabling requires real test/live keys,
+  webhook secret and distinct pack price ids plus explicit approval.
+- Anton font is missing locally; captioned render uses explicit Impact fallback
+  in local simulation only. Production render needs the licensed font or no
+  captions.
+
+**Remaining product defects / gaps:** no new defect was found in the locally
+tested upload, review, render, playback, usage, auth, ownership, health or
+billing-disabled paths. Remaining items are external validation/credentials,
+font/yt-dlp assets, full screen-reader audit and the fact that V1 does not sell
+or consume purchased credits. No production readiness claim is made.
+
+**Exact external approvals still needed:** (1) create/delete the disposable
+Neon rehearsal branch; (2) create the isolated B2 bucket/key and approve one
+bounded test; (3) live Gemini key/consent, optional Twitch Client-ID, Inngest
+cloud event/signing keys and sync, Modal fresh balance/worker evidence and new
+approval; (4) any Stripe enablement (not required for billing-disabled V1);
+(5) deploy/push and font provisioning. Release assessment: **Release Candidate
+1 pending external validation**.
+
 ## 0F. Hardening, tests and preflight follow-up — 2026-12-20
 
 Started from commit `e040baf` on `main`. The pre-existing dirty

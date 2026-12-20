@@ -112,6 +112,11 @@ snapshot, restore or compute write was created. The proposed
 remain unapproved; do not retry the create call without explicit written
 approval.
 
+Re-checked read-only again during the V1 completion push (2026-12-20): still one
+archived `production` branch, same logical size, no snapshots. Cost, impact and
+procedure are unchanged. The branch was not created; the approval request above
+remains pending and deletion still needs separate approval.
+
 ## Rules
 
 1. **Never run `prisma db push` against production.** It is not a migration:

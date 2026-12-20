@@ -1,7 +1,7 @@
 # Release candidate 1 — checklist and rollback
 
 **Last updated:** 2026-12-20
-**Scope:** operator-only AI Podcast Clipper. No public signup, no billing UI.
+**Scope:** operator-only AI Podcast Clipper. No public signup; billing is disabled by default.
 
 This checklist separates three different states. Do not treat one as another.
 
@@ -45,10 +45,10 @@ node scripts/check-integrations.mjs
 #   node scripts/browser-release-qa.mjs
 ```
 
-Verified on 2026-12-20 (latest session), retaining 2026-12-19 and 2026-12-18
-checks:
+Verified on 2026-12-20 V1 completion session, retaining the prior 2026-12-20,
+2026-12-19 and 2026-12-18 checks:
 
-- Unit/integration suite: **1,506 tests, 1,505 passed, 0 failed, 1 skipped**
+- Unit/integration suite: **1,514 tests, 1,513 passed, 0 failed, 1 skipped**
   (PostgreSQL integration file skipped when `TEST_DATABASE_URL` is unset).
 - Real PostgreSQL suite on a disposable PostgreSQL 16 container: **17 passed,
   0 failed**. Includes the upload begin/confirm lifecycle, concurrent
@@ -65,25 +65,41 @@ checks:
   excluded, and explicit insufficient real-world evidence message.
 - `npm run eval:labels`: exit 0, template valid, 0 real labels.
 - `npm run release:preflight`: exit 0, `ok: true`, no local structural
-  blockers, and explicit external blockers (migration rehearsal, fresh
-  balance, isolated B2, Gemini, Twitch, Inngest cloud, Stripe, Modal worker,
-  `dispatch-preflight`, real labels, deployment). The JSON `summary` separates
-  local structural checks, external validation and explicit authorization. It
-  reports Stripe placeholder/missing/duplicate settings, rejects isolated B2
-  test values equal to production values, and lists local dispatch blockers
-  (`dispatchAllowed: false`). Prints no secret values.
-- Migration fixture test suite: 18 passed, 0 failed. Authenticated Chrome QA was
-  not repeated this session because no UI component changed; the previous
-  mobile/desktop QA evidence remains valid for the reviewed UI.
-- Security and contract regressions from this session: signing/presign/probe
-  and queue error descriptions redact storage credentials and signed URLs;
-  Twitch provider pasted output is redacted before classification; render
-  queue drain/list is scoped to the signed-in owner both in unit tests and on
-  real PostgreSQL; Stripe async payment success, multi-line refusal,
-  refund/dispute acknowledgement and price-config checks are covered; eval
-  label categories reject unknown values with `INVALID_CATEGORY`.
-- **Authenticated browser QA** on local seeded data with fake local storage and
-  fake local Inngest, at **390×844 mobile** and **1440×900 desktop**:
+  blockers, and external blockers (migration rehearsal, fresh balance, isolated
+  B2, Gemini, Twitch, Inngest cloud, Modal worker, `dispatch-preflight`, real
+  labels, deployment). `stripe` is reported as `disabled` in
+  `summary.externalValidation.disabled` when `BILLING_ENABLED=false`, not as a
+  blocker. The JSON `summary` separates local structural checks, external
+  validation and explicit authorization. It reports isolated B2 missing
+  variables, validates mode flags, and lists local dispatch blockers
+  (`dispatchAllowed: false`, stale balance). Prints no secret values.
+- Migration fixture test suite: 18 passed, 0 failed. Storage/provider focused
+  suite: 100 passed, 0 failed.
+- **Billing-disabled V1 hardening** (verified): `BILLING_ENABLED=false` is the
+  default; production boot validation passes with empty Stripe variables;
+  dashboard hides "Buy credits"; `/dashboard/billing` shows a disabled notice
+  with no purchase buttons; `POST /api/webhooks/stripe` returns 503 without
+  calling Stripe or granting credits; `signUp` skips Stripe; and checkout
+  refuses before creating a Stripe client. `BILLING_ENABLED=true` requires
+  non-placeholder test/live keys and distinct price ids.
+- **Inngest readiness hardening** (verified): cloud health now requires both
+  `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY`; partial configuration is
+  degraded and names the missing variable. `FEATURE_SOURCE_V2` now defaults to
+  true and preflight rejects an explicit false value for V1.
+- **Authenticated browser QA was repeated** for the billing-disabled UI and
+  server behavior at **390×844 mobile** and **1440×900 desktop**, 22 steps per
+  viewport, exit 0, 0 uncaught exceptions, 0 console errors, 0 failed network
+  requests, 0 unlabelled controls, 0 horizontal overflow. The new
+  `billing-disabled` step confirmed no Buy credits button, disabled billing
+  notice, no purchase buttons and webhook HTTP 503.
+- Prior-session security and contract regressions retained: signing/presign/
+  probe and queue error redaction; Twitch provider output redaction; render
+  queue owner scoping in unit and real PostgreSQL tests; Stripe async payment
+  success, multi-line refusal, refund/dispute acknowledgement and price-config
+  checks; eval label category validation (`INVALID_CATEGORY`).
+- **Authenticated browser QA (prior 2026-12-18 coverage, re-run 2026-12-20)**
+  on local seeded data with fake local storage and fake local Inngest, at
+  **390×844 mobile** and **1440×900 desktop**:
   protected-route redirect, invalid login, valid login, session persistence,
   logout, upload keyboard focus/Enter/Space, invalid/empty file validation,
   rights gate, loading state, duplicate-submit disabled state, failed PUT
@@ -134,7 +150,23 @@ checks:
 - **Release preflight** (`scripts/release-preflight.mjs`): read-only local gate
   report with no network calls and no secret output.
 
-Defects fixed in the 2026-12-20 hardening session:
+Defects fixed in the 2026-12-20 V1 completion session:
+
+- Placeholder Stripe keys were still advertised as active billing, checkout
+  could call Stripe, signup attempted customer creation, and the webhook had no
+  disabled mode. Added `BILLING_ENABLED` (default false), optional Stripe env
+  validation, disabled UI state, action/webhook guards and redacted signup
+  failure logging. V1 can deploy with billing safely disabled.
+- Inngest health reported cloud mode with only an event key, hiding a missing
+  signing key. Health now requires both cloud keys and names missing variables.
+- `FEATURE_SOURCE_V2` defaulted to false, keeping the retired legacy workflow
+  selectable by omission. Default is now true and preflight rejects explicit
+  false for V1.
+- Integration readiness output now lists exact missing provider variables
+  (Gemini, Twitch, Inngest, B2 isolated test, Modal config problems) without
+  values.
+
+Defects fixed in the prior 2026-12-20 hardening session:
 
 - Render queue drain/list was not scoped by owner `userId`; a signed-in user
   could trigger/process queued jobs from another user's candidates. Store,
@@ -178,8 +210,9 @@ Known local gaps:
   backup/branch was not run; the only branch is archived and has no snapshot.
   The branch-creation request remains unapproved.
 - No real Gemini call, Twitch request, Modal GPU dispatch or Stripe live
-  transaction was run. Stripe keys are still placeholders; Inngest has no
-  cloud event or signing key.
+  transaction was run. Stripe remains disabled with placeholder values;
+  Inngest has no cloud event or signing key; yt-dlp and the Anton font are
+  missing locally (Anton blocks default captioned rendering).
 - No real reviewed evaluation URLs or candidate labels have been supplied.
 - Keyboard testing covered the upload dropzone and account menu; it was not a
   full screen-reader audit.
@@ -191,12 +224,13 @@ Confirm each item in the target environment before release:
 - **Neon / PostgreSQL**: production `DATABASE_URL` and `DATABASE_URL_UNPOOLED`;
   a disposable branch or verified backup created from the current production
   schema; read-only verification of `_prisma_migrations` and existing tables;
-  `prisma migrate status` clean after the approved migration. On 2026-12-19 the
-  Neon project listed only the `production` branch
-  (`br-tiny-breeze-bbu61plm`, state `archived`), with no snapshots and no
-  backup schedule. No branch or snapshot was created. Creating a branch from
+  `prisma migrate status` clean after the approved migration. Read-only checks
+  on 2026-12-19 and again on 2026-12-20 listed only the `production` branch
+  (`br-tiny-breeze-bbu61plm`, state `archived`, ~32.9 MB), with no snapshots and
+  no backup schedule. No branch or snapshot was created. Creating a branch from
   the archived production branch can briefly wake production and needs explicit
-  approval; proposed name `migration-rehearsal-2026-12-19`.
+  approval; proposed name `migration-rehearsal-2026-12-19`. Deleting it later
+  needs separate approval.
 - **Backblaze B2**: private bucket, application key scoped to it, CORS for
   direct uploads, lifecycle/retention policy for temp and source objects.
   Confirm upload HEAD verification and signed playback against the real bucket.
@@ -208,8 +242,8 @@ Confirm each item in the target environment before release:
   health endpoint reachable with its token, current month dashboard balance
   observed fresh (not stale), budget anchor `2026-12-01T00:00:00Z`, `$30`
   monthly credits, `$24` hard cap, `$6` reserve, `$22` project ceiling
-  unchanged. Current local balance observation is stale (about 15,030 minutes
-  old on 2026-12-19), so dispatch is blocked.
+  unchanged. Current local balance observation is stale (about 15,725 minutes
+  old on 2026-12-20), so dispatch is blocked.
 - **Inngest**: app synced to the target environment, function URLs and signing
   keys correct, events flowing to production handlers. Local config has
   `INNGEST_DEV=1` and no `INNGEST_EVENT_KEY` or `INNGEST_SIGNING_KEY`.
@@ -219,11 +253,12 @@ Confirm each item in the target environment before release:
 - **Twitch chat (optional)**: `TWITCH_CLIENT_ID` and one approved verification
   request. Chat evidence is optional; absence must remain non-fatal. Currently
   missing locally.
-- **Stripe**: local keys are placeholders; test/live `sk_test_`/`pk_test_`,
-  `whsec_` and distinct price IDs for the three packs must be supplied for the
-  target environment. Refund/dispute events are acknowledged without automatic
-  credit deduction; any clawback is a manual operator adjustment. No live or
-  test-mode transaction was run.
+- **Stripe (optional for V1)**: keep `BILLING_ENABLED=false` with empty or
+  placeholder Stripe values for a billing-disabled deployment. If billing is
+  turned on, supply real `sk_test_`/`pk_test_`, `whsec_` and distinct price IDs
+  for the three packs; incomplete settings fail closed. Refund/dispute events
+  are acknowledged without automatic credit deduction; any clawback is a manual
+  operator adjustment. No live or test-mode transaction was run.
 - **Font (O-03)**: licensed Anton font present in the expected asset directory.
   Until then captioned render refuses, or an explicit fallback is configured for
   local simulation only.
@@ -250,7 +285,8 @@ Do not run these without a recorded decision from the operator:
 - Dispatching paid Modal GPU runs or changing budget limits/anchor.
 - Running paid Gemini discovery on real sources.
 - Processing real Twitch VODs or making live Twitch requests.
-- Creating or capturing Stripe test-mode or live payments and webhook events.
+- Enabling billing (`BILLING_ENABLED=true`), capturing Stripe test-mode or live
+  payments, or sending Stripe webhook events. Billing remains disabled for V1.
 - Sending live Gemini/Twitch requests or production Inngest events.
 - Downloading or bundling third-party fonts.
 - Deploying frontend, worker or Inngest changes.
@@ -319,7 +355,9 @@ at mobile and desktop sizes, deterministic storage lifecycle, and read-only
 evaluation validation all pass. The release is **not cleared for production**
 until the real production-schema snapshot rehearsal, isolated B2 verification,
 real provider credentials/connectivity, and explicit operator authorization are
-completed. The 2026-12-20 hardening session added local regression fixes for
-queue ownership, error redaction, Stripe webhook behavior, evaluation category
-validation and preflight coverage, but these do not replace external
-validation. No claim of production readiness is made.
+completed. The 2026-12-20 V1 completion session added a safe billing-disabled
+mode, stricter Inngest readiness, source-pipeline default hardening, expanded
+readiness output, mobile/desktop browser QA and deployment/dispatch runbook
+updates; it does not replace external validation. Billing-disabled V1 is locally
+verified and can proceed to a deployment review only after the remaining
+external approvals are completed. No claim of production readiness is made.

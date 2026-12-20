@@ -18,10 +18,56 @@ Commands run from the repository root unless stated otherwise.
 | Modal | the GPU chunk worker | yes, before any chunk can be transcribed |
 | Gemini (free tier) | candidate drafting | yes, before candidates appear |
 | Twitch application Client-ID | VOD chat replay | optional; media works without it |
-| Stripe | credit checkout | placeholders until billing is approved |
+| Stripe | credit checkout and webhook | optional for operator-only V1; disabled by default (`BILLING_ENABLED=false`) |
 
 The laptop that runs the app also runs FFmpeg for rendering. A deployed app
 without a renderer can review and approve, but cannot produce a clip.
+
+### Provider readiness (read-only inspection, 2026-12-20)
+
+No live provider call or transaction was made. `node scripts/check-integrations.mjs`
+reports presence, shape and missing variable names without values.
+
+| Provider | Local state | Missing / blocker |
+|---|---|---|
+| Gemini | key and consent missing; model `gemini-2.5-flash`, base URL `https://generativelanguage.googleapis.com/v1beta`, 60 s timeout, no automatic retry, free-tier only | `GEMINI_API_KEY`, `GEMINI_ANALYSIS_CONSENT=true` |
+| Twitch | Client-ID missing; chat replay unavailable; media ingestion is optional and needs approved yt-dlp/FFmpeg | `TWITCH_CLIENT_ID` (optional only for chat replay) |
+| Inngest | dev mode set; no event or signing key; cloud health requires both | `INNGEST_EVENT_KEY`, `INNGEST_SIGNING_KEY`, and unset `INNGEST_DEV` |
+| Modal | gateway `http`, URL valid and secure, token configured, budget anchor valid; balance observation stale (about 15,725 min); no dispatch | fresh `MODAL_DASHBOARD_REMAINING_USD` + `MODAL_DASHBOARD_BALANCE_OBSERVED_AT`, new approval, explicit authorization |
+| Stripe | placeholder keys; billing disabled by default; no Stripe call made | None for billing-disabled V1; when enabled: real `sk_test_`, `pk_test_`, `whsec_`, three distinct price ids |
+| Backblaze B2 | production bucket credentials configured and untested; isolated test missing | `B2_TEST_BUCKET_NAME`, `B2_TEST_ACCESS_KEY_ID`, `B2_TEST_SECRET_ACCESS_KEY` |
+| Local tools | FFmpeg and FFprobe present; yt-dlp and Anton font missing | Anton font is required for captioned render; yt-dlp only for URL ingestion |
+
+### Required settings vs optional features (V1)
+
+Required for a working operator-only V1:
+
+- Neon `DATABASE_URL` and `DATABASE_URL_UNPOOLED`, `AUTH_SECRET`, `BASE_URL`
+  (HTTPS origin in production).
+- Private Backblaze B2 bucket plus `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+  `AWS_REGION`, `S3_BUCKET_NAME`, `S3_ENDPOINT`, and CORS for browser uploads.
+- Inngest cloud: `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY`, with
+  `INNGEST_DEV` unset. Local development may use `INNGEST_DEV=1` instead.
+- Modal worker (`WORKER_GATEWAY=http`, `WORKER_URL` over HTTPS with
+  `WORKER_TOKEN`) and the approved budget settings/anchor before any dispatch.
+- Gemini `GEMINI_API_KEY` plus `GEMINI_ANALYSIS_CONSENT=true` before drafting.
+- `FEATURE_SOURCE_V2=true` (the default) so the V1 source pipeline is active.
+- FFmpeg and FFprobe on the render host, plus the licensed Anton font required
+  by default (or an explicit fallback only for local simulation).
+
+Optional or feature-gated:
+
+- Stripe/billing (`BILLING_ENABLED=false` by default): no Stripe configuration
+  is needed while disabled; see the billing policy below.
+- `TWITCH_CLIENT_ID`: enables VOD chat replay; media ingestion still works
+  without it.
+- URL ingestion (`URL_INGESTION_ENABLED=true`) needs the approved `yt-dlp`
+  binary and FFmpeg pair; upload-only V1 can leave it unused or turned off.
+- Local ASR is not required; analysis uses the remote worker.
+- `PROCESS_VIDEO_ENDPOINT` and `PROCESS_VIDEO_ENDPOINT_AUTH` are legacy values
+  still required by `src/env.js`; they are never called when
+  `FEATURE_SOURCE_V2=true`. Keep them set to non-empty placeholders unless the
+  retired legacy path is explicitly needed.
 
 ### Safe preflight (no network, no writes)
 
@@ -37,13 +83,16 @@ npm run eval:labels                   # real reviewed labels validation
 
 `release:preflight` exits 0 when no local structural blocker exists. External
 blockers (`migration-rehearsal`, `budget-observation`, `b2-isolated-test`,
-`gemini`, `twitch`, `inngest`, `stripe`, `modal-worker`, `dispatch-preflight`,
+`gemini`, `twitch`, `inngest`, `modal-worker`, `dispatch-preflight`,
 `evaluation-real-labels`, `deployment`) remain explicit and need operator
-credentials or authorization. Its JSON includes a `summary` that separates
-`localStructural`, `externalValidation` and `explicitAuthorization`, plus a
-`dispatch-preflight` gate with every known dispatch blocker. It never calls a
-provider, the database or S3. Test, build, TypeScript, lint and browser results
-are verified separately and recorded in `docs/RELEASE-CHECKLIST.md`.
+credentials or authorization. When billing is disabled (default), the `stripe`
+gate is reported as `disabled` and is not a V1 blocker; when
+`BILLING_ENABLED=true`, Stripe configuration and webhook validation are
+required. Its JSON includes a `summary` that separates `localStructural`,
+`externalValidation` and `explicitAuthorization`, plus a `dispatch-preflight`
+gate with every known dispatch blocker. It never calls a provider, the database
+or S3. Test, build, TypeScript, lint and browser results are verified separately
+and recorded in `docs/RELEASE-CHECKLIST.md`.
 
 ---
 
@@ -74,8 +123,33 @@ are verified separately and recorded in `docs/RELEASE-CHECKLIST.md`.
    ready pipeline. It is an attestation, not a switch.
 5. Keep the public signup closed (`SIGNUP_ENABLED=false`) unless an invite code
    is configured. The operator-only install has no public signup.
+6. Leave `BILLING_ENABLED=false` for operator-only V1. Stripe variables may be
+   empty in that mode. Set `BILLING_ENABLED=true` only when the Stripe keys,
+   price ids and webhook are real and tested.
+7. Keep `FEATURE_SOURCE_V2=true` (the env default). `false` selects the retired
+   legacy single-request workflow and is a preflight blocker for V1.
 
-### Stripe and credit policy
+### Billing-disabled V1 deployment
+
+V1 can safely deploy with `BILLING_ENABLED=false` (the default) and empty
+`STRIPE_*` / `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` values:
+
+- The dashboard hides the "Buy credits" buttons and `/dashboard/billing` shows
+  a disabled notice instead of purchase forms.
+- `createCheckoutSession` refuses before creating a Stripe client when billing
+  is off or misconfigured.
+- `signUp` does not call Stripe; public signup is closed, so create the first
+  operator account with `scripts/create-test-user.mjs` against the target
+  database.
+- `POST /api/webhooks/stripe` returns HTTP 503 without verifying signatures,
+  retrieving sessions or granting credits.
+- Health and logs expose no Stripe values; release preflight reports billing as
+  disabled and does not treat placeholders as an active billing setup.
+- Default signup credits are a display/legacy field. The V1 scan pipeline does
+  not sell or consume purchased credits; do not enable `BILLING_ENABLED=true`
+  until billing behavior is approved and tested.
+
+### Stripe and credit policy (when billing is enabled)
 
 Stripe credentials in `.env.local` are placeholders and no live transaction has
 run. When billing is approved:
@@ -160,8 +234,9 @@ Cloud:
 5. Production checklist: unset `INNGEST_DEV`; set `INNGEST_EVENT_KEY` and
    `INNGEST_SIGNING_KEY` from the Inngest app; confirm the function URL is
    `https://<origin>/api/inngest`; verify `/api/health` reports `inngest` as
-   configured in cloud mode; then send one test event only with explicit
-   approval. Do not keep dev mode and a cloud key together.
+   configured in cloud mode. `/api/health` reports `inngest` as degraded and
+   names any missing key until both keys are present. Send one test event only
+   with explicit approval. Do not keep dev mode and a cloud key together.
 
 Event payloads are validated by `src/inngest/event-schemas.ts`. Malformed
 events fail before any database or worker call. Each function uses bounded
@@ -188,10 +263,25 @@ lost; without a running Inngest there is no recovery.
      `AWS_*` values unchanged.
    - Run `npm run release:preflight`; it rejects test values equal to the
      production bucket or keys. Live upload still needs explicit approval.
-   - Use only a tiny synthetic fixture, verify presigned PUT expiry (600 s),
-     HEAD, single confirmation/artifact, owner-only playback and expired URL
-     rejection, then delete the test object and confirm cleanup. Never call
-     production storage from tests.
+   - Currently none of `B2_TEST_BUCKET_NAME`, `B2_TEST_ACCESS_KEY_ID` and
+     `B2_TEST_SECRET_ACCESS_KEY` is configured. `node scripts/check-integrations.mjs`
+     lists them under `backblazeB2.isolatedTestMissingVariables`, and
+     `release:preflight` rejects any test value that equals a production value.
+   - Once an isolated bucket/key exists and a live test is explicitly
+     authorized, run one bounded synthetic lifecycle using the test bucket only:
+     1. Upload one tiny synthetic fixture through a presigned PUT.
+     2. HEAD the object; confirm size and content type.
+     3. Confirm once; confirm exactly one `source-original` artifact and READY
+        source are recorded.
+     4. Request private playback; verify the URL works for the owner and is not
+        public.
+     5. Verify presigned URL expiry (600 s upload PUT; playback expiry is
+        enforced by storage) by checking an expired URL is rejected.
+     6. Repeat confirmation; verify idempotency creates no second artifact.
+     7. Submit a size/content-type mismatch; verify it is rejected without a
+        READY source.
+     8. Delete the fixture and verify cleanup; leave production objects
+        untouched. Never call production storage from tests.
 3. CORS must allow the browser's presigned PUT for direct uploads:
 
    ```bash
@@ -230,6 +320,35 @@ balance from a script, and do not reuse a consumed approval. Run
 neither command dispatches GPU work. `WORKER_PIPELINE_READY` stays unset until a
 measured GPU run proves readiness.
 
+### Final GPU dispatch checklist
+
+Do not dispatch without fresh dashboard evidence and explicit written
+operator authorization. Re-check every item immediately before a run:
+
+1. **Fresh dashboard balance**: read the Modal dashboard and record
+   `MODAL_DASHBOARD_REMAINING_USD` plus UTC
+   `MODAL_DASHBOARD_BALANCE_OBSERVED_AT`. The observation must be under 30
+   minutes old; a script must not invent or refresh it. Current local
+   observation is stale (about 15,725 minutes on 2026-12-20).
+2. **Budget policy unchanged**: $30 monthly credits, $24 hard cap, $6 protected
+   reserve, $22 project ceiling, anchor `2026-12-01T00:00:00Z`. Compute effective
+   headroom as the lower of cap/ceiling and dashboard balance minus reserve,
+   minus already committed measured + reserved spend from the ledger.
+3. **Approval**: use a fresh, unconsumed approval for `modal-evidence-run`;
+   O-06 is consumed and must not be reused. Record approval id, approved USD
+   ceiling and expiry.
+4. **Scope**: record source id, section id, chunk id, time range, attempt,
+   manifest path and expected GPU duration/cost.
+5. **Pre-dispatch checks**: run `npm run evidence:dry-run` for the read-only
+   ledger/approval/worker preflight, then `npm run release:preflight`; both
+   must show no unresolved dispatch blocker. Do not run `evidence:dispatch`
+   until all items pass and the operator confirms the exact chunk and cost.
+6. **Failure recovery**: confirm retry policy, worker cancellation, approval
+   release/recovery path and how an exhausted/failed chunk is reported.
+7. **Spend reconciliation**: after the run, record measured GPU seconds and USD
+   against the ledger and dashboard; keep `WORKER_PIPELINE_READY` unset until
+   measured evidence proves the pipeline ready.
+
 ---
 
 ## 7. Verify the deployment
@@ -262,7 +381,11 @@ invalid login is refused; upload validation rejects bad type/size and requires
 rights confirmation; a failed upload leaves no READY source; review edit,
 approve, reject and retry work; the usage page shows the anchor, measured vs
 reserved vs committed spend and all blocker reasons; `/api/health` never leaks
-credentials or hosts to a signed-out caller.
+credentials or hosts to a signed-out caller. On a billing-disabled deployment,
+confirm `/dashboard` has no Buy credits button, `/dashboard/billing` shows the
+disabled notice, and `POST /api/webhooks/stripe` returns 503 without granting
+credits. A smoke run should also confirm upload, scan, draft, approval, render,
+private playback and cleanup on a disposable source before real use.
 
 ---
 
@@ -310,7 +433,10 @@ operation without touching stored work.
   workflow or real Twitch chat fetch has run.
 - No real captioned clip has been rendered (Anton font, O-03).
 - No real reviewed evaluation URLs or candidate labels have been supplied.
-- The dashboard balance observation is stale (about 15,030 minutes on
-  2026-12-19); no dispatch is permitted until a real operator observation.
+- The dashboard balance observation is stale (about 15,725 minutes on
+  2026-12-20); no dispatch is permitted until a real operator observation.
 - Neon still exposes only the archived `production` branch; the real
   production-schema migration rehearsal awaits explicit branch approval.
+- Billing-disabled V1 was verified locally by unit/build checks and
+  mobile/desktop Chrome QA (no Buy credits button, billing-disabled notice,
+  webhook 503); no live Stripe call was made.
