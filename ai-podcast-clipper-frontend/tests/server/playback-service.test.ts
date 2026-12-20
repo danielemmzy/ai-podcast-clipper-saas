@@ -124,6 +124,31 @@ test("the service signs the newest DONE job the database returned first", async 
   assert.deepEqual(signer.keys, ["clips/source-1/cand-1/job-NEW.mp4"]);
 });
 
+test("signing errors are redacted before they reach the client", async () => {
+  const { db } = fakeDb({
+    id: "cand-1",
+    userId: "user-1",
+    renderJobs: [{ outputKey: "clips/source-1/cand-1/job-1.mp4", status: "DONE" }],
+  });
+  const service = createPlaybackService({
+    db,
+    presign: presigner({
+      throws: new Error(
+        "sign failed for https://bucket.example/clip.mp4?X-Amz-Signature=abc123&token=secret Bearer sk_live_abc",
+      ),
+    }).presign,
+    expiresInSec: 3600,
+  });
+
+  const result = await service.getUrl({ candidateId: "cand-1", userId: "user-1" });
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.code, "SIGN_FAILED");
+  assert.doesNotMatch(result.message, /X-Amz-Signature=abc123/);
+  assert.doesNotMatch(result.message, /sk_live_abc/);
+  assert.match(result.message, /\[redacted\]/);
+});
+
 test("missing storage configuration surfaces as a clear SIGN_FAILED", async () => {
   const { db } = fakeDb({
     id: "cand-1",

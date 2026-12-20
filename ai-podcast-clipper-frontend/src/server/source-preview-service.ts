@@ -19,6 +19,8 @@
 
 import type { PrismaClient } from "@prisma/client";
 
+import { sanitizeStorageError } from "./storage-errors.ts";
+
 export type SourcePreviewFailureCode =
   | "CANDIDATE_NOT_FOUND"
   | "SOURCE_NOT_STORED"
@@ -96,10 +98,7 @@ export function createSourcePreviewService(deps: SourcePreviewDeps) {
         return {
           ok: false,
           code: "SIGN_FAILED",
-          message:
-            error instanceof Error
-              ? error.message
-              : "Could not create a preview URL for this source.",
+          message: sanitizeStorageError(error),
         };
       }
 

@@ -122,6 +122,21 @@ describe("source preview", () => {
     assert.equal(result.code, "SIGN_FAILED");
   });
 
+  it("redacts credentials and signed URLs from a signing failure", async () => {
+    const { db } = fakeDb(row());
+    const result = await service(db, async () => {
+      throw new Error(
+        "presign failed for https://bucket.example/source.mp4?X-Amz-Signature=abc123 Authorization: Bearer secret",
+      );
+    }).getUrl({ candidateId: "c-1", userId: "user-1" });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.code, "SIGN_FAILED");
+    assert.doesNotMatch(result.message, /X-Amz-Signature=abc123/);
+    assert.doesNotMatch(result.message, /Bearer secret/);
+    assert.match(result.message, /\[redacted\]/);
+  });
+
   it("never returns the object key", async () => {
     const { db } = fakeDb(row());
     const result = await service(db).getUrl({ candidateId: "c-1", userId: "user-1" });

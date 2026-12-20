@@ -27,6 +27,7 @@ import path from "node:path";
 
 import type { SourceKind, SourceMeta } from "../contracts.ts";
 import { OPERATING_RESERVE, preflightDisk } from "../pipeline/disk.ts";
+import { redactText } from "../pipeline/log.ts";
 import { assertFetchedRangeDuration } from "./base.ts";
 import { parseSourceUrl } from "./url.ts";
 import type { ParsedSourceUrl } from "./url.ts";
@@ -360,7 +361,7 @@ const UNAVAILABLE_PATTERN =
 export function classifyYtDlpFailure(
   output: string,
 ): SourceRejectedError | null {
-  const message = output.trim().slice(0, 300);
+  const message = redactText(output.trim()).slice(0, 300);
 
   if (LIVE_PATTERN.test(message)) {
     return new SourceRejectedError(

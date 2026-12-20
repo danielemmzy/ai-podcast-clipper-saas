@@ -39,6 +39,7 @@ import { auth } from "~/server/auth";
 import { db } from "~/server/db";
 import { probeFile } from "~/server/ffprobe";
 import { s3Bucket, s3Client } from "~/server/s3";
+import { sanitizeStorageError } from "~/server/storage-errors";
 
 const SOURCE_ORIGINAL_KIND = "source-original";
 const SIGNED_SOURCE_EXPIRES_SEC = 900;
@@ -101,10 +102,7 @@ async function probeAndPersistDuration(
     return {
       ok: false,
       code: "PRESIGN_FAILED",
-      message:
-        error instanceof Error
-          ? error.message
-          : "Could not sign a URL to read the uploaded file.",
+      message: sanitizeStorageError(error),
     };
   }
 
@@ -117,7 +115,7 @@ async function probeAndPersistDuration(
       code: "PROBE_FAILED",
       message:
         "The uploaded file could not be measured for duration. " +
-        (error instanceof Error ? error.message : String(error)),
+        sanitizeStorageError(error),
     };
   }
 

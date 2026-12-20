@@ -185,6 +185,25 @@ test("a rate-limited provider is a deterministic refusal, never a retry loop", a
   );
 });
 
+test("a rate-limit refusal redacts credentials or signed query strings from provider output", async () => {
+  const source = registry(
+    runnerThrowing(
+      ytDlpFailure(
+        "ERROR: HTTP Error 429: Too Many Requests for https://cdn.example/vod?token=secret123 Authorization: Bearer supersecret",
+      ),
+    ),
+  );
+  await assert.rejects(
+    () => source.probe({ kind: "TWITCH", url: VOD_URL }),
+    (error: unknown) => {
+      if (!(error instanceof SourceRejectedError)) return false;
+      assert.doesNotMatch(error.message, /secret123|supersecret/);
+      assert.match(error.message, /\[redacted\]/);
+      return true;
+    },
+  );
+});
+
 test("a provider outage and a timeout stay retryable YtDlpErrors", async () => {
   const outage = ytDlpFailure("ERROR: HTTP Error 503: Service Unavailable");
   await assert.rejects(

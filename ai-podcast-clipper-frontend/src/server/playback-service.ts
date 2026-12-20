@@ -21,6 +21,8 @@
 
 import type { PrismaClient } from "@prisma/client";
 
+import { sanitizeStorageError } from "./storage-errors.ts";
+
 export type PlaybackFailureCode =
   | "CANDIDATE_NOT_FOUND"
   | "NOT_RENDERED"
@@ -88,10 +90,7 @@ export function createPlaybackService(deps: PlaybackServiceDeps) {
         return {
           ok: false,
           code: "SIGN_FAILED",
-          message:
-            error instanceof Error
-              ? error.message
-              : "Could not create a playback URL for this clip.",
+          message: sanitizeStorageError(error),
         };
       }
 

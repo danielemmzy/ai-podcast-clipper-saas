@@ -50,6 +50,7 @@ import {
   type CreateUrlSourceResult,
   type RemoteHead,
 } from "~/lib/sources/upload-intake";
+import { sanitizeStorageError } from "~/server/storage-errors";
 import { beginUpload } from "~/server/upload-begin";
 
 /* --------------------------------------------------------------- helpers */
@@ -83,7 +84,7 @@ function isNotFound(error: unknown): boolean {
 }
 
 function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : "Unknown storage error";
+  return sanitizeStorageError(error);
 }
 
 /* --------------------------------------------------------------- actions */
