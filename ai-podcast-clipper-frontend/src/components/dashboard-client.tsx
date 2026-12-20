@@ -192,6 +192,7 @@ export function DashboardClient({
   sources,
   clips,
   finishedClips,
+  billingActive,
 }: {
   uploadedFiles: {
     id: string;
@@ -204,6 +205,7 @@ export function DashboardClient({
   sources: SourceRow[];
   clips: Clip[];
   finishedClips: FinishedClipRow[];
+  billingActive: boolean;
 }) {
   const [refreshing, setRefreshing] = useState(false);
   const router = useRouter();
@@ -239,9 +241,11 @@ export function DashboardClient({
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <Button variant="outline" asChild>
-              <Link href="/dashboard/billing">Buy credits</Link>
-            </Button>
+            {billingActive && (
+              <Button variant="outline" asChild>
+                <Link href="/dashboard/billing">Buy credits</Link>
+              </Button>
+            )}
             <Button asChild>
               <a href="#add-source">
                 <Plus aria-hidden="true" />

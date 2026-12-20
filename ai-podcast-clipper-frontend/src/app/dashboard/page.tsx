@@ -2,6 +2,8 @@
 
 import { redirect } from "next/navigation";
 import { DashboardClient } from "~/components/dashboard-client";
+import { env } from "~/env";
+import { evaluateBillingConfig } from "~/lib/pipeline/billing-config";
 import { auth } from "~/server/auth";
 import { listFinishedClips } from "~/server/clips-service";
 import { db } from "~/server/db";
@@ -72,12 +74,25 @@ export default async function DashboardPage() {
     createdAt: file.createdAt,
   }));
 
+  const billingActive = evaluateBillingConfig({
+    enabled: env.BILLING_ENABLED,
+    secretKey: env.STRIPE_SECRET_KEY,
+    publishableKey: env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY,
+    webhookSecret: env.STRIPE_WEBHOOK_SECRET,
+    packs: {
+      small: env.STRIPE_SMALL_CREDIT_PACK,
+      medium: env.STRIPE_MEDIUM_CREDIT_PACK,
+      large: env.STRIPE_LARGE_CREDIT_PACK,
+    },
+  }).active;
+
   return (
     <DashboardClient
       uploadedFiles={formattedFiles}
       sources={userData.sources}
       clips={userData.clips}
       finishedClips={finishedClips}
+      billingActive={billingActive}
     />
   );
 }

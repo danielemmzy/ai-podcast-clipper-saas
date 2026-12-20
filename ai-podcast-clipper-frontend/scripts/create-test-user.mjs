@@ -1,12 +1,12 @@
 /**
- * Creates (or resets) a local test user without going through Stripe.
+ * Creates (or resets) an operator account without using public signup or Stripe.
  *
  * Usage:
  *   node --env-file=.env.local scripts/create-test-user.mjs you@example.com "your-password" [credits]
  *
- * Why: signUp() in src/actions/auth.ts creates a Stripe customer before it
- * writes the user, so with placeholder Stripe keys the signup form always
- * fails. This script writes the same row directly.
+ * Why: public signup is closed on the operator-only install, and billing is
+ * disabled by default. This script writes the user row directly, which is the
+ * supported first-account path for V1. Use a disposable database for local QA.
  */
 import { PrismaClient } from "@prisma/client";
 import { hash } from "bcryptjs";

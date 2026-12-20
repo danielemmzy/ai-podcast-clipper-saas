@@ -1,5 +1,3 @@
-"use client";
-
 import type { VariantProps } from "class-variance-authority";
 import {
   ArrowLeftIcon,
@@ -21,6 +19,8 @@ import {
   CardHeader,
   CardTitle,
 } from "~/components/ui/card";
+import { env } from "~/env";
+import { evaluateBillingConfig } from "~/lib/pipeline/billing-config";
 import { cn } from "~/lib/utils";
 
 interface PricingPlan {
@@ -148,7 +148,7 @@ function PricingCard({ plan }: { plan: PricingPlan }) {
 
       <CardFooter>
         <form
-          action={() => createCheckoutSession(plan.priceId)}
+          action={createCheckoutSession.bind(null, plan.priceId)}
           className="w-full"
         >
           <Button variant={plan.buttonVariant} className="w-full" type="submit">
@@ -161,6 +161,18 @@ function PricingCard({ plan }: { plan: PricingPlan }) {
 }
 
 export default function BillingPage() {
+  const billing = evaluateBillingConfig({
+    enabled: env.BILLING_ENABLED,
+    secretKey: env.STRIPE_SECRET_KEY,
+    publishableKey: env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY,
+    webhookSecret: env.STRIPE_WEBHOOK_SECRET,
+    packs: {
+      small: env.STRIPE_SMALL_CREDIT_PACK,
+      medium: env.STRIPE_MEDIUM_CREDIT_PACK,
+      large: env.STRIPE_LARGE_CREDIT_PACK,
+    },
+  });
+
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-10">
       <header className="animate-fade-up">
@@ -178,17 +190,35 @@ export default function BillingPage() {
             Top up when you need it.
           </h1>
           <p className="text-muted-foreground mt-3 text-sm leading-relaxed text-pretty sm:text-base">
-            Purchase credits to process more recordings. The more you buy, the
-            better the value — every pack is a one-time purchase.
+            {billing.active
+              ? "Purchase credits to process more recordings. The more you buy, the better the value — every pack is a one-time purchase."
+              : "Credit purchases are not available on this install."}
           </p>
         </div>
       </header>
 
-      <div className="animate-fade-up grid grid-cols-1 gap-6 [animation-delay:80ms] md:grid-cols-3">
-        {plans.map((plan) => (
-          <PricingCard key={plan.title} plan={plan} />
-        ))}
-      </div>
+      {billing.active ? (
+        <div className="animate-fade-up grid grid-cols-1 gap-6 [animation-delay:80ms] md:grid-cols-3">
+          {plans.map((plan) => (
+            <PricingCard key={plan.title} plan={plan} />
+          ))}
+        </div>
+      ) : (
+        <Card className="animate-fade-up [animation-delay:80ms]">
+          <CardHeader>
+            <CardTitle>
+              {billing.enabled
+                ? "Billing is not configured"
+                : "Billing is disabled"}
+            </CardTitle>
+            <CardDescription>
+              {billing.enabled
+                ? "Stripe settings are incomplete on this install. Checkout is unavailable until the operator fixes the configuration."
+                : "This operator-only install does not sell credits. Credits are managed by the operator."}
+            </CardDescription>
+          </CardHeader>
+        </Card>
+      )}
 
       <Card className="animate-fade-up [animation-delay:140ms]">
         <CardHeader>

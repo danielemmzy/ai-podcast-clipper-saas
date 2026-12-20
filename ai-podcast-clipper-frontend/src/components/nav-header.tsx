@@ -35,7 +35,15 @@ function isActive(pathname: string, href: string): boolean {
     : pathname.startsWith(href);
 }
 
-const NavHeader = ({ credits, email }: { credits: number; email: string }) => {
+const NavHeader = ({
+  credits,
+  email,
+  billingActive,
+}: {
+  credits: number;
+  email: string;
+  billingActive: boolean;
+}) => {
   const pathname = usePathname();
 
   return (
@@ -95,14 +103,16 @@ const NavHeader = ({ credits, email }: { credits: number; email: string }) => {
             <span className="text-muted-foreground">credits</span>
           </div>
 
-          <Button
-            variant="outline"
-            size="sm"
-            asChild
-            className="hidden sm:inline-flex"
-          >
-            <Link href="/dashboard/billing">Buy credits</Link>
-          </Button>
+          {billingActive && (
+            <Button
+              variant="outline"
+              size="sm"
+              asChild
+              className="hidden sm:inline-flex"
+            >
+              <Link href="/dashboard/billing">Buy credits</Link>
+            </Button>
+          )}
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>

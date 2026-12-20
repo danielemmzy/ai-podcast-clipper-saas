@@ -2,6 +2,8 @@
 
 import { env } from "~/env";
 import { hashPassword } from "~/lib/auth";
+import { evaluateBillingConfig } from "~/lib/pipeline/billing-config";
+import { redactText } from "~/lib/pipeline/log";
 import {
   evaluateSignupAttempt,
   resolveSignupPolicy,
@@ -51,22 +53,34 @@ export async function signUp(data: SignupFormValues): Promise<SignupResult> {
 
     const hashedPassword = await hashPassword(password);
 
-    // A Stripe customer is a convenience for a billing feature that is still
-    // placeholder-only. Failing registration because a placeholder key cannot
-    // reach Stripe would make the operator-only path depend on a payment
-    // provider it does not use, so the failure is reported and ignored.
+    // Billing is optional for operator-only V1. Only call Stripe when billing
+    // is enabled and fully configured; a disabled or incomplete setup must not
+    // make registration depend on a payment provider it does not use.
+    const billing = evaluateBillingConfig({
+      enabled: env.BILLING_ENABLED,
+      secretKey: env.STRIPE_SECRET_KEY,
+      publishableKey: env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY,
+      webhookSecret: env.STRIPE_WEBHOOK_SECRET,
+      packs: {
+        small: env.STRIPE_SMALL_CREDIT_PACK,
+        medium: env.STRIPE_MEDIUM_CREDIT_PACK,
+        large: env.STRIPE_LARGE_CREDIT_PACK,
+      },
+    });
     let stripeCustomerId: string | null = null;
-    try {
-      const stripe = new Stripe(env.STRIPE_SECRET_KEY);
-      const stripeCustomer = await stripe.customers.create({
-        email: email.toLowerCase(),
-      });
-      stripeCustomerId = stripeCustomer.id;
-    } catch (error) {
-      console.warn(
-        "Signup: Stripe customer creation failed; the account is created without one.",
-        error instanceof Error ? error.message : "unknown error",
-      );
+    if (billing.active && env.STRIPE_SECRET_KEY !== undefined) {
+      try {
+        const stripe = new Stripe(env.STRIPE_SECRET_KEY);
+        const stripeCustomer = await stripe.customers.create({
+          email: email.toLowerCase(),
+        });
+        stripeCustomerId = stripeCustomer.id;
+      } catch (error) {
+        console.warn(
+          "Signup: Stripe customer creation failed; the account is created without one.",
+          redactText(error instanceof Error ? error.message : "unknown error"),
+        );
+      }
     }
 
     await db.user.create({

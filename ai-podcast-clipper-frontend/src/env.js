@@ -27,11 +27,12 @@ export const env = createEnv({
      * T-005 rollback switch. The legacy ingest holds one HTTP request open for
      * the whole processing call, which is what produced the 408s. When this is
      * `true` that path refuses to run and the v2 scan path is the only one.
-     * Default `false` keeps the currently working upload/credits flow intact.
+     * Default `true`: V1 uses the v2 source pipeline. Set `false` only for the
+     * retired legacy process-video workflow.
      */
     FEATURE_SOURCE_V2: z
       .enum(["true", "false"])
-      .default("false")
+      .default("true")
       .transform((value) => value === "true"),
     /**
      * `disabled` (default) means no worker client is configured.
@@ -142,12 +143,21 @@ export const env = createEnv({
       .transform((value) => value === "true"),
     /** Long random string; required for every account created on this install. */
     OPERATOR_SIGNUP_CODE: z.string().min(8).optional(),
-    STRIPE_SECRET_KEY: z.string(),
-    STRIPE_SMALL_CREDIT_PACK: z.string(),
-    STRIPE_MEDIUM_CREDIT_PACK: z.string(),
-    STRIPE_LARGE_CREDIT_PACK: z.string(),
+    /**
+     * Billing is optional for operator-only V1. When false, checkout and the
+     * Stripe webhook are inactive and Stripe values may be empty. When true,
+     * all Stripe values below are required and checked at use time.
+     */
+    BILLING_ENABLED: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
+    STRIPE_SECRET_KEY: z.string().optional(),
+    STRIPE_SMALL_CREDIT_PACK: z.string().optional(),
+    STRIPE_MEDIUM_CREDIT_PACK: z.string().optional(),
+    STRIPE_LARGE_CREDIT_PACK: z.string().optional(),
     BASE_URL: z.string(),
-    STRIPE_WEBHOOK_SECRET: z.string(),
+    STRIPE_WEBHOOK_SECRET: z.string().optional(),
   },
 
   /**
@@ -157,7 +167,7 @@ export const env = createEnv({
    */
   client: {
     // NEXT_PUBLIC_CLIENTVAR: z.string(),
-    NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: z.string(),
+    NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: z.string().optional(),
   },
 
   /**
@@ -194,6 +204,7 @@ export const env = createEnv({
       process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY,
     SIGNUP_ENABLED: process.env.SIGNUP_ENABLED,
     OPERATOR_SIGNUP_CODE: process.env.OPERATOR_SIGNUP_CODE,
+    BILLING_ENABLED: process.env.BILLING_ENABLED,
     STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY,
     STRIPE_SMALL_CREDIT_PACK: process.env.STRIPE_SMALL_CREDIT_PACK,
     STRIPE_MEDIUM_CREDIT_PACK: process.env.STRIPE_MEDIUM_CREDIT_PACK,
