@@ -61,6 +61,11 @@ node scripts/check-integrations.mjs
   1 skipped exit 0; `tsc` exit 0; lint exit 0; build exit 0; simulate exit 0;
   preflight exit 0 (`ok:true`, no local blockers); eval workspace/labels/report
   exit 0. No deployment, production migration, GPU dispatch or provider write.
+- Container check: `docker build` exit 0 after removing unused
+  `shadcn-dropzone` and skipping npm postinstall before Prisma schema copy;
+  container smoke with dummy env and `AUTH_TRUST_HOST=true`/`AUTH_URL` gave
+  login 200, unknown 404, health 503 (dummy DB/storage), webhook 503, auth
+  session 200 and `smoke:production` exit 0 (5/5). Test image/container removed.
 
 ### Verified on 2026-12-24 — release validation session
 

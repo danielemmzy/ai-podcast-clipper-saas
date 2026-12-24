@@ -80,6 +80,14 @@ unset. Main was pushed to `mine` only; `origin` untouched.
   real-world evidence); `check-integrations` exit 0; B2 provision/lifecycle dry
   runs exit 2 with exact missing variables; worker health exit 1 (not-ready,
   config complete, new build id).
+- Docker production image built locally: exit 0 (`aipc-web-check`); fixed two
+  real build issues found by it (unused `shadcn-dropzone` peer conflict removed;
+  npm postinstall skipped before `prisma` is copied). Container run with dummy
+  env and `AUTH_TRUST_HOST=true`/`AUTH_URL`: login 200, unknown route 404,
+  health 503 with dummy DB/storage, billing-disabled webhook 503, auth session
+  200; `smoke:production` exit 0 with all 5 checks true. Test container and
+  image removed afterwards. Docs now require `AUTH_TRUST_HOST=true` and
+  `AUTH_URL` for containers.
 - Browser QA was not repeated after the small accessibility markup changes;
   visual/screen-reader verification remains manual.
 

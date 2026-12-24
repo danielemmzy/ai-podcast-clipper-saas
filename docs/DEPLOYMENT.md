@@ -247,8 +247,10 @@ docker run --rm --env-file /secure/production.env -p 3000:3000 \
 The image runs Next standalone (`server.js`), includes FFmpeg/FFprobe, and has a
 health check on `/api/health`. Put the real production values in the host's
 secret manager or a protected env file; never bake them into the image. Keep
-`BILLING_ENABLED=false` for V1. Set `BASE_URL=https://<domain>` and
-`AUTH_SECRET` to a long random value. Run `npm run db:migrate:deploy` from a
+`BILLING_ENABLED=false` for V1. Set `BASE_URL=https://<domain>`,
+`AUTH_URL=https://<domain>`, `AUTH_TRUST_HOST=true` and `AUTH_SECRET` to a long
+random value. The container smoke check requires the Auth origin variables;
+without them the sign-in page redirects and `/api/auth/session` answers 500. Run `npm run db:migrate:deploy` from a
 one-off job with `DATABASE_URL_UNPOOLED` only in the approved release window.
 
 After deployment, run the read-only smoke test:
