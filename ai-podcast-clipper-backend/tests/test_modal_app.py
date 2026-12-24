@@ -39,6 +39,20 @@ class ModalAppTests(unittest.TestCase):
         # Defining the dispatcher must not invoke anything; only a request can.
         self.assertTrue(callable(self.app._dispatch))
 
+    def test_build_id_is_deterministic_and_changes_with_source(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "chunk_worker.py").write_text("one", encoding="utf-8")
+            first = self.app.compute_build_id(root)
+            second = self.app.compute_build_id(root)
+            self.assertEqual(first, second)
+            self.assertEqual(len(first), 40)
+            (root / "chunk_worker.py").write_text("two", encoding="utf-8")
+            self.assertNotEqual(first, self.app.compute_build_id(root))
+
     def test_the_attestation_reaches_only_the_web_container(self):
         original_ready = self.app.PIPELINE_READY
         original_build = self.app.BUILD_ID

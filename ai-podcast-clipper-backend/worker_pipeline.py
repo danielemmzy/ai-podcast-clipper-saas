@@ -873,6 +873,46 @@ class WhisperXTranscriber:
 # --------------------------------------------------------------------------- #
 
 
+def describe_configuration(
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Non-secret configuration diagnostics for a worker container.
+
+    Reports presence only. The readiness flag stays false until the stages are
+    measured or explicitly attested; this object explains *which variable* is
+    missing so preflight does not have to guess.
+    """
+
+    source = os.environ if env is None else env
+    bucket = (source.get("S3_BUCKET_NAME") or "").strip()
+    access_key = (source.get("AWS_ACCESS_KEY_ID") or "").strip()
+    secret_key = (source.get("AWS_SECRET_ACCESS_KEY") or "").strip()
+    token = (
+        source.get("WORKER_AUTH_TOKEN") or source.get("AUTH_TOKEN") or ""
+    ).strip()
+    missing = []
+    if bucket == "":
+        missing.append("S3_BUCKET_NAME")
+    if access_key == "":
+        missing.append("AWS_ACCESS_KEY_ID")
+    if secret_key == "":
+        missing.append("AWS_SECRET_ACCESS_KEY")
+    if token == "":
+        missing.append("WORKER_AUTH_TOKEN|AUTH_TOKEN")
+    return {
+        "s3BucketConfigured": bucket != "",
+        "s3CredentialsConfigured": access_key != "" and secret_key != "",
+        "s3EndpointConfigured": bool(
+            (source.get("S3_ENDPOINT") or "").strip()
+        ),
+        "authTokenConfigured": token != "",
+        "asrModel": (source.get("ASR_MODEL") or "large-v2").strip(),
+        "gpu": (source.get("WORKER_GPU") or worker.DEFAULT_GPU).strip(),
+        "urlSourcesAllowed": source.get(URL_SOURCES_ENV) == "1",
+        "missing": missing,
+    }
+
+
 def build_web_deps(
     *,
     runs: worker.RunStore,
@@ -906,6 +946,7 @@ def build_web_deps(
         volume_warm=source.get("WORKER_VOLUME_WARM") == "1",
         pipeline=declared,
         required_stages=worker.PIPELINE_STAGES,
+        configuration=describe_configuration(source),
     )
 
 
@@ -943,4 +984,5 @@ def build_gpu_deps(
         model_id=getattr(transcriber, "model_id", None),
         volume_warm=True,
         required_stages=worker.PIPELINE_STAGES,
+        configuration=describe_configuration(source),
     )

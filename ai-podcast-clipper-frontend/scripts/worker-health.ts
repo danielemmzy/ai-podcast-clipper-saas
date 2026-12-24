@@ -89,6 +89,15 @@ async function main(): Promise<number> {
     console.log(`  asrRemote:    ${health.asrRemote}`);
     console.log(`  ready:        ${String(health.ready ?? false)}`);
     console.log(`  source:       ${health.pipelineSource ?? "(missing)"}`);
+    if (health.configProblems !== undefined) {
+      console.log(
+        `  config:       ${
+          health.configProblems.length === 0
+            ? "complete"
+            : `missing ${health.configProblems.join(", ")}`
+        }`,
+      );
+    }
     console.log("");
     console.log("pipeline stages:");
     for (const stage of PIPELINE_STAGES) {

@@ -523,6 +523,60 @@ class WiringTests(unittest.TestCase):
         self.assertFalse(health["ready"])
         self.assertFalse(health["asrRemote"])
         self.assertEqual(health["pipelineSource"], "measured")
+        self.assertEqual(
+            health["configProblems"],
+            [
+                "S3_BUCKET_NAME",
+                "AWS_ACCESS_KEY_ID",
+                "AWS_SECRET_ACCESS_KEY",
+                "WORKER_AUTH_TOKEN|AUTH_TOKEN",
+            ],
+        )
+
+    def test_configuration_diagnostics_never_expose_values(self):
+        env = {
+            "S3_BUCKET_NAME": "bucket",
+            "AWS_ACCESS_KEY_ID": "key-id",
+            "AWS_SECRET_ACCESS_KEY": "super-secret-value",
+            "AUTH_TOKEN": "worker-token-value",
+            "ASR_MODEL": "large-v2",
+            "WORKER_GPU": "T4",
+        }
+        config = pipeline.describe_configuration(env)
+        self.assertTrue(config["s3BucketConfigured"])
+        self.assertTrue(config["s3CredentialsConfigured"])
+        self.assertTrue(config["authTokenConfigured"])
+        self.assertEqual(config["missing"], [])
+        self.assertNotIn("super-secret-value", json.dumps(config))
+        self.assertNotIn("worker-token-value", json.dumps(config))
+
+    def test_full_config_without_attestation_keeps_web_stages_unready(self):
+        env = {
+            "S3_BUCKET_NAME": "bucket",
+            "AWS_ACCESS_KEY_ID": "key-id",
+            "AWS_SECRET_ACCESS_KEY": "secret",
+            "AUTH_TOKEN": "token-value",
+            "S3_ENDPOINT": "https://s3.example.test",
+            "WORKER_BUILD_ID": "build-42",
+        }
+        deps = pipeline.build_web_deps(
+            runs=worker.MemoryRunStore(),
+            dispatch=lambda run_id, request: None,
+            env=env,
+        )
+        health = worker.build_health(deps)
+        self.assertEqual(health["configProblems"], [])
+        self.assertTrue(health["configuration"]["s3CredentialsConfigured"])
+        self.assertFalse(health["ready"])
+        self.assertEqual(
+            health["pipeline"],
+            {
+                "media": False,
+                "asr": False,
+                "observations": False,
+                "upload": False,
+            },
+        )
 
     def test_web_deps_attest_readiness_only_when_flagged(self):
         deps = pipeline.build_web_deps(

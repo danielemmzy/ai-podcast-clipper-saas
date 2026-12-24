@@ -120,6 +120,16 @@ test("missing binaries and remote ASR are named individually", () => {
   assert.match(verdict.reasons.join("; "), /remote ASR/);
 });
 
+test("missing worker configuration blocks readiness and names the variables", () => {
+  const verdict = assessReadiness(
+    healthy({ configProblems: ["S3_BUCKET_NAME", "AUTH_TOKEN"] }),
+  );
+  assert.equal(verdict.ok, false);
+  assert.equal(verdict.reasons.length, 2);
+  assert.match(verdict.reasons.join("; "), /S3_BUCKET_NAME/);
+  assert.match(verdict.reasons.join("; "), /AUTH_TOKEN/);
+});
+
 test("identity is required by default so a stale image cannot serve", () => {
   const verdict = assessReadiness(
     healthy({ buildId: undefined, modelId: undefined }),

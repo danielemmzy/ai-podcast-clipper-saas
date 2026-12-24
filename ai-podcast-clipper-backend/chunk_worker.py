@@ -731,6 +731,9 @@ class WorkerDeps:
     pipeline: dict[str, bool] | None = None
     #: Health is ``ready`` only when every one of these stages is true.
     required_stages: tuple[str, ...] = PIPELINE_STAGES
+    #: Non-secret configuration diagnostics for this container. Presence
+    #: flags and missing variable names only; never values.
+    configuration: dict[str, Any] | None = None
 
 
 class ThreadSpawner:
@@ -1505,6 +1508,11 @@ def build_health(deps: WorkerDeps) -> dict[str, Any]:
     }
     if deps.build_id:
         health["buildId"] = deps.build_id
+    if deps.configuration is not None:
+        health["configuration"] = deps.configuration
+        health["configProblems"] = list(
+            deps.configuration.get("missing", [])
+        )
     return health
 
 

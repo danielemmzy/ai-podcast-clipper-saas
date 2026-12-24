@@ -433,6 +433,21 @@ export const HealthSchema = z.object({
    */
   pipeline: HealthPipelineSchema.optional(),
   pipelineSource: z.enum(["measured", "declared"]).optional(),
+  /** Non-secret presence flags for the worker container's environment. */
+  configuration: z
+    .object({
+      s3BucketConfigured: z.boolean().optional(),
+      s3CredentialsConfigured: z.boolean().optional(),
+      s3EndpointConfigured: z.boolean().optional(),
+      authTokenConfigured: z.boolean().optional(),
+      asrModel: z.string().optional(),
+      gpu: z.string().optional(),
+      urlSourcesAllowed: z.boolean().optional(),
+      missing: z.array(z.string()).optional(),
+    })
+    .optional(),
+  /** Exact missing variable names, shown without values. */
+  configProblems: z.array(z.string()).optional(),
 });
 export type Health = z.infer<typeof HealthSchema>;
 

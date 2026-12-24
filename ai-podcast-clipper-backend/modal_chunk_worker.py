@@ -24,7 +24,9 @@ is still unapproved. The legacy app keeps its own image.
 
 from __future__ import annotations
 
+import hashlib
 import os
+from pathlib import Path
 from typing import Any
 
 import modal
@@ -57,7 +59,35 @@ ASR_MODEL = os.environ.get("ASR_MODEL", "large-v2")
 #: It is an attestation for the CPU web container, which cannot measure the GPU
 #: stages itself. The GPU container ignores it and reports measured stages.
 PIPELINE_READY = os.environ.get("WORKER_PIPELINE_READY") == "1"
-BUILD_ID = (os.environ.get("WORKER_BUILD_ID") or "").strip()
+
+
+def compute_build_id(directory: str | Path | None = None) -> str:
+    """Deterministic identity of the worker source and pinned requirements.
+
+    An explicit ``WORKER_BUILD_ID`` still wins (the operator may stamp a CI
+    build). Without it the deployed image reports the same hash locally and
+    remotely, so health cannot keep showing an old build after a redeploy.
+    """
+
+    base = Path(directory) if directory is not None else Path(__file__).parent
+    digest = hashlib.sha256()
+    for name in (
+        "modal_chunk_worker.py",
+        "chunk_worker.py",
+        "worker_pipeline.py",
+        "requirements.txt",
+    ):
+        path = base / name
+        if not path.is_file():
+            continue
+        digest.update(name.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()[:40]
+
+
+BUILD_ID = (os.environ.get("WORKER_BUILD_ID") or "").strip() or compute_build_id()
 
 #: One chunk is at most `MAX_CHUNK_SEC`; 3x leaves room for cold-start-free
 #: retries inside the function without inheriting the legacy 900 s whole-video

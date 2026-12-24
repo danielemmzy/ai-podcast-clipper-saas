@@ -61,6 +61,9 @@ export function assessReadiness(
   if (!health.ffmpeg) reasons.push("ffmpeg is missing");
   if (!health.ffprobe) reasons.push("ffprobe is missing");
   if (!health.asrRemote) reasons.push("remote ASR is not available");
+  for (const problem of health.configProblems ?? []) {
+    reasons.push(`worker configuration is missing ${problem}`);
+  }
 
   if (requirePipeline) {
     if (health.ready !== true) {
