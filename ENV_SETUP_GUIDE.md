@@ -116,7 +116,9 @@ Both sides must match exactly. To rotate: change `AUTH_TOKEN` in `.env.modal.loc
 
 Drafting runs in the `draft-chunk` Inngest function, not in the worker, and it
 never sends audio — only the chunk's transcript text, in global seconds. It uses
-`gemini-2.5-flash` and nothing else.
+`gemini-3-flash-preview` and nothing else. (`gemini-2.5-flash` was retired for
+new users and returns HTTP 404; the model constant is in
+`src/lib/pipeline/discovery.ts`.)
 
 ### Stripe (deferred)
 

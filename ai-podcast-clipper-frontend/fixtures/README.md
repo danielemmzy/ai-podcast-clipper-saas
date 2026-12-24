@@ -4,6 +4,10 @@
 to `npm run eval:report`; the report never fetches a URL, calls Gemini, renders
 or writes to the database.
 
+For the exact nine-item set, the human-review steps and a concise labelling
+rubric, see [`../docs/EVALUATION-LABELLING-GUIDE.md`](../docs/EVALUATION-LABELLING-GUIDE.md).
+As of 2026-12-24 there are zero approved source URLs and zero real labels.
+
 ## How to supply real reviewed examples
 
 1. Pick a recording you have the right to process. Set `approved: true`, put the

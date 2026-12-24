@@ -1,5 +1,135 @@
 # AI Podcast Clipper — next-session handoff
 
+## 0H. Release validation completion — 2026-12-24
+
+Started from HEAD `a43341c` on `main`. The dirty pre-existing
+`ai-podcast-clipper-backend/asd` gitlink was preserved untouched and was never
+staged. No secret was printed. Budget policy is unchanged ($30 credits, $24
+hard cap, $6 reserve, $22 project ceiling, anchor `2026-12-01T00:00:00Z`);
+O-06 remains consumed; `WORKER_PIPELINE_READY` stays unset. Local commits after
+`a43341c` are listed by `git log --oneline a43341c..HEAD`; this handoff is in
+the final docs commit. `main` was pushed to the operator's `mine` remote after
+the checks passed; `origin` was not touched.
+
+**Executed with real external validation:**
+
+- **Neon migration rehearsal (disposable branch only):** observed existing
+  branch `migration-rehearsal-2026-12-19` (`br-crimson-heart-bb9hwacc`, parent
+  `br-tiny-breeze-bbu61plm`, endpoint `ep-lively-mud-bbpz6wjq`). Finished the
+  existing-base-only path (`rehearsal_base_only`: resolve `0000`, deploy `0001`,
+  no-op deploy, clean status/diff) and verified the existing-baseline path
+  (`neondb` production copy: both migrations recorded, no-op deploy, clean
+  status/diff) and fresh path (`rehearsal_fresh`). All three databases have an
+  identical schema hash `bf4d3d630e94afe8` (18 tables, 8 enums, 36 indexes, 149
+  constraints) and Prisma application queries succeed. A stale idle session
+  holding the migration advisory lock caused `P1002`; branch-only idle sessions
+  were terminated and the same command passed. Deleted the branch
+  (`neon branches delete` exit 0); `neon branches list` then shows only
+  production `br-tiny-breeze-bbu61plm` (ready, 31.4 MiB, created 2026-11-16,
+  untouched). No production connection or write was made. The production
+  migration itself was not applied and still needs a snapshot and approved
+  window.
+- **Bounded live Gemini validation (under the $1 limit):** auth works;
+  `gemini-2.5-flash` returns HTTP 404 (retired for new users). Changed
+  `GEMINI_FREE_MODEL` to `gemini-3-flash-preview` (matching the backend) and
+  updated model strings in code, tests, `check-integrations.mjs` and docs.
+  `gemini-3.5-flash-lite` returned 503/network errors on two of three attempts
+  and a `null` optional evidence field on the third. One controlled call via
+  the client with `gemini-3-flash-preview` succeeded: HTTP 200, one valid
+  candidate inside 20–45 s, contract valid, `onUsage` called, ledger record
+  computed (`requests:1, tokensIn:490, tokensOut:329, usdSpent:0`), paid-tier
+  estimate $0.000969; total measured live estimate under $0.002 (404/503
+  responses reported no tokens). Offline checks: 7/7 passed (consent/key
+  refusals with zero calls, redaction, 60 s timeout config, timeout, quota
+  latch with no retry, out-of-chunk candidate rejection). Fixed a live-found
+  contract defect: optional model-emitted evidence text and `notes` now accept
+  `null` as absent; added two regression tests. No production data was written
+  for the usage ledger; the record was computed pure.
+- **B2 isolation status:** `B2_TEST_BUCKET_NAME`, `B2_TEST_ACCESS_KEY_ID` and
+  `B2_TEST_SECRET_ACCESS_KEY` are missing; production bucket was not contacted
+  for writes or modified. The production application key authenticates
+  read-only (`AUTH_HTTP=200`) but lacks `writeKeys`, `deleteKeys` and
+  `deleteBuckets`, so it cannot create a restricted isolated test key/bucket.
+  Preflight production-reuse rejection was verified: with temporary
+  production-matching test values the preflight exited 1 with `b2-isolated-test`
+  `blocked-local` (`sharesProductionBucket: true`, `sharesProductionKey: true`);
+  `.env.local` was restored byte-for-byte (hash verified). No live B2 fixture
+  lifecycle ran.
+- **Inngest cloud:** still dev mode only; `INNGEST_EVENT_KEY` and
+  `INNGEST_SIGNING_KEY` missing; cloud readiness requires both. No production
+  event or sync sent.
+- **Twitch:** `TWITCH_CLIENT_ID` missing; chat replay unavailable (optional).
+  `yt-dlp 2026.11.23` is present at `tools/yt-dlp/yt-dlp.exe`; upload-only V1 is
+  unaffected. No live Twitch request was made.
+- **Modal GPU:** no fresh dashboard observation was available; local balance
+  observation `2026-12-09T07:42:00Z` is stale (over 21,000 min). Worker
+  `/v1/health` responded with build `33bddefdd80299598a2edaf71c3b83cc5f47b548`
+  and `ready: false` (all pipeline stages not ready). No GPU task, no dispatch,
+  no spend; `WORKER_PIPELINE_READY` remains unset.
+
+**Product fixes:**
+
+- Gemini model availability and null optional-evidence handling (above).
+- Accessibility defects found by a Chrome accessibility-tree audit and fixed:
+  source-review candidate titles `h4` → `h2` (no skipped heading levels); usage
+  page title `h2` → `h1`; dashboard tab panels given `aria-label` and a
+  focus-visible ring; rights checkbox given a visible focus ring; QA selectors
+  updated from `h4` to `h2`.
+- Added `docs/EVALUATION-LABELLING-GUIDE.md` with the exact nine-item set and a
+  concise human labelling guide; `fixtures/README.md` links to it.
+
+**Verified locally (2026-12-24):**
+
+- `npm test`: **1,516 tests, 1,515 passed, 0 failed, 1 skipped**, exit 0.
+- Real PostgreSQL 16 suite on disposable container (port 55440): **17 passed,
+  0 failed**, exit 0; container removed.
+- `npx tsc --noEmit` exit 0; `npm run lint` exit 0 (3 pre-existing warnings);
+  `npm run build` exit 0.
+- `npm run simulate:operator` (Impact fallback) exit 0, 2 candidates,
+  1080×1920, 30.5 s, all 11 resilience checks true.
+- `npm run eval:report` exit 0 (0 runnable/deferred, 0 real labels, 9 missing
+  slots, synthetic excluded, insufficient real-world evidence);
+  `npm run eval:labels` exit 0, valid, 0 real labels.
+- `node scripts/check-integrations.mjs` exit 0 (no secrets).
+  `npm run release:preflight` exit 0, `ok: true`, no local blockers; external
+  blockers: `migration-rehearsal`, `budget-observation`, `b2-isolated-test`,
+  `gemini`, `twitch`, `inngest`, `modal-worker`, `dispatch-preflight`,
+  `evaluation-real-labels`, `deployment`; `stripe` disabled.
+- Browser QA (disposable PostgreSQL 16, local dev server, fake S3, fake
+  Inngest) at 390×844 and 1440×900: exit 0, 22 steps each, 0 uncaught
+  exceptions, 0 console errors, 0 failed requests, 0 unlabelled controls, 0
+  horizontal overflow. Server/container stopped and removed.
+- Automated accessibility audit on `/login`, `/dashboard`, source review,
+  usage, billing: 0 issues after fixes; 8 keyboard tab stops visible, named and
+  ringed. A manual screen-reader session with NVDA/JAWS/VoiceOver has not been
+  done.
+- Local tools: FFmpeg/FFprobe and yt-dlp present; Anton font still missing.
+
+**Still blocked / remaining human actions:**
+
+1. Isolated B2 test bucket and restricted key: needs an account-level B2 key
+   (with `writeKeys`, `deleteKeys`, `deleteBuckets`) or dashboard creation, then
+   set the three `B2_TEST_*` values and run the bounded lifecycle.
+2. Inngest cloud: set `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY`, unset
+   `INNGEST_DEV`, sync the app and run one dedicated test workflow.
+3. Modal: obtain a fresh dashboard balance observation (<30 min), redeploy a
+   worker build whose stages report ready, get a new unconsumed approval and
+   dispatch within the $0.05 cap only if the estimate allows; keep
+   `WORKER_PIPELINE_READY` unset until measured evidence passes.
+4. Twitch (optional): provide `TWITCH_CLIENT_ID` if chat replay is wanted.
+5. Evaluation: a human must supply the nine approved source URLs with rights
+   notes and human-reviewed labels using `docs/EVALUATION-LABELLING-GUIDE.md`.
+6. Anton font (O-03): provide the licensed font for default captioned renders.
+7. Deployment: no hosting target/credentials are configured in the repository;
+   deployment remains prepared but not executed. Apply production migration
+   only with a snapshot and approved window.
+
+Release assessment: **Release Candidate 1 — local checks, Neon rehearsal,
+Gemini bounded live validation, browser QA and accessibility audit complete;
+production release still blocked by external credentials, worker readiness,
+manual screen-reader testing and human evaluation labels.** No production
+readiness claim is made.
+
 ## 0G. V1 completion push — 2026-12-20
 
 Started from commit `b53cdeb` on `main`. The dirty pre-existing

@@ -117,6 +117,52 @@ archived `production` branch, same logical size, no snapshots. Cost, impact and
 procedure are unchanged. The branch was not created; the approval request above
 remains pending and deletion still needs separate approval.
 
+### Real production-schema rehearsal — Neon disposable branch (2026-12-24)
+
+Under the operator's written authorization, the disposable Neon branch was used
+and then deleted. No connection was made to the production branch and no
+production data, schema or migration history was written.
+
+- **Branch:** `migration-rehearsal-2026-12-19`, ID
+  `br-crimson-heart-bb9hwacc`, parent `br-tiny-breeze-bbu61plm`, endpoint
+  `ep-lively-mud-bbpz6wjq`; created `2026-12-20T08:09:29Z` (present at the start
+  of this session; only this branch's endpoint was used). An earlier attempt
+  `br-ancient-tooth-bbvn4pog` was already absent from the branch list.
+- **Existing-baseline path (production copy, `neondb` on the branch):**
+  `_prisma_migrations` records both `0000_base_schema` and
+  `0001_phase0_pipeline` finished with no rollback; `prisma migrate deploy`
+  reported no pending migrations (exit 0); `prisma migrate status` reported the
+  schema up to date (exit 0); `prisma migrate diff --exit-code` reported no
+  difference (exit 0). The copied branch data held 1 User and 1 Source; this
+  session did not change them.
+- **Fresh-database path (`rehearsal_fresh` on the branch):** empty database;
+  `prisma migrate deploy` applied `0000_base_schema` then `0001_phase0_pipeline`
+  in order (exit 0); a second deploy was a no-op (exit 0); status up to date;
+  `migrate diff --exit-code` reported no difference (exit 0). Prisma application
+  queries against the resulting schema succeeded.
+- **Existing base-tables-only path (`rehearsal_base_only` on the branch):**
+  the seven base tables existed with no `_prisma_migrations` table; `prisma
+  migrate resolve --applied 0000_base_schema` recorded the baseline, then
+  `prisma migrate deploy` applied only `0001_phase0_pipeline` (exit 0); the
+  second deploy was a no-op (exit 0); status up to date; `migrate diff
+  --exit-code` reported no difference (exit 0). Prisma application queries
+  succeeded.
+- **Schema consistency:** all three databases have an identical schema hash
+  (`bf4d3d630e94afe8`): 18 tables (17 application tables plus
+  `_prisma_migrations`), 8 enums, 36 indexes and 149 constraints (excluding
+  `_prisma_migrations`).
+- **Operational note:** a `prisma migrate deploy` attempt hit `P1002` because an
+  idle session from an earlier attempt still held the migration advisory lock.
+  The branch-only idle sessions were terminated and the same command succeeded
+  (exit 0). This was a transient connection-lock condition, not a migration
+  defect. No migration SQL was changed.
+- **Cleanup:** `neon branches delete br-crimson-heart-bb9hwacc` succeeded
+  (exit 0). `neon branches list` then showed only `br-tiny-breeze-bbu61plm`
+  (`production`, `current_state: ready`, created `2026-11-16T05:43:58Z`,
+  logical size `31.4 MiB`). Production was not migrated, repaired or otherwise
+  modified. Applying `0001_phase0_pipeline` (if ever pending) to production
+  still requires a pre-apply snapshot and an approved deployment window.
+
 ## Rules
 
 1. **Never run `prisma db push` against production.** It is not a migration:

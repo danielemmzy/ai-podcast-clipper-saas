@@ -23,20 +23,22 @@ Commands run from the repository root unless stated otherwise.
 The laptop that runs the app also runs FFmpeg for rendering. A deployed app
 without a renderer can review and approve, but cannot produce a clip.
 
-### Provider readiness (read-only inspection, 2026-12-20)
+### Provider readiness (2026-12-24)
 
-No live provider call or transaction was made. `node scripts/check-integrations.mjs`
-reports presence, shape and missing variable names without values.
+`node scripts/check-integrations.mjs` reports presence, shape and missing
+variable names without values. The 2026-12-24 session ran one bounded Gemini
+live validation under explicit authorization; no other provider was contacted
+for a write, payment, GPU run or production event.
 
 | Provider | Local state | Missing / blocker |
 |---|---|---|
-| Gemini | key and consent missing; model `gemini-2.5-flash`, base URL `https://generativelanguage.googleapis.com/v1beta`, 60 s timeout, no automatic retry, free-tier only | `GEMINI_API_KEY`, `GEMINI_ANALYSIS_CONSENT=true` |
-| Twitch | Client-ID missing; chat replay unavailable; media ingestion is optional and needs approved yt-dlp/FFmpeg | `TWITCH_CLIENT_ID` (optional only for chat replay) |
-| Inngest | dev mode set; no event or signing key; cloud health requires both | `INNGEST_EVENT_KEY`, `INNGEST_SIGNING_KEY`, and unset `INNGEST_DEV` |
-| Modal | gateway `http`, URL valid and secure, token configured, budget anchor valid; balance observation stale (about 15,725 min); no dispatch | fresh `MODAL_DASHBOARD_REMAINING_USD` + `MODAL_DASHBOARD_BALANCE_OBSERVED_AT`, new approval, explicit authorization |
+| Gemini | key and consent present; model changed to `gemini-3-flash-preview` because `gemini-2.5-flash` returns HTTP 404 "no longer available to new users"; one controlled live call succeeded (valid candidate, usage recorded, paid-tier estimate under $0.001); base URL `https://generativelanguage.googleapis.com/v1beta`, 60 s timeout, no automatic retry | None for bounded drafting; production use still needs operational monitoring |
+| Twitch | Client-ID missing; chat replay unavailable; yt-dlp `2026.11.23` is present at `tools/yt-dlp/yt-dlp.exe`; media ingestion stays optional | `TWITCH_CLIENT_ID` (optional only for chat replay) |
+| Inngest | dev mode only; no event or signing key; cloud health requires both | `INNGEST_EVENT_KEY`, `INNGEST_SIGNING_KEY`, unset `INNGEST_DEV`, and a real sync/integration test |
+| Modal | gateway `http`, URL valid and secure, token configured, budget anchor valid; worker `/v1/health` answers but reports `ready: false` (remote ASR unavailable, pipeline stages media/asr/observations/upload not ready, build `33bddefdd80299598a2edaf71c3b83cc5f47b548`); balance observation from `2026-12-09T07:42:00Z` is stale (over 21,000 min); no dispatch | fresh Modal dashboard balance observation, a worker build with ready stages, new approval, explicit authorization |
 | Stripe | placeholder keys; billing disabled by default; no Stripe call made | None for billing-disabled V1; when enabled: real `sk_test_`, `pk_test_`, `whsec_`, three distinct price ids |
-| Backblaze B2 | production bucket credentials configured and untested; isolated test missing | `B2_TEST_BUCKET_NAME`, `B2_TEST_ACCESS_KEY_ID`, `B2_TEST_SECRET_ACCESS_KEY` |
-| Local tools | FFmpeg and FFprobe present; yt-dlp and Anton font missing | Anton font is required for captioned render; yt-dlp only for URL ingestion |
+| Backblaze B2 | production bucket credentials configured and untested; isolated test missing; production key authorizes (`AUTH_HTTP=200`) but lacks `writeKeys`, `deleteKeys`, `deleteBuckets` and `writeBuckets`-only without key grants | `B2_TEST_BUCKET_NAME`, `B2_TEST_ACCESS_KEY_ID`, `B2_TEST_SECRET_ACCESS_KEY` from a dedicated isolated test bucket; production key cannot create a restricted test key |
+| Local tools | FFmpeg, FFprobe and yt-dlp present; Anton font missing | Anton font is required for default captioned render; explicit local fallback only |
 
 ### Required settings vs optional features (V1)
 
@@ -263,10 +265,19 @@ lost; without a running Inngest there is no recovery.
      `AWS_*` values unchanged.
    - Run `npm run release:preflight`; it rejects test values equal to the
      production bucket or keys. Live upload still needs explicit approval.
-   - Currently none of `B2_TEST_BUCKET_NAME`, `B2_TEST_ACCESS_KEY_ID` and
-     `B2_TEST_SECRET_ACCESS_KEY` is configured. `node scripts/check-integrations.mjs`
-     lists them under `backblazeB2.isolatedTestMissingVariables`, and
-     `release:preflight` rejects any test value that equals a production value.
+   - Current state (2026-12-24): none of `B2_TEST_BUCKET_NAME`,
+     `B2_TEST_ACCESS_KEY_ID` and `B2_TEST_SECRET_ACCESS_KEY` is configured.
+     `node scripts/check-integrations.mjs` lists them under
+     `backblazeB2.isolatedTestMissingVariables`. `release:preflight` was checked
+     with temporary production-matching test values and rejected them
+     (`ok: false`, `b2-isolated-test` = `blocked-local`, both
+     `sharesProductionBucket` and `sharesProductionKey` true); `.env.local` was
+     restored byte-for-byte afterwards.
+   - The configured production B2 application key authenticates read-only
+     (`AUTH_HTTP=200`) but lacks `writeKeys`, `listKeys`, `deleteKeys` and
+     `deleteBuckets` capabilities, so it cannot create a restricted isolated
+     test key or clean up a test bucket. An account-level key or dashboard
+     access is required before this lifecycle can run.
    - Once an isolated bucket/key exists and a live test is explicitly
      authorized, run one bounded synthetic lifecycle using the test bucket only:
      1. Upload one tiny synthetic fixture through a presigned PUT.
@@ -329,7 +340,9 @@ operator authorization. Re-check every item immediately before a run:
    `MODAL_DASHBOARD_REMAINING_USD` plus UTC
    `MODAL_DASHBOARD_BALANCE_OBSERVED_AT`. The observation must be under 30
    minutes old; a script must not invent or refresh it. Current local
-   observation is stale (about 15,725 minutes on 2026-12-20).
+   observation is stale (`2026-12-09T07:42:00Z`, over 21,000 minutes on
+   2026-12-24). The worker health check on 2026-12-24 answered but reported
+   `ready: false` (stages not ready), so no dispatch was attempted.
 2. **Budget policy unchanged**: $30 monthly credits, $24 hard cap, $6 protected
    reserve, $22 project ceiling, anchor `2026-12-01T00:00:00Z`. Compute effective
    headroom as the lower of cap/ceiling and dashboard balance minus reserve,
@@ -419,24 +432,34 @@ operation without touching stored work.
 
 ---
 
-## 10. What has not been verified
+## 10. What has not been verified (2026-12-24)
 
-- No deployment of this app has run end to end.
-- The production-schema migration rehearsal against a real Neon branch has not
-  run; only disposable PostgreSQL 16 fixture rehearsals passed.
+- No deployment of this app has run end to end. No hosting target
+  (`vercel.json`, Dockerfile, Fly/Render/Railway config or deployment token) is
+  configured in the repository, so deployment remains prepared, not executed.
+- The production-schema migration rehearsal **has run** on the disposable Neon
+  branch `migration-rehearsal-2026-12-19` (see `prisma/migrations/README.md`);
+  the branch was then deleted and the production branch was not migrated or
+  modified. Applying the reviewed migration to production still needs a backup
+  or snapshot and an approved deployment window.
 - The Modal worker image was built and deployed earlier (build `33bddef`), but
-  its pipeline reports every stage false, so a chunk cannot complete until a GPU
-  run is measured and attested.
+  its health check on 2026-12-24 reports `ready: false` with every pipeline
+  stage not ready, so a chunk cannot complete until the worker is redeployed and
+  a measured GPU run is attested. No dispatch was attempted: the dashboard
+  balance observation is stale and no fresh observation was available.
 - No real isolated B2 upload/playback test has run; storage lifecycle was
-  verified with fake S3 and real local PostgreSQL.
-- No live Gemini draft, Twitch request, Stripe transaction, production Inngest
-  workflow or real Twitch chat fetch has run.
-- No real captioned clip has been rendered (Anton font, O-03).
-- No real reviewed evaluation URLs or candidate labels have been supplied.
-- The dashboard balance observation is stale (about 15,725 minutes on
-  2026-12-20); no dispatch is permitted until a real operator observation.
-- Neon still exposes only the archived `production` branch; the real
-  production-schema migration rehearsal awaits explicit branch approval.
+  verified with fake S3 and real local PostgreSQL. The isolated `B2_TEST_*`
+  bucket/key is not configured and the available production key cannot create
+  one.
+- One bounded live Gemini call succeeded on 2026-12-24 (`gemini-3-flash-preview`,
+  synthetic transcript, one candidate, usage callback recorded). No Twitch
+  request, Stripe transaction, production Inngest workflow or real Twitch chat
+  fetch has run.
+- No real captioned clip with the licensed Anton font has been rendered; local
+  simulation used the explicit Impact fallback (O-03 remains open).
+- No real reviewed evaluation URLs or candidate labels have been supplied; see
+  `docs/EVALUATION-LABELLING-GUIDE.md` for the exact nine-item set and the
+  remaining human action.
 - Billing-disabled V1 was verified locally by unit/build checks and
   mobile/desktop Chrome QA (no Buy credits button, billing-disabled notice,
   webhook 503); no live Stripe call was made.
