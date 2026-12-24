@@ -99,10 +99,17 @@ export function SignupForm({
                   placeholder="m@example.com"
                   required
                   aria-invalid={errors.email !== undefined}
+                  aria-describedby={
+                    errors.email ? "signup-email-error" : undefined
+                  }
                   {...register("email")}
                 />
                 {errors.email && (
-                  <p className="text-destructive text-xs">
+                  <p
+                    id="signup-email-error"
+                    role="alert"
+                    className="text-destructive text-xs"
+                  >
                     {errors.email.message}
                   </p>
                 )}
@@ -120,10 +127,15 @@ export function SignupForm({
                   autoComplete="new-password"
                   required
                   aria-invalid={errors.password !== undefined}
+                  aria-describedby="signup-password-hint"
                   {...register("password")}
                 />
                 {errors.password && (
-                  <p className="text-destructive text-xs">
+                  <p
+                    id="signup-password-hint"
+                    role="alert"
+                    className="text-destructive text-xs"
+                  >
                     {errors.password.message}
                   </p>
                 )}

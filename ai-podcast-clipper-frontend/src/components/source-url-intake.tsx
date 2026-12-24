@@ -101,10 +101,15 @@ export function SourceUrlIntake() {
           placeholder="https://www.youtube.com/watch?v=… or https://www.twitch.tv/videos/…"
           aria-label="Source URL"
           aria-invalid={url.trim() !== "" && detected === null}
+          aria-describedby={
+            url.trim() !== "" && detected === null
+              ? "source-url-error"
+              : undefined
+          }
         />
 
         {url.trim() !== "" && detected === null && (
-          <p className="text-destructive text-xs">
+          <p id="source-url-error" role="alert" className="text-destructive text-xs">
             Only public youtube.com, youtu.be and twitch.tv/videos links are
             supported. Playlists, clips and live channels are not sources.
           </p>

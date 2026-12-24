@@ -39,12 +39,22 @@ export default async function DashboardLayout({
 
   return (
     <div className="relative flex min-h-svh flex-col">
+      <a
+        href="#main-content"
+        className="focus:bg-primary focus:text-primary-foreground sr-only z-50 rounded-md px-4 py-2 focus:not-sr-only focus:fixed focus:top-3 focus:left-3"
+      >
+        Skip to main content
+      </a>
       <NavHeader
         credits={user.credits}
         email={user.email}
         billingActive={billing.active}
       />
-      <main className="mx-auto w-full max-w-7xl flex-1 px-4 pt-8 pb-16 sm:px-6 lg:px-8">
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="mx-auto w-full max-w-7xl flex-1 px-4 pt-8 pb-16 focus:outline-none sm:px-6 lg:px-8"
+      >
         {children}
       </main>
       <footer className="border-border/60 border-t">

@@ -349,7 +349,7 @@ export function SourceIntake() {
           )}
 
           {(state.status === "uploading" || state.status === "confirming") && (
-            <div className="space-y-2">
+            <div className="space-y-2" role="status" aria-live="polite">
               <div className="flex items-center justify-between gap-3 text-xs">
                 <span className="text-foreground inline-flex items-center gap-2 font-medium">
                   <Loader2
@@ -364,7 +364,21 @@ export function SourceIntake() {
                   {state.status === "uploading" ? `${percent}%` : "checking"}
                 </span>
               </div>
-              <div className="shimmer-track bg-surface-3 h-2 w-full rounded-full">
+              <div
+                role="progressbar"
+                aria-label={
+                  state.status === "uploading"
+                    ? "Upload progress"
+                    : "Verifying upload with storage"
+                }
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={state.status === "uploading" ? percent : undefined}
+                aria-valuetext={
+                  state.status === "uploading" ? `${percent}%` : "checking"
+                }
+                className="shimmer-track bg-surface-3 h-2 w-full rounded-full"
+              >
                 <div
                   className="relative h-full overflow-hidden rounded-full [background-image:var(--gradient-primary)] transition-[width] duration-300 ease-[var(--ease-out-expo)]"
                   style={{ width: `${percent}%` }}
@@ -418,7 +432,10 @@ export function SourceIntake() {
           </div>
 
           {state.error !== null && (
-            <div className="border-destructive/35 bg-destructive/8 animate-scale-in flex items-start gap-3 rounded-xl border p-3.5 text-sm">
+            <div
+              role="alert"
+              className="border-destructive/35 bg-destructive/8 animate-scale-in flex items-start gap-3 rounded-xl border p-3.5 text-sm"
+            >
               <XCircle
                 className="text-destructive mt-0.5 size-4 shrink-0"
                 aria-hidden="true"

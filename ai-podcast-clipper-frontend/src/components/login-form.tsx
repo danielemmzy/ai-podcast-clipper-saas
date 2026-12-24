@@ -90,10 +90,17 @@ export function LoginForm({
                   placeholder="m@example.com"
                   required
                   aria-invalid={errors.email !== undefined}
+                  aria-describedby={
+                    errors.email ? "login-email-error" : undefined
+                  }
                   {...register("email")}
                 />
                 {errors.email && (
-                  <p className="text-destructive text-xs">
+                  <p
+                    id="login-email-error"
+                    role="alert"
+                    className="text-destructive text-xs"
+                  >
                     {errors.email.message}
                   </p>
                 )}
@@ -108,10 +115,17 @@ export function LoginForm({
                   autoComplete="current-password"
                   required
                   aria-invalid={errors.password !== undefined}
+                  aria-describedby={
+                    errors.password ? "login-password-error" : undefined
+                  }
                   {...register("password")}
                 />
                 {errors.password && (
-                  <p className="text-destructive text-xs">
+                  <p
+                    id="login-password-error"
+                    role="alert"
+                    className="text-destructive text-xs"
+                  >
                     {errors.password.message}
                   </p>
                 )}

@@ -377,7 +377,9 @@ function SourcePreview({ candidate }: { candidate: ReviewCandidateView }) {
         </div>
       )}
       {error !== null && (
-        <p className="text-destructive mt-1 text-[11px]">{error}</p>
+        <p role="alert" className="text-destructive mt-1 text-[11px]">
+          {error}
+        </p>
       )}
     </div>
   );
@@ -423,7 +425,9 @@ function ClipPlayback({ candidateId }: { candidateId: string }) {
         Play clip
       </Button>
       {error !== null && (
-        <p className="text-destructive mt-1 text-[11px]">{error}</p>
+        <p role="alert" className="text-destructive mt-1 text-[11px]">
+          {error}
+        </p>
       )}
     </div>
   );
@@ -1253,7 +1257,9 @@ function RetentionPanel({
         )}
 
         {state.status === "error" && (
-          <p className="text-destructive text-sm">{state.message}</p>
+          <p role="alert" className="text-destructive text-sm">
+            {state.message}
+          </p>
         )}
 
         {state.status === "ready" && (
