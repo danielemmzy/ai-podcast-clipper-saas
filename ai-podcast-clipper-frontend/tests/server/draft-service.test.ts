@@ -75,13 +75,13 @@ function sourceRow(overrides: Record<string, unknown> = {}) {
 
 function discoveryReturning(candidates: readonly unknown[]): DiscoveryClient {
   return {
-    model: "gemini-2.5-flash",
+    model: "gemini-3-flash-preview",
     exhausted: false,
     retryAfterSec: null,
     async discover(context) {
       return {
         chunkId: context.chunkId,
-        model: "gemini-2.5-flash",
+        model: "gemini-3-flash-preview",
         candidates: candidates as never,
         dropped: [],
       };
@@ -207,7 +207,7 @@ describe("draft service", () => {
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
     assert.equal(outcome.value.accepted, 1);
-    assert.equal(outcome.value.model, "gemini-2.5-flash");
+    assert.equal(outcome.value.model, "gemini-3-flash-preview");
     assert.equal(savedSelections.length, 1);
     const saved = savedSelections[0] as {
       sourceId: string;
@@ -333,7 +333,7 @@ describe("draft service", () => {
   it("surfaces a consent refusal without touching the store", async () => {
     const { service, savedSelections } = harness({
       discovery: {
-        model: "gemini-2.5-flash",
+        model: "gemini-3-flash-preview",
         exhausted: false,
         retryAfterSec: null,
         async discover() {
@@ -445,7 +445,7 @@ describe("discovery wiring", () => {
       { apiKey: "key", consented: true },
       okFetch,
     );
-    assert.equal(client.model, "gemini-2.5-flash");
+    assert.equal(client.model, "gemini-3-flash-preview");
     assert.equal(client.exhausted, false);
   });
 

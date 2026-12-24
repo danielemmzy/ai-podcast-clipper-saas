@@ -17,7 +17,7 @@ import {
 import { utcMonthStart } from "../../src/lib/pipeline/quota.ts";
 
 const USAGE = {
-  model: "gemini-2.5-flash",
+  model: "gemini-3-flash-preview",
   chunkId: "chunk-1",
   promptTokens: 1_200,
   candidateTokens: 180,

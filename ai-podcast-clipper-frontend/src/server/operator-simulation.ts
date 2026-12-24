@@ -104,7 +104,7 @@ function scriptedProvider(onUsage: (usage: {
   candidateTokens: number;
   totalTokens: number;
 }) => void): DiscoveryClient {
-  const model = "gemini-2.5-flash";
+  const model = "gemini-3-flash-preview";
   return {
     model,
     exhausted: false,

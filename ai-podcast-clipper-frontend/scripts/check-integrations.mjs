@@ -135,7 +135,7 @@ const report = {
         ? "valid"
         : "missing-or-invalid",
     analysisConsent: values.GEMINI_ANALYSIS_CONSENT === "true" ? "enabled" : "disabled",
-    model: "gemini-2.5-flash (single free-tier model; no paid fallback)",
+    model: "gemini-3-flash-preview (single free-tier model; no paid fallback)",
     timeoutMs: 60000,
     retryPolicy: "no automatic retry",
     missingVariables: [

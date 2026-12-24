@@ -16,7 +16,7 @@ import type { CandidateDraft } from "../contracts.ts";
 import { capPerChunk } from "./ranking.ts";
 
 /** The only model this client will call. Changing it is an operator decision. */
-export const GEMINI_FREE_MODEL = "gemini-2.5-flash";
+export const GEMINI_FREE_MODEL = "gemini-3-flash-preview";
 export const GEMINI_API_BASE =
   "https://generativelanguage.googleapis.com/v1beta";
 

@@ -134,14 +134,14 @@ function fakeDiscovery(
   } = {},
 ): DiscoveryClient {
   return {
-    model: "gemini-2.5-flash",
+    model: "gemini-3-flash-preview",
     exhausted: false,
     retryAfterSec: null,
     async discover(context) {
       options.onCall?.(context);
       return {
         chunkId: context.chunkId,
-        model: "gemini-2.5-flash",
+        model: "gemini-3-flash-preview",
         candidates: [...candidates],
         dropped: [...(options.dropped ?? [])],
         ...(options.notes === undefined ? {} : { notes: options.notes }),
@@ -152,7 +152,7 @@ function fakeDiscovery(
 
 function throwingDiscovery(error: Error): DiscoveryClient {
   return {
-    model: "gemini-2.5-flash",
+    model: "gemini-3-flash-preview",
     exhausted: false,
     retryAfterSec: null,
     async discover() {

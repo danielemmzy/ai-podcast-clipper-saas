@@ -282,6 +282,10 @@ export const SignalsSchema = z.object({
 });
 export type Signals = z.infer<typeof SignalsSchema>;
 
+/** Model-emitted optional text fields may arrive as null; treat that as absent. */
+const OptionalModelText = (max: number) =>
+  z.preprocess((value) => (value === null ? undefined : value), z.string().max(max).optional());
+
 export const CandidateDraftSchema = z
   .object({
     startSec: z.number().finite().nonnegative(),
@@ -293,11 +297,11 @@ export const CandidateDraftSchema = z
     signals: SignalsSchema,
     confidence: z.number().min(0).max(1),
     evidence: z.object({
-      transcript: z.string().max(4_000).optional(),
-      audioNotes: z.string().max(1_000).optional(),
-      visualNotes: z.string().max(1_000).optional(),
-      chatNotes: z.string().max(1_000).optional(),
-      uncertainty: z.string().max(1_000).optional(),
+      transcript: OptionalModelText(4_000),
+      audioNotes: OptionalModelText(1_000),
+      visualNotes: OptionalModelText(1_000),
+      chatNotes: OptionalModelText(1_000),
+      uncertainty: OptionalModelText(1_000),
     }),
   })
   .refine((value) => value.endSec > value.startSec, {
@@ -308,7 +312,7 @@ export type CandidateDraft = z.infer<typeof CandidateDraftSchema>;
 
 export const DiscoveryResponseSchema = z.object({
   candidates: z.array(CandidateDraftSchema).max(20),
-  notes: z.string().max(2_000).optional(),
+  notes: OptionalModelText(2_000),
 });
 export type DiscoveryResponse = z.infer<typeof DiscoveryResponseSchema>;
 

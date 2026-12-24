@@ -88,7 +88,7 @@ test("the operator simulation walks source → draft → edit → approve → re
   assert.equal(report.layout.chunkEndSec, 600);
 
   // Drafting: real grounding, caps, ranking and dedupe.
-  assert.equal(report.draft.model, "gemini-2.5-flash");
+  assert.equal(report.draft.model, "gemini-3-flash-preview");
   assert.ok(report.draft.drafted >= 2);
   assert.ok(report.draft.written >= 1);
   assert.ok(report.draft.selected >= 1);

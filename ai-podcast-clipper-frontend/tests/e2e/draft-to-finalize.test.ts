@@ -224,13 +224,13 @@ function draft(
 
 function fakeDiscovery(candidates: CandidateDraft[]): DiscoveryClient {
   return {
-    model: "gemini-2.5-flash",
+    model: "gemini-3-flash-preview",
     exhausted: false,
     retryAfterSec: null,
     async discover(context) {
       return {
         chunkId: context.chunkId,
-        model: "gemini-2.5-flash",
+        model: "gemini-3-flash-preview",
         candidates,
         dropped: [],
       };

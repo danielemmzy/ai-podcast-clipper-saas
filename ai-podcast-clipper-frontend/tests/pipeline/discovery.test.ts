@@ -179,6 +179,36 @@ test("a schema violation fails the whole chunk, not one candidate", () => {
   );
 });
 
+test("null optional evidence text is treated as absent", () => {
+  const withNulls = candidate(610, 0.8, {
+    evidence: {
+      transcript: "quoted line",
+      audioNotes: null,
+      visualNotes: null,
+      chatNotes: null,
+      uncertainty: null,
+    },
+  });
+  const parsed = parseDiscoveryText(
+    JSON.stringify({ candidates: [withNulls], notes: null }),
+    CONTEXT,
+  );
+  assert.equal(parsed.candidates.length, 1);
+  assert.equal(parsed.candidates[0]?.evidence?.transcript, "quoted line");
+  assert.equal(parsed.candidates[0]?.evidence?.uncertainty, undefined);
+  assert.equal(parsed.notes, undefined);
+});
+
+test("null required fields still fail the chunk", () => {
+  const withNullTitle = candidate(610, 0.8, { title: null });
+  assert.throws(
+    () => parseDiscoveryText(modelText([withNullTitle]), CONTEXT),
+    (error: unknown) =>
+      error instanceof DiscoveryValidationError &&
+      error.issues.some((issue) => issue.includes("title")),
+  );
+});
+
 test("a candidate outside the chunk fails the chunk", () => {
   assert.throws(
     () => parseDiscoveryText(modelText([candidate(500, 0.9)]), CONTEXT),
@@ -231,14 +261,14 @@ test("a successful call uses one model, a header key and the JSON mode", async (
 
   assert.equal(fake.calls.length, 1);
   assert.equal(outcome.candidates.length, 1);
-  assert.equal(outcome.model, "gemini-2.5-flash");
+  assert.equal(outcome.model, "gemini-3-flash-preview");
   assert.equal(outcome.chunkId, "chunk-1");
 
   const call = fake.calls[0];
   assert.ok(call);
   assert.equal(
     call.url,
-    `${GEMINI_API_BASE}/models/gemini-2.5-flash:generateContent`,
+    `${GEMINI_API_BASE}/models/gemini-3-flash-preview:generateContent`,
   );
   assert.equal(call.init.headers["x-goog-api-key"], "test-key");
   assert.ok(!call.url.includes("test-key"), "the key never appears in the URL");
@@ -459,7 +489,7 @@ test("a successful call reports usage once, with the model and chunk", async () 
 
   assert.equal(seen.length, 1);
   assert.deepEqual(seen[0], {
-    model: "gemini-2.5-flash",
+    model: "gemini-3-flash-preview",
     chunkId: "chunk-1",
     promptTokens: 900,
     candidateTokens: 120,
@@ -530,7 +560,7 @@ test("a billed response that fails validation is still recorded once", async () 
   await assert.rejects(() => client.discover(CONTEXT), DiscoveryValidationError);
   assert.equal(seen.length, 1);
   assert.deepEqual(seen[0], {
-    model: "gemini-2.5-flash",
+    model: "gemini-3-flash-preview",
     chunkId: "chunk-1",
     promptTokens: 700,
     candidateTokens: 40,
