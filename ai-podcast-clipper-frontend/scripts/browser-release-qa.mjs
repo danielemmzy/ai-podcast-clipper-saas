@@ -308,7 +308,7 @@ const clickButton = (text) =>
   `);
 
 function articleExpression(title) {
-  return `Array.from(document.querySelectorAll("article")).find((a) => Array.from(a.querySelectorAll("h4")).some((h) => h.textContent.trim() === ${JSON.stringify(title)}))`;
+  return `Array.from(document.querySelectorAll("article")).find((a) => Array.from(a.querySelectorAll("h2")).some((h) => h.textContent.trim() === ${JSON.stringify(title)}))`;
 }
 const clickInArticle = (title, buttonText) =>
   evalJson(`
@@ -594,7 +594,7 @@ try {
   /* 5. Review page and recovery states. */
   await navigate(
     `/dashboard/sources/${sourceId}`,
-    `Array.from(document.querySelectorAll("h4")).some((h) => h.textContent.includes("QA Candidate One"))`,
+    `Array.from(document.querySelectorAll("h2")).some((h) => h.textContent.includes("QA Candidate One"))`,
   );
   await sleep(700);
   snapshot = await snapshotPage();
@@ -630,7 +630,7 @@ try {
     "approval invalidation message",
   );
   await waitFor(
-    `Array.from(document.querySelectorAll("h4")).some((h) => h.textContent.trim() === "QA Candidate Two Edited")`,
+    `Array.from(document.querySelectorAll("h2")).some((h) => h.textContent.trim() === "QA Candidate Two Edited")`,
     "edited title visible",
   );
   await sleep(400);
@@ -663,7 +663,7 @@ try {
   await setValueInArticle("QA Candidate One", 'input[type="text"]', "QA Edited Title");
   await clickInArticle("QA Candidate One", "Save");
   await waitFor(
-    `Array.from(document.querySelectorAll("h4")).some((h) => h.textContent.trim() === "QA Edited Title")`,
+    `Array.from(document.querySelectorAll("h2")).some((h) => h.textContent.trim() === "QA Edited Title")`,
     "edited title visible",
   );
   await sleep(500);

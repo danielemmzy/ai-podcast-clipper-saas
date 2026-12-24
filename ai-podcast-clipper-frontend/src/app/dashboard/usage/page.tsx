@@ -97,9 +97,9 @@ export default async function UsagePage() {
           <p className="text-primary text-[11px] font-medium tracking-[0.16em] uppercase">
             Usage
           </p>
-          <h2 className="text-foreground mt-2 text-3xl font-semibold tracking-[-0.03em]">
+          <h1 className="text-foreground mt-2 text-3xl font-semibold tracking-[-0.03em]">
             What analysis has cost
-          </h2>
+          </h1>
           <p className="text-muted-foreground mt-3 text-sm leading-relaxed">
             These are the same figures the dispatch gate checks before any GPU
             work starts. Nothing here is an estimate except the dashboard

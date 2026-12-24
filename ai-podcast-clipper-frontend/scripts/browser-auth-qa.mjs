@@ -181,7 +181,7 @@ async function navigate(route, waitExpression) {
 }
 
 function articleExpression(title) {
-  return `Array.from(document.querySelectorAll("article")).find((a) => Array.from(a.querySelectorAll("h4")).some((h) => h.textContent.trim() === ${JSON.stringify(title)}))`;
+  return `Array.from(document.querySelectorAll("article")).find((a) => Array.from(a.querySelectorAll("h2")).some((h) => h.textContent.trim() === ${JSON.stringify(title)}))`;
 }
 
 const clickInArticle = (title, buttonText) =>
@@ -276,7 +276,7 @@ try {
   /* 2. Source review page. */
   await navigate(
     `/dashboard/sources/${sourceId}`,
-    `Array.from(document.querySelectorAll("h4")).some((h) => h.textContent.includes("QA Candidate One"))`,
+    `Array.from(document.querySelectorAll("h2")).some((h) => h.textContent.includes("QA Candidate One"))`,
   );
   await sleep(500);
   snapshot = await snapshotPage();
@@ -353,7 +353,7 @@ try {
   events.length = 0;
   await clickInArticle("QA Candidate One", "Save");
   await waitFor(
-    `Array.from(document.querySelectorAll("h4")).some((h) => h.textContent.trim() === "QA Edited Title")`,
+    `Array.from(document.querySelectorAll("h2")).some((h) => h.textContent.trim() === "QA Edited Title")`,
     "edited title reflected",
   );
   await sleep(600);

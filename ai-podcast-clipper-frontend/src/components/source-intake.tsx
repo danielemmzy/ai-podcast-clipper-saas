@@ -393,7 +393,7 @@ export function SourceIntake() {
             <input
               id="source-rights"
               type="checkbox"
-              className="accent-primary mt-0.5 size-4 shrink-0 cursor-pointer rounded"
+              className="accent-primary focus-visible:ring-ring focus-visible:ring-offset-background mt-0.5 size-4 shrink-0 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
               checked={state.rightsConfirmed}
               disabled={busy}
               onChange={(event) =>

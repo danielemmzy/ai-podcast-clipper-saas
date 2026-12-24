@@ -578,9 +578,9 @@ function CandidateCard({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <RankChip rank={candidate.rank} />
-            <h4 className="text-foreground text-sm font-semibold tracking-tight">
+            <h2 className="text-foreground text-sm font-semibold tracking-tight">
               {candidate.title}
-            </h4>
+            </h2>
             <CandidateStatusBadge status={candidate.status} render={render} />
             {candidate.hasUserBounds && <Badge variant="outline">Nudged</Badge>}
           </div>

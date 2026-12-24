@@ -301,7 +301,7 @@ export function DashboardClient({
           </TabsList>
         </div>
 
-        <TabsContent value="sources">
+        <TabsContent value="sources" aria-label="Sources">
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] xl:items-start">
             <Card id="add-source" className="scroll-mt-24">
               <CardHeader>
@@ -499,7 +499,7 @@ export function DashboardClient({
           )}
         </TabsContent>
 
-        <TabsContent value="clips">
+        <TabsContent value="clips" aria-label="Clips">
           <div className="flex flex-col gap-6">
             <Card>
               <CardHeader>
