@@ -75,6 +75,7 @@ function inngestConfig(): HealthProbeDeps["inngest"] {
     dev: process.env.INNGEST_DEV,
     eventKey: process.env.INNGEST_EVENT_KEY,
     signingKey: process.env.INNGEST_SIGNING_KEY,
+    production: process.env.NODE_ENV === "production",
   });
 }
 

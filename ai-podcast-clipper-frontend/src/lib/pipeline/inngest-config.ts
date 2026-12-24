@@ -11,6 +11,8 @@ export interface InngestEnvInput {
   dev?: string | undefined;
   eventKey?: string | undefined;
   signingKey?: string | undefined;
+  /** True in a production runtime; dev mode is refused there. */
+  production?: boolean | undefined;
 }
 
 export interface InngestHealthConfig {
@@ -27,7 +29,7 @@ function has(value: string | undefined): boolean {
 export function resolveInngestHealthConfig(
   input: InngestEnvInput,
 ): InngestHealthConfig {
-  if (has(input.dev)) {
+  if (has(input.dev) && input.production !== true) {
     return { configured: true, mode: "dev", missingVariables: [] };
   }
 

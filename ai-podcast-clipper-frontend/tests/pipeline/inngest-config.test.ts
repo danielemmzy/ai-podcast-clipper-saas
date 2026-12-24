@@ -29,6 +29,26 @@ describe("resolveInngestHealthConfig", () => {
     });
   });
 
+  it("refuses dev mode in production even when INNGEST_DEV is set", () => {
+    assert.deepEqual(
+      resolveInngestHealthConfig({ dev: "1", production: true }),
+      {
+        configured: false,
+        mode: "unset",
+        missingVariables: ["INNGEST_EVENT_KEY", "INNGEST_SIGNING_KEY"],
+      },
+    );
+    assert.deepEqual(
+      resolveInngestHealthConfig({
+        dev: "1",
+        eventKey: "evt",
+        signingKey: "sign",
+        production: true,
+      }),
+      { configured: true, mode: "cloud", missingVariables: [] },
+    );
+  });
+
   it("reports cloud mode only when both keys are present", () => {
     assert.deepEqual(
       resolveInngestHealthConfig({ eventKey: "evt", signingKey: "sign" }),

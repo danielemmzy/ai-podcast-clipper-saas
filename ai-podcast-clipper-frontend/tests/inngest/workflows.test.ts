@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import {
   parseDraftChunkEventData,
   parseFinalizeSourceEventData,
+  parseInngestTestEventData,
   parseScanChunkEventData,
   parseScanSourceEventData,
 } from "../../src/inngest/event-schemas.ts";
@@ -129,6 +130,7 @@ test("the scan-chunk dispatch gate receives balance freshness and the project ce
 test("the Inngest route serves every workflow and the client uses one stable app id", () => {
   const route = source("src/app/api/inngest/route.ts");
   for (const fn of [
+    "inngestCloudTest",
     "processVideo",
     "scanSource",
     "scanChunk",
@@ -143,6 +145,21 @@ test("the Inngest route serves every workflow and the client uses one stable app
 
   const client = source("src/inngest/client.ts");
   assert.match(client, /id:\s*"ai-podcast-clipper-frontend"/);
+});
+
+test("the cloud test workflow is side-effect-free, bounded and validates its payload", () => {
+  const text = source("src/inngest/cloud-test.ts");
+  assert.match(text, /id:\s*"inngest-cloud-test"/);
+  assert.match(text, /event:\s*"system\/inngest.test.requested"/);
+  assert.match(text, /retries:\s*0/);
+  assert.ok(text.includes("parseInngestTestEventData(event.data)"));
+  assert.equal(/db\.|s3Client|inngest\.send|fetch\(/.test(text), false);
+  assert.deepEqual(parseInngestTestEventData({ requestId: "cloud-test-1" }), {
+    requestId: "cloud-test-1",
+  });
+  for (const data of [undefined, null, {}, { requestId: "x" }, { requestId: "bad id!" }]) {
+    assert.throws(() => parseInngestTestEventData(data), /requestId/);
+  }
 });
 
 test("the legacy blocking workflow refuses to run when the v2 pipeline is enabled", () => {

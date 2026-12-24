@@ -34,6 +34,27 @@ export type FinalizeSourceEventData = z.infer<
   typeof FinalizeSourceEventDataSchema
 >;
 
+export const InngestTestEventDataSchema = z.object({
+  requestId: z
+    .string()
+    .trim()
+    .min(4)
+    .max(80)
+    .regex(/^[A-Za-z0-9_.:-]+$/, "requestId must be a safe identifier"),
+});
+
+export type InngestTestEventData = z.infer<typeof InngestTestEventDataSchema>;
+
+export function parseInngestTestEventData(data: unknown): InngestTestEventData {
+  const parsed = InngestTestEventDataSchema.safeParse(data);
+  if (!parsed.success) {
+    throw new Error(
+      "system/inngest.test.requested requires a safe data.requestId (4-80 chars)",
+    );
+  }
+  return parsed.data;
+}
+
 export function parseScanSourceEventData(data: unknown): ScanSourceEventData {
   const parsed = ScanSourceEventDataSchema.safeParse(data);
   if (!parsed.success) {
