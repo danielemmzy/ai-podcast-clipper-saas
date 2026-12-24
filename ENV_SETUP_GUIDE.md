@@ -59,6 +59,25 @@ Create a bucket, then an **application key** scoped to that bucket (Backblaze co
 | `S3_BUCKET_NAME` | `your-bucket-name` |
 | `S3_ENDPOINT` | `https://s3.us-east-005.backblazeb2.com` — leave **empty/unset** if you ever switch to real AWS S3 |
 
+These five names are the only production storage variables the app reads.
+`B2_APPLICATION_KEY_ID` and `B2_APPLICATION_KEY` are **not** read by the app;
+put the production key in `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
+
+For V1 the production key should be restricted to the production bucket with the
+capabilities `listBuckets`, `listAllBucketNames`, `listFiles`, `readFiles`,
+`writeFiles` and `deleteFiles` (listBuckets/HeadBucket, list, private read and
+playback, upload, delete). Do not use an account-wide key, and do not grant
+`writeKeys`, `deleteKeys`, `deleteBuckets` or `listKeys` to the app. Extra
+bucket-management capabilities are not needed at runtime; a separate operator
+key can handle one-off CORS/lifecycle setup.
+
+Verify the production key with a read-only check after any rotation:
+
+```powershell
+cd ai-podcast-clipper-frontend
+npm run b2:check   # authorize + capability/scope + HeadBucket/ListObjectsV2 only; no writes
+```
+
 `S3_ENDPOINT` is what makes the app talk to B2 instead of AWS; when it is set the shared client also turns on path-style addressing (B2 requirement).
 
 **Required in the B2 console — bucket → CORS rules:**

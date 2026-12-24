@@ -310,6 +310,35 @@ Defects fixed in the 2026-12-18 session:
 - PostgreSQL integration tests now use unique future periods and clean up their
   own ledger/audit rows, so repeated runs are isolated.
 
+B2 production credential check — 2026-12-24 (read-only, no object changes):
+
+- The app's canonical storage variables (`AWS_ACCESS_KEY_ID`,
+  `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `S3_BUCKET_NAME`, `S3_ENDPOINT`)
+  resolve to private bucket `ai-podcast-clipper-daniel` in `us-east-005`.
+- Backblaze `b2_authorize_account` returned HTTP 200. The canonical key is
+  restricted to `ai-podcast-clipper-daniel` and has `listBuckets`,
+  `listAllBucketNames`, `listFiles`, `readFiles`, `writeFiles` and `deleteFiles`,
+  so read/list checks pass and upload/playback are supported by the capability
+  set. It also carries extra bucket-management capabilities (including
+  `writeBuckets`, bucket logging/encryption/notification/replication and
+  `shareFiles`) and `readBuckets`; these are not needed at runtime and are
+  reported as warnings by `npm run b2:check`. Create a least-privilege replacement
+  when rotating.
+- The separately added `B2_APPLICATION_KEY_ID` / `B2_APPLICATION_KEY` pair is
+  **not read by the app** and is account-wide (29 capabilities, no bucket
+  restriction) with `writeKeys`, `deleteKeys` and `deleteBuckets`. It was not
+  wired into production and must not be used as the application key. On
+  2026-12-24 both unused lines were removed from the local `.env.local`, and no
+  other local env file references them. That account-wide key can be revoked if
+  it is not needed for isolated provisioning; keep the bucket-scoped key used
+  by `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
+- Read-only S3 checks with the canonical key: HeadBucket OK; ListObjectsV2
+  (MaxKeys=1) OK. No production object was uploaded, modified, deleted or
+  renamed; no bucket setting, lifecycle rule or key was changed; the isolated
+  B2 safety guard was not altered; `b2:lifecycle --apply` was not run.
+- Isolated test bucket/key variables remain absent; no isolated bucket was
+  created or assumed.
+
 Known local gaps (updated 2026-12-24):
 
 - Real private-storage upload against an isolated B2 bucket was not run; no

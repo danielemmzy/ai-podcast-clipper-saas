@@ -43,6 +43,7 @@
     "eval:workspace": "node scripts/eval-workspace.ts",
     "b2:provision": "node --env-file-if-exists=.env.local scripts/b2-isolated-provision.ts",
     "b2:lifecycle": "node --env-file-if-exists=.env.local scripts/b2-isolated-lifecycle.ts",
+    "b2:check": "node --env-file-if-exists=.env.local scripts/b2-production-check.ts",
     "inngest:cloud-test": "node --env-file-if-exists=.env.local scripts/inngest-cloud-test.ts",
     "release:preflight": "node scripts/release-preflight.mjs",
     "smoke:production": "node scripts/production-smoke.ts"
