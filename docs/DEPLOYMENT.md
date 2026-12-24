@@ -20,8 +20,28 @@ Commands run from the repository root unless stated otherwise.
 | Twitch application Client-ID | VOD chat replay | optional; media works without it |
 | Stripe | credit checkout and webhook | optional for operator-only V1; disabled by default (`BILLING_ENABLED=false`) |
 
-The laptop that runs the app also runs FFmpeg for rendering. A deployed app
-without a renderer can review and approve, but cannot produce a clip.
+The app process also runs FFmpeg for rendering and writes temporary render files
+under `<cwd>/.tmp`. A deployed app needs a persistent process, FFmpeg/FFprobe and
+a writable disk. A serverless/static host is not suitable for V1 unless
+rendering is moved to a separate worker.
+
+### Recommended production architecture (V1)
+
+| Layer | Recommendation | Why |
+|---|---|---|
+| Next.js app + renderer | **One container on a container host** (Fly.io, Render, Railway, or any Docker host/VPS). The prepared `ai-podcast-clipper-frontend/Dockerfile` includes Node 22, FFmpeg/FFprobe, Prisma client and a writable `/app/.tmp`. | The app runs server actions, the Inngest endpoint, FFmpeg subprocesses, the local render queue and a writable temp directory. Serverless functions (for example Vercel) have no FFmpeg binary and no durable writable disk, so they are not suitable for V1 rendering without a new worker service. |
+| Database | **Neon Postgres** (existing project, production branch). Run migrations from a one-off job or release command using `DATABASE_URL_UNPOOLED`. | Already provisioned and migration-rehearsed on a disposable branch. |
+| Workflows | **Inngest Cloud** with `INNGEST_EVENT_KEY`, `INNGEST_SIGNING_KEY` and `INNGEST_DEV` unset. App URL `https://<origin>/api/inngest`. | Durable retries, reconcile cron and queue recovery need a cloud runtime in production. |
+| GPU chunks | **Modal** app `ai-podcast-clipper-chunk-worker` (`web` CPU endpoint + `ChunkWorker` GPU class). | Existing worker; keep `WORKER_GATEWAY=http` and `WORKER_URL` over HTTPS. |
+| Object storage | **Backblaze B2** private bucket, credentials only in the host secret store. | Media, transcripts, observations and clips stay private and use short-lived presigned URLs. |
+| Font | Mount a licensed Anton font file at `/app/assets/fonts` or point `CAPTION_FONT_DIR` to a mounted directory. | Caption rendering refuses to silently substitute another face. |
+| Domain/TLS | Host-managed HTTPS certificate on a custom domain; set `BASE_URL=https://<domain>` and keep the platform's TLS termination. | Auth.js callbacks, CORS and presigned browser uploads depend on the exact origin. |
+
+Prepare one container with the Dockerfile, one persistent volume if the host
+has ephemeral disks (mount it at `/app/.tmp`, or at least ensure `/app/.tmp` is
+writable), and secrets entered in the host dashboard, never in the image.
+No hosting account or token is configured in this repository, so no production
+deployment has been executed.
 
 ### Provider readiness (2026-12-24)
 
@@ -35,7 +55,7 @@ for a write, payment, GPU run or production event.
 | Gemini | key and consent present; model changed to `gemini-3-flash-preview` because `gemini-2.5-flash` returns HTTP 404 "no longer available to new users"; one controlled live call succeeded (valid candidate, usage recorded, paid-tier estimate under $0.001); base URL `https://generativelanguage.googleapis.com/v1beta`, 60 s timeout, no automatic retry | None for bounded drafting; production use still needs operational monitoring |
 | Twitch | Client-ID missing; chat replay unavailable; yt-dlp `2026.11.23` is present at `tools/yt-dlp/yt-dlp.exe`; media ingestion stays optional | `TWITCH_CLIENT_ID` (optional only for chat replay) |
 | Inngest | dev mode only; no event or signing key; cloud health requires both | `INNGEST_EVENT_KEY`, `INNGEST_SIGNING_KEY`, unset `INNGEST_DEV`, and a real sync/integration test |
-| Modal | gateway `http`, URL valid and secure, token configured, budget anchor valid; worker `/v1/health` answers but reports `ready: false` (remote ASR unavailable, pipeline stages media/asr/observations/upload not ready, build `33bddefdd80299598a2edaf71c3b83cc5f47b548`); balance observation from `2026-12-09T07:42:00Z` is stale (over 21,000 min); no dispatch | fresh Modal dashboard balance observation, a worker build with ready stages, new approval, explicit authorization |
+| Modal | gateway `http`, URL valid and secure, token configured, budget anchor valid; current worker code redeployed on 2026-12-24 with deterministic build `7a1c5c413af30f5820f80069f11d1c6922385ccc`; `/v1/health` reports `config: complete` (S3 bucket, S3 credentials and auth token present) but `ready: false` (declared/measured GPU stages not yet proven); balance observation from `2026-12-09T07:42:00Z` is stale (over 21,000 min); no dispatch | fresh Modal dashboard balance observation, a measured GPU run / attestation proving stages ready, new approval, explicit authorization |
 | Stripe | placeholder keys; billing disabled by default; no Stripe call made | None for billing-disabled V1; when enabled: real `sk_test_`, `pk_test_`, `whsec_`, three distinct price ids |
 | Backblaze B2 | production bucket credentials configured and untested; isolated test missing; production key authorizes (`AUTH_HTTP=200`) but lacks `writeKeys`, `deleteKeys`, `deleteBuckets` and `writeBuckets`-only without key grants | `B2_TEST_BUCKET_NAME`, `B2_TEST_ACCESS_KEY_ID`, `B2_TEST_SECRET_ACCESS_KEY` from a dedicated isolated test bucket; production key cannot create a restricted test key |
 | Local tools | FFmpeg, FFprobe and yt-dlp present; Anton font missing | Anton font is required for default captioned render; explicit local fallback only |
@@ -79,6 +99,7 @@ Run these before any deployment review. They print no secret values:
 cd ai-podcast-clipper-frontend
 node scripts/check-integrations.mjs   # presence/format only
 npm run release:preflight             # explicit local/external gates, JSON
+npm run eval:workspace                # nine-slot human evaluation checklist
 npm run eval:report -- --json         # evaluation readiness
 npm run eval:labels                   # real reviewed labels validation
 ```
@@ -203,6 +224,8 @@ Never run `prisma migrate dev` against production: it can reset the branch.
 
 ## 3. Build and start the app
 
+Local production check:
+
 ```bash
 cd ai-podcast-clipper-frontend
 npm ci
@@ -210,10 +233,34 @@ npm run build                 # exit 0 is the gate; it also type-checks
 npm start                     # serves on PORT, default 3000
 ```
 
-A production start needs a host with a persistent process (not a static file
-host): server actions, Inngest and the health probe are all request-time code.
+Container build and run (recommended host shape):
 
-Set `BASE_URL` to the public origin and `AUTH_SECRET` to a long random value.
+```bash
+cd ai-podcast-clipper-frontend
+docker build -t ai-podcast-clipper-web .
+docker run --rm --env-file /secure/production.env -p 3000:3000 \
+  -v ai-podcast-clipper-tmp:/app/.tmp \
+  -v /secure/fonts:/app/assets/fonts:ro \
+  ai-podcast-clipper-web
+```
+
+The image runs Next standalone (`server.js`), includes FFmpeg/FFprobe, and has a
+health check on `/api/health`. Put the real production values in the host's
+secret manager or a protected env file; never bake them into the image. Keep
+`BILLING_ENABLED=false` for V1. Set `BASE_URL=https://<domain>` and
+`AUTH_SECRET` to a long random value. Run `npm run db:migrate:deploy` from a
+one-off job with `DATABASE_URL_UNPOOLED` only in the approved release window.
+
+After deployment, run the read-only smoke test:
+
+```bash
+cd ai-podcast-clipper-frontend
+node scripts/production-smoke.ts --base-url https://<domain>
+```
+
+It checks `/login`, an unknown route (404), `/api/health`, `/api/auth/session`
+and that the Stripe webhook answers 503 while billing is disabled. It never
+signs in or writes data.
 
 ---
 
@@ -278,21 +325,34 @@ lost; without a running Inngest there is no recovery.
      `deleteBuckets` capabilities, so it cannot create a restricted isolated
      test key or clean up a test bucket. An account-level key or dashboard
      access is required before this lifecycle can run.
+   - Provisioning helper (account-level key required; dry run makes no writes):
+     `npm run b2:provision -- --dry-run` shows the planned bucket/key, then
+     `B2_ACCOUNT_KEY_ID=... B2_ACCOUNT_KEY_SECRET=... npm run b2:provision -- --apply`
+     creates one private `aipc-isolated-test-*` bucket and a key restricted to
+     that bucket. It writes the three `B2_TEST_*` values to an ignored local
+     file (default `../.tmp/b2-isolated-test.env`, mode 0600) and prints no
+     secret. Copy those three lines into `.env.local`, then delete the file.
+     The account key needs `listBuckets`, `writeBuckets` and `writeKeys` (plus
+     `deleteKeys`/`deleteBuckets` for later cleanup). If you prefer the dashboard:
+     **Backblaze dashboard → Buckets → Create Bucket** (private), then
+     **App Keys → Add a New Application Key**, restrict it to that bucket with
+     `listFiles`, `readFiles`, `writeFiles`, `deleteFiles` and `listBuckets`.
    - Once an isolated bucket/key exists and a live test is explicitly
-     authorized, run one bounded synthetic lifecycle using the test bucket only:
-     1. Upload one tiny synthetic fixture through a presigned PUT.
-     2. HEAD the object; confirm size and content type.
-     3. Confirm once; confirm exactly one `source-original` artifact and READY
-        source are recorded.
-     4. Request private playback; verify the URL works for the owner and is not
-        public.
-     5. Verify presigned URL expiry (600 s upload PUT; playback expiry is
-        enforced by storage) by checking an expired URL is rejected.
-     6. Repeat confirmation; verify idempotency creates no second artifact.
-     7. Submit a size/content-type mismatch; verify it is rejected without a
-        READY source.
-     8. Delete the fixture and verify cleanup; leave production objects
-        untouched. Never call production storage from tests.
+     authorized, run the bounded synthetic lifecycle:
+     `npm run b2:lifecycle -- --dry-run` (no network) then
+     `npm run b2:lifecycle -- --apply` (one tiny fixture, bounded checks).
+     The apply path performs:
+     1. HEAD the isolated bucket; confirm access.
+     2. Upload one tiny fixture through a presigned PUT.
+     3. HEAD the object; confirm size and content type.
+     4. Read it back through a presigned GET.
+     5. Confirm an unsigned request is refused (private bucket).
+     6. List objects only under the run prefix.
+     7. Delete every object created by this run and verify it is gone.
+     Cleanup is restricted by code to `isolated-test/runs/<runId>/`; the
+     script refuses production bucket/key reuse and reports permission, bucket
+     mismatch, key mismatch, upload and cleanup failures with distinct exit
+     codes. Never call production storage from tests.
 3. CORS must allow the browser's presigned PUT for direct uploads:
 
    ```bash
@@ -318,6 +378,15 @@ cd ai-podcast-clipper-backend
 .venv/Scripts/modal deploy modal_chunk_worker.py
 ```
 
+A deploy builds and publishes code only; it does not start a GPU container.
+Without `WORKER_BUILD_ID`, the app computes a deterministic 40-character hash
+of `modal_chunk_worker.py`, `chunk_worker.py`, `worker_pipeline.py` and
+`requirements.txt`, so `/v1/health` proves which code is live. A redeploy on
+2026-12-24 replaced the old 2026-12-04 skeleton with build
+`7a1c5c413af30f5820f80069f11d1c6922385ccc`; `/v1/health` now reports
+`config: complete` and `configProblems: []` while keeping `ready: false` until
+GPU stages are measured or attested.
+
 Then set `WORKER_GATEWAY=http`, `WORKER_URL` and `WORKER_TOKEN` in `.env.local`.
 The worker's `/v1/health` route is CPU-served: a 200 means the service is alive,
 not that the GPU can transcribe. `/api/health` reports those separately.
@@ -341,8 +410,9 @@ operator authorization. Re-check every item immediately before a run:
    `MODAL_DASHBOARD_BALANCE_OBSERVED_AT`. The observation must be under 30
    minutes old; a script must not invent or refresh it. Current local
    observation is stale (`2026-12-09T07:42:00Z`, over 21,000 minutes on
-   2026-12-24). The worker health check on 2026-12-24 answered but reported
-   `ready: false` (stages not ready), so no dispatch was attempted.
+   2026-12-24). The redeployed worker health check on 2026-12-24 answered with
+   `config: complete` but `ready: false` (stages not measured/attested), so no
+   dispatch was attempted.
 2. **Budget policy unchanged**: $30 monthly credits, $24 hard cap, $6 protected
    reserve, $22 project ceiling, anchor `2026-12-01T00:00:00Z`. Compute effective
    headroom as the lower of cap/ceiling and dashboard balance minus reserve,
@@ -434,19 +504,21 @@ operation without touching stored work.
 
 ## 10. What has not been verified (2026-12-24)
 
-- No deployment of this app has run end to end. No hosting target
-  (`vercel.json`, Dockerfile, Fly/Render/Railway config or deployment token) is
-  configured in the repository, so deployment remains prepared, not executed.
+- No deployment of this app has run end to end. A production Dockerfile,
+  standalone Next output, health check and read-only smoke script are prepared,
+  but no hosting account, domain, deployment token or host config is configured
+  in the repository, so deployment remains prepared, not executed.
 - The production-schema migration rehearsal **has run** on the disposable Neon
   branch `migration-rehearsal-2026-12-19` (see `prisma/migrations/README.md`);
   the branch was then deleted and the production branch was not migrated or
   modified. Applying the reviewed migration to production still needs a backup
   or snapshot and an approved deployment window.
-- The Modal worker image was built and deployed earlier (build `33bddef`), but
-  its health check on 2026-12-24 reports `ready: false` with every pipeline
-  stage not ready, so a chunk cannot complete until the worker is redeployed and
-  a measured GPU run is attested. No dispatch was attempted: the dashboard
-  balance observation is stale and no fresh observation was available.
+- The Modal worker was redeployed on 2026-12-24 with the real pipeline code
+  (build `7a1c5c413af30f5820f80069f11d1c6922385ccc`). Its `/v1/health` reports
+  complete configuration (`configuration`, `configProblems: []`) but remains
+  `ready: false` because no measured GPU run or operator attestation exists.
+  No dispatch was attempted: the dashboard balance observation is stale and no
+  fresh observation was available. `WORKER_PIPELINE_READY` stays unset.
 - No real isolated B2 upload/playback test has run; storage lifecycle was
   verified with fake S3 and real local PostgreSQL. The isolated `B2_TEST_*`
   bucket/key is not configured and the available production key cannot create
