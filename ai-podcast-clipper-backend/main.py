@@ -424,34 +424,34 @@ class AiPodcastClipper:
         return json.dumps(segments)
 
     def _generate_moments(self, prompt: str) -> str:
-        """Call Gemini with retries plus a fallback model.
+        """Call the one configured Gemini model with bounded retries.
 
-        Observed here: gemini-3.8-flash intermittently answers 503 UNAVAILABLE
-        ("high demand") while gemini-3-flash-preview answers 200 in ~1s on the
-        v1beta endpoint. Throwing away an already-paid transcription pass on a
-        transient API error is wasteful, so retry the configured model twice,
-        then fall back to a second known-good model rather than the same one.
+        The model comes from GEMINI_MODEL and must match the frontend default
+        (gemini-3-flash-preview). There is no second or paid fallback model.
+        At most two attempts are made on the same model, with a short pause.
         """
-        primary = os.environ.get("GEMINI_MODEL", "gemini-3-flash-preview")
+        model = os.environ.get("GEMINI_MODEL", "gemini-3-flash-preview").strip()
+        if not model or any(ch.isspace() for ch in model):
+            raise RuntimeError("GEMINI_MODEL is empty or invalid")
         last_error = None
-        for model in [primary, "gemini-3.5-flash-lite"]:
-            for attempt in range(2):
-                try:
-                    response = self.gemini_client.models.generate_content(
-                        model=model, contents=prompt)
-                    text = (response.text or "").strip()
-                    if text:
-                        print(
-                            f"Identified moments with {model} (attempt {attempt + 1})")
-                        print(f"Identified moments response: {text}")
-                        return text
-                    last_error = RuntimeError(f"{model} returned empty text")
-                except Exception as exc:
-                    last_error = exc
+        for attempt in range(2):
+            try:
+                response = self.gemini_client.models.generate_content(
+                    model=model, contents=prompt)
+                text = (response.text or "").strip()
+                if text:
                     print(
-                        f"Gemini {model} attempt {attempt + 1} failed: {type(exc).__name__}")
+                        f"Identified moments with {model} (attempt {attempt + 1})")
+                    print(f"Identified moments response: {text}")
+                    return text
+                last_error = RuntimeError(f"{model} returned empty text")
+            except Exception as exc:
+                last_error = exc
+                print(
+                    f"Gemini {model} attempt {attempt + 1} failed: {type(exc).__name__}")
+            if attempt == 0:
                 time.sleep(3)
-        raise RuntimeError(f"Gemini moment detection failed: {last_error}")
+        raise RuntimeError(f"Gemini moment detection failed: {type(last_error).__name__}")
 
     def identify_moments(self, transcript: dict):
         prompt = """

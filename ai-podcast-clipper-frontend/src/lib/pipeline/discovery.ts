@@ -551,6 +551,11 @@ export function createDiscoveryClient(
   if (model.trim() === "") {
     throw new Error("The Gemini model id is empty.");
   }
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{1,100}$/.test(model)) {
+    throw new Error(
+      "The Gemini model id must contain only letters, digits, dots, underscores or hyphens.",
+    );
+  }
   const timeoutMs = options.timeoutMs ?? DEFAULT_DISCOVERY_TIMEOUT_MS;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new RangeError(

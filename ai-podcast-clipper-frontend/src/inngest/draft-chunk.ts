@@ -68,6 +68,7 @@ export const draftChunk = inngest.createFunction(
           environment: {
             apiKey: env.GEMINI_API_KEY,
             consented: env.GEMINI_ANALYSIS_CONSENT,
+            model: env.GEMINI_MODEL,
           },
           loadChat: (chunkId) => chat.loadChunkChat(chunkId),
           // Every Gemini call is written to the ledger before the draft is

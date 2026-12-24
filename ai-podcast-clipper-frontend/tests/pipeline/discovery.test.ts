@@ -648,6 +648,26 @@ test("a server error makes exactly one request, not an automatic retry", async (
   assert.equal(fake.calls.length, 1);
 });
 
+test("a configured model id is honored and an unsafe id is refused", async () => {
+  const fake = harness([{ body: envelope(modelText([candidate(610, 0.8)])) }]);
+  const client = createDiscoveryClient({
+    apiKey: "test-key",
+    model: "gemini-3-flash-preview",
+    fetchImpl: fake.fetchImpl,
+  });
+  await client.discover(CONTEXT);
+  assert.equal(fake.calls[0]?.url, `${GEMINI_API_BASE}/models/gemini-3-flash-preview:generateContent`);
+  assert.throws(
+    () =>
+      createDiscoveryClient({
+        apiKey: "test-key",
+        model: "../paid-model",
+        fetchImpl: fake.fetchImpl,
+      }),
+    /model id/,
+  );
+});
+
 test("a key with whitespace is refused at construction", () => {
   assert.throws(
     () =>

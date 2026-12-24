@@ -449,6 +449,22 @@ describe("discovery wiring", () => {
     assert.equal(client.exhausted, false);
   });
 
+  it("uses the configured model and rejects an invalid one", () => {
+    const configured = resolveDiscoveryClient(
+      { apiKey: "key", consented: true, model: "gemini-3-flash-preview" },
+      okFetch,
+    );
+    assert.equal(configured.model, "gemini-3-flash-preview");
+    assert.throws(
+      () =>
+        resolveDiscoveryClient(
+          { apiKey: "key", consented: true, model: "bad model/name" },
+          okFetch,
+        ),
+      /model id/,
+    );
+  });
+
   it("forwards the usage recorder into the client", async () => {
     const body = JSON.stringify({
       candidates: [

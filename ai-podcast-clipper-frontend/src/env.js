@@ -111,6 +111,18 @@ export const env = createEnv({
      */
     GEMINI_API_KEY: z.string().min(1).optional(),
     /**
+     * Free-tier Gemini model id. Must match the backend default
+     * (gemini-3-flash-preview) unless the operator changes both sides. There
+     * is no paid fallback; an unavailable model is reported, not replaced.
+     */
+    GEMINI_MODEL: z
+      .string()
+      .regex(
+        /^[A-Za-z0-9][A-Za-z0-9._-]{1,100}$/,
+        "GEMINI_MODEL must be a model id such as gemini-3-flash-preview",
+      )
+      .optional(),
+    /**
      * The public Client-ID of a Twitch application, used only for VOD chat
      * replay (`gql.twitch.tv/gql`). It is not a user token and carries no
      * scopes. Unset means URLs still work and chat is reported unavailable.
@@ -197,6 +209,7 @@ export const env = createEnv({
     MODAL_PROJECT_CEILING_USD: process.env.MODAL_PROJECT_CEILING_USD,
     MODAL_PROTECTED_RESERVE_USD: process.env.MODAL_PROTECTED_RESERVE_USD,
     GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    GEMINI_MODEL: process.env.GEMINI_MODEL,
     GEMINI_ANALYSIS_CONSENT: process.env.GEMINI_ANALYSIS_CONSENT,
     TWITCH_CLIENT_ID: process.env.TWITCH_CLIENT_ID,
     URL_INGESTION_ENABLED: process.env.URL_INGESTION_ENABLED,

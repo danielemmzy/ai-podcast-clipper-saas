@@ -46,6 +46,8 @@ export function createS3ObjectReader(
 export interface DiscoveryEnv {
   apiKey: string | undefined;
   consented: boolean;
+  /** Optional configured free-tier model; defaults to GEMINI_FREE_MODEL. */
+  model?: string | undefined;
 }
 
 export class DiscoveryUnconfiguredError extends Error {
@@ -87,6 +89,9 @@ export function resolveDiscoveryClient(
   return createDiscoveryClient({
     apiKey,
     fetchImpl,
+    ...(environment.model?.trim()
+      ? { model: environment.model.trim() }
+      : {}),
     ...(onUsage === undefined ? {} : { onUsage }),
   });
 }
