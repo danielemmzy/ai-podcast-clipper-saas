@@ -1,5 +1,96 @@
 # AI Podcast Clipper — next-session handoff
 
+## 0I. Production completion push — 2026-12-24 (continued)
+
+Started from HEAD `49e9128` on `main`; dirty `ai-podcast-clipper-backend/asd`
+gitlink preserved untouched; no secret printed; budget policy unchanged
+($30 credits, $24 hard cap, $6 reserve, $22 project ceiling, anchor
+`2026-12-01T00:00:00Z`); O-06 remains consumed; `WORKER_PIPELINE_READY` stays
+unset. Main was pushed to `mine` only; `origin` untouched.
+
+**Worker fix and redeploy (actual remote change):**
+
+- Root cause of every stage reporting unready: the deployed Modal app was the
+  2026-12-04 skeleton (`33bddef...`), which predated the real pipeline code.
+  The web container is CPU-only and honestly reports placeholders false unless
+  operator-attested; it cannot measure GPU stages.
+- Added deterministic build ID hashing (`modal_chunk_worker.compute_build_id`),
+  non-secret configuration diagnostics (`configuration`, `configProblems`) to
+  `/v1/health`, frontend Health contract fields, readiness failure reasons for
+  missing config, and worker tests (110 Python tests pass).
+- Deployed current `modal_chunk_worker.py` to app
+  `ai-podcast-clipper-chunk-worker` (`modal app stop -y` then deploy, CPU web
+  container only, no GPU task/spend). New build
+  `7a1c5c413af30f5820f80069f11d1c6922385ccc`; `/v1/health` reports
+  `config: complete`, `configProblems: []` and `ready: false` (stages remain
+  honestly unready because no measured GPU run or attestation exists).
+- No GPU dispatch, no balance observation refresh, no `WORKER_PIPELINE_READY`.
+
+**Other code delivered:**
+
+- **B2 isolated:** pure guard module (`b2-isolated.ts`) and tests covering
+  missing variables, production bucket/key reuse, malformed bucket/endpoint,
+  permission/bucket/key/not-found/network classification, redaction, cleanup
+  prefix guard and cleanup refusal; `b2-isolated-provision.ts` (account-level
+  key creates private bucket + restricted key, writes ignored env file, prints
+  no secret) and `b2-isolated-lifecycle.ts` (dry-run/apply bounded lifecycle,
+  presigned PUT/GET, private check, prefix list, cleanup + verification).
+  No live B2 call: `B2_TEST_*` and `B2_ACCOUNT_KEY_*` are missing; dry runs
+  exit 2 with exact variable names.
+- **Inngest:** added side-effect-free `inngest-cloud-test` workflow
+  (`system/inngest.test.requested`), payload schema/tests, production refuses
+  dev mode in health config and client (`isDev:false` in production), and
+  `scripts/inngest-cloud-test.ts` which sends one event and requires a
+  completed cloud run that echoes the request id. Not run: cloud keys missing.
+- **Gemini:** `GEMINI_MODEL` is now optional env (default
+  `gemini-3-flash-preview`) shared by frontend and legacy backend; model id
+  validated; backend removed its second fallback model and limits retries to 2
+  on the configured model only. Offline tests added; no live call this session.
+- **Evaluation workspace:** `eval:workspace` CLI and pure module show all nine
+  slots with missing fields/next action; label schema now supports structured
+  `rejectionReason` codes and optional `candidateStartSec`/`candidateEndSec`;
+  tests added. Still 0 real labels/URLs; human action only.
+- **Captions:** no code defect found; existing explicit font fallback, 5-word
+  limit, safe-area margin, FFmpeg failure capture and output probe/verify remain.
+- **Accessibility:** added skip link to main content, linked/announced login and
+  signup field errors, upload progressbar/live status/alert roles, URL intake
+  alert/link, source-review error alerts; manual screen-reader checklist in
+  `docs/ACCESSIBILITY-MANUAL-CHECKLIST.md`. Manual screen-reader session NOT run.
+- **Deployment preparation:** recommended container architecture (Next.js +
+  FFmpeg in one container, not serverless), added `Dockerfile`,
+  `.dockerignore`, standalone Next output, read-only `production-smoke.ts`;
+  updated `docs/DEPLOYMENT.md` with host layout, Docker run, smoke test and
+  updated provider state. No hosting account/domain/token exists; no deployment
+  executed and no production migration applied.
+
+**Verified locally (this session):**
+
+- Python worker tests: 110 passed, exit 0.
+- `npm test`: 1,533 tests, 1,532 passed, 0 failed, 1 skipped, exit 0.
+- `npx tsc --noEmit` exit 0; `npm run lint` exit 0 (same 3 warnings);
+  `npm run build` exit 0 with standalone output.
+- `npm run simulate:operator` with Impact fallback exit 0 (2 candidates,
+  1080×1920, 30.5 s, all 11 resilience checks true).
+- `node scripts/release-preflight.mjs` exit 0, `ok: true`, no local blockers,
+  external blockers: migration-rehearsal, budget-observation, b2-isolated-test,
+  gemini, twitch, inngest, modal-worker, dispatch-preflight,
+  evaluation-real-labels, deployment; stripe disabled.
+- `npm run eval:workspace` exit 0 (9 slots, 0 approved, 0 complete, 0 labels);
+  `eval:labels` exit 0; `eval:report` exit 0 (9 missing slots, insufficient
+  real-world evidence); `check-integrations` exit 0; B2 provision/lifecycle dry
+  runs exit 2 with exact missing variables; worker health exit 1 (not-ready,
+  config complete, new build id).
+- Browser QA was not repeated after the small accessibility markup changes;
+  visual/screen-reader verification remains manual.
+
+**Still blocked on operator / human / account-level actions:** fresh Modal
+balance (<30 min) + approved GPU run or attestation; isolated B2 account key or
+dashboard bucket/key creation then bounded lifecycle; Inngest cloud keys + app
+sync then cloud test workflow; human evaluation URLs/rights/timeline/labels;
+licensed Anton font; hosting account, domain/TLS, production env secrets,
+snapshot and approved migration/deploy window; optional Twitch Client-ID;
+optional Stripe enablement. Manual screen-reader session remains.
+
 ## 0H. Release validation completion — 2026-12-24
 
 Started from HEAD `a43341c` on `main`. The dirty pre-existing

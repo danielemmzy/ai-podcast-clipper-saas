@@ -45,6 +45,23 @@ node scripts/check-integrations.mjs
 #   node scripts/browser-release-qa.mjs
 ```
 
+### Production completion step — 2026-12-24 (after `49e9128`)
+
+- Modal worker redeployed from current code (CPU web only; no GPU task/spend):
+  build `7a1c5c413af30f5820f80069f11d1c6922385ccc`, `/v1/health` reports
+  `config: complete`, `configProblems: []`, `ready: false` (honest).
+- Added B2 isolated guard module, provisioning and lifecycle scripts (dry runs
+  only; no live B2 call); Inngest side-effect-free cloud test workflow and
+  verification script (not run; keys missing); configurable `GEMINI_MODEL` shared
+  by frontend/backend with bounded retries and no second fallback model;
+  `eval:workspace` checklist CLI and structured rejection/timeline label fields;
+  accessibility skip link, live regions, progressbar and error associations;
+  Dockerfile, `.dockerignore`, standalone output and production smoke script.
+- Python tests 110 passed; `npm test` 1,533 tests / 1,532 passed / 0 failed /
+  1 skipped exit 0; `tsc` exit 0; lint exit 0; build exit 0; simulate exit 0;
+  preflight exit 0 (`ok:true`, no local blockers); eval workspace/labels/report
+  exit 0. No deployment, production migration, GPU dispatch or provider write.
+
 ### Verified on 2026-12-24 — release validation session
 
 Starting HEAD `a43341c` on `main`; dirty `ai-podcast-clipper-backend/asd`

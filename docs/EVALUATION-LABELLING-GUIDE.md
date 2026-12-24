@@ -60,6 +60,17 @@ For each slot in `fixtures/sources.json`, fill:
 Validation refuses duplicate slot ids, duplicate approved URLs and an approved
 slot without a URL, rights note or matching platform.
 
+Print the live checklist at any point (read-only):
+
+```bash
+cd ai-podcast-clipper-frontend
+npm run eval:workspace
+npm run eval:workspace -- --json
+```
+
+It lists all nine slots, what is still missing and the exact next action for
+each one. It never fills in missing data.
+
 ## Step 2 — human-review each source timeline (human)
 
 For every source a human must mark the moments that deserve to be clips, using
@@ -106,6 +117,19 @@ entry per reviewed candidate:
       "label": "accepted",
       "reason": "Self-contained story with a clear payoff and accurate timestamps.",
       "category": "podcast",
+      "candidateStartSec": 620,
+      "candidateEndSec": 652,
+      "reviewedBy": "operator-name",
+      "reviewedAt": "2026-12-24T00:00:00Z"
+    },
+    {
+      "id": "label-2",
+      "sourceRef": "slot:1",
+      "candidateId": "cand-...",
+      "label": "rejected",
+      "reason": "Starts mid-story and misses the question.",
+      "rejectionReason": "missing-context",
+      "category": "podcast",
       "reviewedBy": "operator-name",
       "reviewedAt": "2026-12-24T00:00:00Z"
     }
@@ -115,7 +139,11 @@ entry per reviewed candidate:
 
 Rules: `label` is `accepted` or `rejected`; `reason`, `reviewedBy`,
 `reviewedAt`, `candidateId` and `sourceRef` are required; `category` must be one
-of the nine categories above; duplicate ids and duplicate
+of the nine categories above; `candidateStartSec`/`candidateEndSec` are optional
+global seconds and must end after they start; `rejectionReason` is optional for
+an accepted label and recommended for a rejection — one of `not-self-contained`,
+`weak-hook`, `missing-context`, `off-topic`, `duplicate`, `misleading-title`,
+`timing-error`, `rights-concern`, `other`. Duplicate ids and duplicate
 `(sourceRef, candidateId)` pairs are refused; imports are all-or-nothing.
 
 ### Labelling rubric (apply consistently)
@@ -138,6 +166,7 @@ one short reason for every rejection.
 
 ```bash
 cd ai-podcast-clipper-frontend
+npm run eval:workspace                    # see remaining human items per slot
 npm run eval:labels                       # validate the labels file
 npm run eval:labels -- --import incoming.json   # dry run merge
 npm run eval:report                       # human-readable readiness
