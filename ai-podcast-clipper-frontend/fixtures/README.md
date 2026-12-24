@@ -73,10 +73,18 @@ Each label records:
   "label": "accepted",
   "reason": "Self-contained story with a clear payoff.",
   "category": "podcast",
+  "candidateStartSec": 620,
+  "candidateEndSec": 652,
   "reviewedBy": "operator",
   "reviewedAt": "2026-12-19T00:00:00Z"
 }
 ```
+
+Rejected labels can add `"rejectionReason"` (`not-self-contained`, `weak-hook`,
+`missing-context`, `off-topic`, `duplicate`, `misleading-title`, `timing-error`,
+`rights-concern`, `other`). `candidateStartSec`/`candidateEndSec` are optional
+global seconds and must end after they start. Run `npm run eval:workspace` for
+the nine-slot human checklist.
 
 - `sourceRef`: the slot reference (`slot:<id>`), source id, or source URL.
 - `candidateId`: the candidate row id from the review page.

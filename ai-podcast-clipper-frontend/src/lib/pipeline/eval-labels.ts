@@ -33,20 +33,53 @@ export const REVIEWED_LABEL_CATEGORIES = [
   "long-stream",
 ] as const;
 
-export const ReviewedLabelSchema = z.object({
-  id: z.string().trim().min(1).optional(),
-  sourceRef: z.string().trim().min(1),
-  candidateId: z.string().trim().min(1),
-  label: z.enum(["accepted", "rejected"]),
-  reason: z.string().trim().min(1),
-  category: z.enum(REVIEWED_LABEL_CATEGORIES).optional(),
-  reviewedBy: z.string().trim().min(1),
-  reviewedAt: z
-    .string()
-    .refine((value) => !Number.isNaN(Date.parse(value)), {
-      message: "reviewedAt must be a parseable date",
-    }),
-});
+/** Structured rejection reasons; `reason` still holds the one-line detail. */
+export const REVIEWED_REJECTION_REASONS = [
+  "not-self-contained",
+  "weak-hook",
+  "missing-context",
+  "off-topic",
+  "duplicate",
+  "misleading-title",
+  "timing-error",
+  "rights-concern",
+  "other",
+] as const;
+export type ReviewedRejectionReason =
+  (typeof REVIEWED_REJECTION_REASONS)[number];
+
+export const ReviewedLabelSchema = z
+  .object({
+    id: z.string().trim().min(1).optional(),
+    sourceRef: z.string().trim().min(1),
+    candidateId: z.string().trim().min(1),
+    label: z.enum(["accepted", "rejected"]),
+    reason: z.string().trim().min(1),
+    rejectionReason: z.enum(REVIEWED_REJECTION_REASONS).optional(),
+    category: z.enum(REVIEWED_LABEL_CATEGORIES).optional(),
+    /** Proposed timeline reviewed by the human, in source-global seconds. */
+    candidateStartSec: z.number().nonnegative().optional(),
+    candidateEndSec: z.number().positive().optional(),
+    reviewedBy: z.string().trim().min(1),
+    reviewedAt: z
+      .string()
+      .refine((value) => !Number.isNaN(Date.parse(value)), {
+        message: "reviewedAt must be a parseable date",
+      }),
+  })
+  .superRefine((label, ctx) => {
+    if (
+      label.candidateStartSec !== undefined &&
+      label.candidateEndSec !== undefined &&
+      label.candidateEndSec <= label.candidateStartSec
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["candidateEndSec"],
+        message: "candidateEndSec must be greater than candidateStartSec",
+      });
+    }
+  });
 
 export type ReviewedLabel = z.infer<typeof ReviewedLabelSchema>;
 
@@ -68,6 +101,8 @@ export type ReviewedLabelsProblemCode =
   | "INVALID_DATE"
   | "INVALID_LABEL"
   | "INVALID_CATEGORY"
+  | "INVALID_REJECTION_REASON"
+  | "INVALID_TIMELINE"
   | "DUPLICATE_ID"
   | "DUPLICATE_CANDIDATE";
 
@@ -107,6 +142,10 @@ function mapIssueToCode(
   if (field.endsWith("reviewedBy")) return "MISSING_PROVENANCE";
   if (field.endsWith("label")) return "INVALID_LABEL";
   if (field.endsWith("category")) return "INVALID_CATEGORY";
+  if (field.endsWith("rejectionReason")) return "INVALID_REJECTION_REASON";
+  if (field.includes("candidateStartSec") || field.includes("candidateEndSec")) {
+    return "INVALID_TIMELINE";
+  }
   return "INVALID_FIELD";
 }
 
@@ -281,7 +320,16 @@ function normaliseLabel(label: ReviewedLabel): ReviewedLabel {
     candidateId: label.candidateId.trim(),
     label: label.label,
     reason: label.reason.trim(),
+    ...(label.rejectionReason === undefined
+      ? {}
+      : { rejectionReason: label.rejectionReason }),
     ...(label.category === undefined ? {} : { category: label.category }),
+    ...(label.candidateStartSec === undefined
+      ? {}
+      : { candidateStartSec: label.candidateStartSec }),
+    ...(label.candidateEndSec === undefined
+      ? {}
+      : { candidateEndSec: label.candidateEndSec }),
     reviewedBy: label.reviewedBy.trim(),
     reviewedAt: label.reviewedAt,
   };

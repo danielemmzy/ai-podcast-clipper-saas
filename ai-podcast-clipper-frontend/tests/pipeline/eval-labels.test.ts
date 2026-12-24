@@ -97,6 +97,38 @@ test("an unknown category is refused and a known category is accepted", () => {
   assert.equal(valid.ok, true);
 });
 
+test("structured rejection reasons and timeline fields are validated", () => {
+  const valid = validateReviewedLabels(
+    file([
+      label({
+        id: "rej",
+        candidateId: "c1",
+        label: "rejected",
+        rejectionReason: "missing-context",
+        candidateStartSec: 40,
+        candidateEndSec: 70,
+      }),
+    ]),
+  );
+  assert.equal(valid.ok, true);
+  assert.equal(valid.file?.labels[0]?.rejectionReason, "missing-context");
+  assert.equal(valid.file?.labels[0]?.candidateStartSec, 40);
+
+  const badReason = validateReviewedLabels(
+    file([label({ id: "bad", candidateId: "c2", label: "rejected", rejectionReason: "boring" })]),
+  );
+  assert.equal(badReason.ok, false);
+  assert.ok(
+    badReason.problems.some((problem) => problem.code === "INVALID_REJECTION_REASON"),
+  );
+
+  const badTimeline = validateReviewedLabels(
+    file([label({ id: "timeline", candidateId: "c3", candidateStartSec: 90, candidateEndSec: 30 })]),
+  );
+  assert.equal(badTimeline.ok, false);
+  assert.ok(badTimeline.problems.some((problem) => problem.code === "INVALID_TIMELINE"));
+});
+
 test("duplicate ids and duplicate (sourceRef, candidateId) labels are refused", () => {
   const duplicateId = validateReviewedLabels(
     file([
