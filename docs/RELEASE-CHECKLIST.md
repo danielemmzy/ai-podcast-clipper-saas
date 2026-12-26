@@ -66,6 +66,14 @@ node scripts/check-integrations.mjs
   container smoke with dummy env and `AUTH_TRUST_HOST=true`/`AUTH_URL` gave
   login 200, unknown 404, health 503 (dummy DB/storage), webhook 503, auth
   session 200 and `smoke:production` exit 0 (5/5). Test image/container removed.
+- Liveness/readiness split (`d197b00`): `/api/health/live` answers 200 with a
+  timestamp only; the Docker HEALTHCHECK, `render.yaml` (`healthCheckPath`,
+  `autoDeploy: false`, no secret values) and `smoke:production` use it, while
+  `/api/health` stays the readiness document. `npm run production:check`
+  validates a production env without network or secret output. `npm test`
+  1,551 tests / 1,550 passed / 0 failed / 1 skipped, `tsc` exit 0, build exit
+  0 (standalone; `/api/health/live` present). No Render resource created and
+  no deployment executed.
 
 ### Verified on 2026-12-24 — release validation session
 
