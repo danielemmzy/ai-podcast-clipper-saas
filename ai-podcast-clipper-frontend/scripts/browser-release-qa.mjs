@@ -103,6 +103,27 @@ const fakeStorage = http.createServer((req, res) => {
     res.end();
     return;
   }
+  if (req.method === "GET") {
+    // A presigned playback URL points at this fake bucket. The seeded DONE
+    // render points at `qa/clip.mp4`, which is not in `objects` because it was
+    // never PUT in this run; serve a small placeholder so the player can load.
+    const object = objects.get(key) ??
+      (key.endsWith("/qa/clip.mp4")
+        ? { bytes: 64, contentType: "video/mp4" }
+        : null);
+    if (!object) {
+      res.writeHead(404, cors);
+      res.end();
+      return;
+    }
+    res.writeHead(200, {
+      ...cors,
+      "content-length": String(object.bytes),
+      "content-type": object.contentType,
+    });
+    res.end(Buffer.alloc(object.bytes));
+    return;
+  }
   res.writeHead(405);
   res.end();
 });
@@ -641,7 +662,67 @@ try {
   };
   record("review-recovery-states");
 
+  /* 5b. Playback of a finished clip (signed URL against the fake bucket). */
+  await clickInArticle("QA Finished Candidate", "Play clip");
+  await waitFor(
+    `${articleExpression("QA Finished Candidate")}?.querySelector("video")`,
+    "rendered clip player",
+  );
+  const clipVideoSrc = await evalJson(
+    `const a=${articleExpression("QA Finished Candidate")}; const v=a.querySelector("video"); return v ? v.getAttribute("src") : null;`,
+  );
+  snapshot = {
+    videoElementPresent: true,
+    srcPointsAtClip: typeof clipVideoSrc === "string" && clipVideoSrc.includes("qa/clip.mp4"),
+    urlIsSigned: typeof clipVideoSrc === "string" && clipVideoSrc.includes("X-Amz-Signature"),
+  };
+  await shot("clip-playback");
+  record("play-rendered-clip");
+
+  /* 5c. The dashboard Clips tab lists the finished clip and plays it. */
+  await navigate("/dashboard", `document.body.innerText.includes("QA Seeded Source")`);
+  // Radix Tabs changes value on mousedown, not on a synthetic click: dispatch
+  // the pointer event the tab actually listens for. When one is already the
+  // active tab, the click alone is enough.
+  await evalJson(`
+    const tab = Array.from(document.querySelectorAll('[role="tab"]'))
+      .find((t) => (t.textContent || "").includes("Clips"));
+    if (!tab) throw new Error("Clips tab not found");
+    tab.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    tab.click();
+    return true;
+  `);
+  await waitFor(
+    `document.body.innerText.includes("QA Finished Candidate")`,
+    "finished clip on the dashboard",
+  );
+  await sleep(300);
+  await evalJson(`
+    const button = Array.from(document.querySelectorAll("button")).find((b) => b.textContent.trim() === "Play");
+    if (!button) throw new Error("dashboard Play button not found");
+    button.click();
+    return true;
+  `);
+  await waitFor(
+    `Array.from(document.querySelectorAll("video")).some((v) => (v.getAttribute("src") || "").includes("qa/clip.mp4"))`,
+    "dashboard clip player",
+  );
+  snapshot = {
+    dashboardClipListed: true,
+    dashboardPlayerLoaded: true,
+    downloadButtonPresent: await evalJson(
+      `return Array.from(document.querySelectorAll("button")).some((b) => b.textContent.trim() === "Download");`,
+    ),
+  };
+  await shot("dashboard-clips");
+  record("dashboard-finished-clips");
+
   /* 6. Edit invalidation, save/cancel, approve and reject. */
+  await navigate(
+    `/dashboard/sources/${sourceId}`,
+    `Array.from(document.querySelectorAll("h2")).some((h) => h.textContent.includes("QA Candidate One"))`,
+  );
+  await sleep(400);
   await clickInArticle("QA Candidate Two", "Edit");
   await waitFor(`${articleExpression("QA Candidate Two")}?.querySelector("textarea")`, "edit form");
   await setValueInArticle("QA Candidate Two", 'input[type="text"]', "QA Candidate Two Edited");
