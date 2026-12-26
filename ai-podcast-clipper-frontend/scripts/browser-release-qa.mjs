@@ -290,11 +290,33 @@ async function shot(name) {
   );
 }
 
+/**
+ * Wait until React has attached handlers to the server-rendered markup.
+ *
+ * `waitFor` only proves the DOM exists: the elements arrive with the SSR HTML
+ * long before the client bundle hydrates them, and a `click()` dispatched in
+ * between is swallowed with no error. The login step already waited for
+ * `__reactProps`; every route navigation needs the same guard, or a fast
+ * desktop load can click an inert Edit button.
+ */
+async function waitForHydration(timeoutMs = 30000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const hydrated = await evalJson(
+      `const el = document.querySelector("button, a[href], input, h2");
+       return !!el && Object.keys(el).some((k) => k.startsWith("__reactProps"));`,
+    ).catch(() => false);
+    if (hydrated) return;
+    await sleep(200);
+  }
+}
+
 async function navigate(route, waitExpression) {
   events.length = 0;
   await send("Page.navigate", { url: new URL(route, baseUrl).toString() });
   if (waitExpression) await waitFor(waitExpression, `route ${route}`);
   else await sleep(1500);
+  await waitForHydration();
 }
 
 const clickButton = (text) =>
