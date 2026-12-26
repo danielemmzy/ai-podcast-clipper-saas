@@ -44,6 +44,9 @@ COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
 COPY --from=builder /app/node_modules/@prisma ./node_modules/@prisma
 RUN mkdir -p /app/.tmp /app/assets/fonts
 EXPOSE 3000
+# Liveness only: /api/health is the readiness document and returns 503 when a
+# dependency is down. A container host must not restart a healthy process just
+# because a dependency is cold or disabled.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"
+  CMD node -e "const port=process.env.PORT||'3000';fetch('http://127.0.0.1:'+port+'/api/health/live').then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))"
 CMD ["node", "server.js"]

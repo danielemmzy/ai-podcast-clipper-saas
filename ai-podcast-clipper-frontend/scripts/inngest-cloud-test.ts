@@ -15,6 +15,7 @@ import { randomBytes } from "node:crypto";
 import { Inngest } from "inngest";
 
 import { resolveInngestHealthConfig } from "../src/lib/pipeline/inngest-config.ts";
+import { redactText } from "../src/lib/pipeline/log.ts";
 
 const EXIT_OK = 0;
 const EXIT_NOT_VERIFIED = 1;
@@ -99,7 +100,7 @@ async function main(): Promise<number> {
           stage: "send",
           message:
             error instanceof Error
-              ? error.message.replace(/\s+/g, " ").slice(0, 200)
+              ? redactText(error.message).replace(/\s+/g, " ").slice(0, 200)
               : "event send failed",
         },
         null,
@@ -120,10 +121,9 @@ async function main(): Promise<number> {
   }
 
   const signingKey = (process.env.INNGEST_SIGNING_KEY ?? "").trim();
-  const apiBase = (process.env.INNGEST_API_BASE ?? "https://api.inngest.com").replace(
-    /\/+$/,
-    "",
-  );
+  const apiBase = (
+    (process.env.INNGEST_API_BASE ?? "").trim() || "https://api.inngest.com"
+  ).replace(/\/+$/, "");
   const started = Date.now();
   let lastStatus: string | null = null;
   while (Date.now() - started < POLL_TIMEOUT_MS) {
@@ -218,7 +218,10 @@ main().then(
     console.error(
       JSON.stringify({
         ok: false,
-        message: error instanceof Error ? error.message.slice(0, 200) : "unexpected error",
+        message:
+          error instanceof Error
+            ? redactText(error.message).slice(0, 200)
+            : "unexpected error",
       }),
     );
     process.exit(EXIT_NOT_VERIFIED);

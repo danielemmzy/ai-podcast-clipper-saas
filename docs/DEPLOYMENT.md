@@ -43,6 +43,31 @@ writable), and secrets entered in the host dashboard, never in the image.
 No hosting account or token is configured in this repository, so no production
 deployment has been executed.
 
+### Render Blueprint (prepared, not deployed)
+
+`render.yaml` at the repository root defines one Docker web service using
+`ai-podcast-clipper-frontend/Dockerfile`. It contains no secret values:
+secrets are marked `sync: false` and are filled in the Render dashboard. The
+Blueprint starts in the upload-only V1 profile:
+
+- `URL_INGESTION_ENABLED=false` because `yt-dlp` is not in the app image.
+- `WORKER_GATEWAY=disabled` until the worker is measured-ready and approved.
+- `BILLING_ENABLED=false` and `SIGNUP_ENABLED=false` for operator-only V1.
+- `healthCheckPath: /api/health/live` so Render checks process liveness, not
+dependency readiness. `/api/health` remains the readiness document and may
+return 503 while a dependency is down.
+- `autoDeploy: false` so a push does not deploy without explicit operator
+approval.
+
+To deploy manually: create the Blueprint in Render, set `BASE_URL` and `AUTH_URL`
+to the assigned HTTPS origin, enter the database and canonical B2 secrets, set
+an operator account with `scripts/create-test-user.mjs` against the target
+database, then run the read-only smoke check. Add `WORKER_URL`, `WORKER_TOKEN`,
+`WORKER_GATEWAY=http`, the Inngest cloud keys and the Gemini key only after the
+matching gates pass. Choose a plan with enough memory for FFmpeg rendering; a
+1 GB or larger instance is recommended. No Render resource has been created by
+this repository.
+
 ### Provider readiness (2026-12-24)
 
 `node scripts/check-integrations.mjs` reports presence, shape and missing
@@ -57,7 +82,7 @@ for a write, payment, GPU run or production event.
 | Inngest | dev mode only; no event or signing key; cloud health requires both | `INNGEST_EVENT_KEY`, `INNGEST_SIGNING_KEY`, unset `INNGEST_DEV`, and a real sync/integration test |
 | Modal | gateway `http`, URL valid and secure, token configured, budget anchor valid; current worker code redeployed on 2026-12-24 with deterministic build `7a1c5c413af30f5820f80069f11d1c6922385ccc`; `/v1/health` reports `config: complete` (S3 bucket, S3 credentials and auth token present) but `ready: false` (declared/measured GPU stages not yet proven); balance observation from `2026-12-09T07:42:00Z` is stale (over 21,000 min); no dispatch | fresh Modal dashboard balance observation, a measured GPU run / attestation proving stages ready, new approval, explicit authorization |
 | Stripe | placeholder keys; billing disabled by default; no Stripe call made | None for billing-disabled V1; when enabled: real `sk_test_`, `pk_test_`, `whsec_`, three distinct price ids |
-| Backblaze B2 | production bucket credentials configured and untested; isolated test missing; production key authorizes (`AUTH_HTTP=200`) but lacks `writeKeys`, `deleteKeys`, `deleteBuckets` and `writeBuckets`-only without key grants | `B2_TEST_BUCKET_NAME`, `B2_TEST_ACCESS_KEY_ID`, `B2_TEST_SECRET_ACCESS_KEY` from a dedicated isolated test bucket; production key cannot create a restricted test key |
+| Backblaze B2 | production bucket `ai-podcast-clipper-daniel` read-only verified (`npm run b2:check`): canonical key is bucket-scoped with required list/read/write/delete capabilities; extra bucket-management capabilities are warnings; isolated test missing; no production object writes tested | `B2_TEST_BUCKET_NAME`, `B2_TEST_ACCESS_KEY_ID`, `B2_TEST_SECRET_ACCESS_KEY` from a dedicated isolated test bucket; production key cannot create a restricted test key; consider least-privilege replacement on rotation |
 | Local tools | FFmpeg, FFprobe and yt-dlp present; Anton font missing | Anton font is required for default captioned render; explicit local fallback only |
 
 ### Required settings vs optional features (V1)
@@ -99,10 +124,19 @@ Run these before any deployment review. They print no secret values:
 cd ai-podcast-clipper-frontend
 node scripts/check-integrations.mjs   # presence/format only
 npm run release:preflight             # explicit local/external gates, JSON
+npm run production:check              # production env safety check; no network or secret output
+node --env-file=/secure/production.env scripts/production-config-check.ts
+npm run b2:check                      # read-only B2 auth, scope, capability and list check
 npm run eval:workspace                # nine-slot human evaluation checklist
 npm run eval:report -- --json         # evaluation readiness
 npm run eval:labels                   # real reviewed labels validation
 ```
+
+`production:check` refuses localhost/HTTP origins, missing `AUTH_URL` or weak
+`AUTH_SECRET`, missing canonical B2 names, a fake worker, `INNGEST_DEV` in
+production, billing enabled for V1, invalid budget policy and a preset
+`WORKER_PIPELINE_READY`. Missing Inngest, Gemini, Twitch or a disabled worker
+are warnings so an upload-only deployment can still be validated honestly.
 
 `release:preflight` exits 0 when no local structural blocker exists. External
 blockers (`migration-rehearsal`, `budget-observation`, `b2-isolated-test`,
@@ -245,7 +279,10 @@ docker run --rm --env-file /secure/production.env -p 3000:3000 \
 ```
 
 The image runs Next standalone (`server.js`), includes FFmpeg/FFprobe, and has a
-health check on `/api/health`. Put the real production values in the host's
+Docker `HEALTHCHECK` on `/api/health/live` (process liveness). `/api/health` is
+the readiness document and returns 503 when a dependency is down; do not point
+an automatic container health check at it, or an unhealthy dependency can make
+the host restart a healthy app. Put the real production values in the host's
 secret manager or a protected env file; never bake them into the image. Keep
 `BILLING_ENABLED=false` for V1. Set `BASE_URL=https://<domain>`,
 `AUTH_URL=https://<domain>`, `AUTH_TRUST_HOST=true` and `AUTH_SECRET` to a long
@@ -260,9 +297,9 @@ cd ai-podcast-clipper-frontend
 node scripts/production-smoke.ts --base-url https://<domain>
 ```
 
-It checks `/login`, an unknown route (404), `/api/health`, `/api/auth/session`
-and that the Stripe webhook answers 503 while billing is disabled. It never
-signs in or writes data.
+It checks `/login`, an unknown route (404), `/api/health/live`, `/api/health`,
+`/api/auth/session` and that the Stripe webhook answers 503 while billing is
+disabled. It never signs in or writes data.
 
 ---
 

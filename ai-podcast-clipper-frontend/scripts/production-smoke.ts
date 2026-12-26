@@ -5,8 +5,9 @@
  *   SMOKE_BASE_URL=https://your-domain.example npm run smoke:production
  *
  * It calls only public, side-effect-free routes: /login, an unknown path,
- * /api/health and the Stripe webhook (which must answer 503 while billing is
- * disabled). It never signs in, writes data, renders or dispatches work.
+ * /api/health/live, /api/health and the Stripe webhook (which must answer 503
+ * while billing is disabled). It never signs in, writes data, renders or
+ * dispatches work.
  *
  * Exit codes: 0 passed, 1 a check failed, 2 usage/configuration.
  */
@@ -84,6 +85,20 @@ async function main(): Promise<number> {
 
     const missing = await request(`${base}/no-such-smoke-route`);
     add("unknown-route", missing.status === 404, "unknown route answers 404", missing.status);
+
+    const live = await request(`${base}/api/health/live`);
+    let liveBody: { status?: unknown } = {};
+    try {
+      liveBody = JSON.parse(live.text) as { status?: unknown };
+    } catch {
+      // Reported below.
+    }
+    add(
+      "liveness",
+      live.status === 200 && liveBody.status === "ok",
+      `liveness answers ${live.status} with status ${String(liveBody.status ?? "unknown")}`,
+      live.status,
+    );
 
     const health = await request(`${base}/api/health`);
     let healthBody: { status?: unknown; ready?: unknown } = {};

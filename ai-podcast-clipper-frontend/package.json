@@ -46,6 +46,7 @@
     "b2:check": "node --env-file-if-exists=.env.local scripts/b2-production-check.ts",
     "inngest:cloud-test": "node --env-file-if-exists=.env.local scripts/inngest-cloud-test.ts",
     "release:preflight": "node scripts/release-preflight.mjs",
+    "production:check": "node --env-file-if-exists=.env.local scripts/production-config-check.ts",
     "smoke:production": "node scripts/production-smoke.ts"
   },
   "dependencies": {

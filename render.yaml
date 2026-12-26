@@ -1,0 +1,97 @@
+# Render Blueprint for the V1 container deployment.
+#
+# This file is configuration only. It does not deploy anything by itself and
+# contains no secret values. Create the Blueprint in Render, fill in the
+# `sync: false` values in the Render dashboard, then deploy manually.
+#
+# The container is intentionally an upload-only V1 profile at first:
+#   - URL_INGESTION_ENABLED=false (yt-dlp is not in the app image)
+#   - WORKER_GATEWAY=disabled (no GPU dispatch until the worker is ready)
+#   - BILLING_ENABLED=false (Stripe stays off for V1)
+# Promote it to full processing by setting WORKER_GATEWAY=http, WORKER_URL,
+# WORKER_TOKEN, the Inngest cloud keys and the Gemini key after the worker,
+# Inngest and evaluation gates pass. See docs/DEPLOYMENT.md.
+
+services:
+  - type: web
+    name: ai-podcast-clipper
+    runtime: docker
+    plan: starter
+    region: virginia
+    dockerfilePath: ./ai-podcast-clipper-frontend/Dockerfile
+    dockerContext: ./ai-podcast-clipper-frontend
+    healthCheckPath: /api/health/live
+    autoDeploy: false
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: AUTH_TRUST_HOST
+        value: "true"
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: BASE_URL
+        sync: false
+      - key: AUTH_URL
+        sync: false
+
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_URL_UNPOOLED
+        sync: false
+
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: AWS_REGION
+        value: us-east-005
+      - key: S3_BUCKET_NAME
+        value: ai-podcast-clipper-daniel
+      - key: S3_ENDPOINT
+        value: https://s3.us-east-005.backblazeb2.com
+
+      - key: FEATURE_SOURCE_V2
+        value: "true"
+      - key: URL_INGESTION_ENABLED
+        value: "false"
+      - key: WORKER_GATEWAY
+        value: disabled
+      - key: BILLING_ENABLED
+        value: "false"
+      - key: SIGNUP_ENABLED
+        value: "false"
+
+      # Legacy path values still required by the env schema; unused while
+      # FEATURE_SOURCE_V2=true.
+      - key: PROCESS_VIDEO_ENDPOINT
+        value: https://legacy-path-disabled.invalid
+      - key: PROCESS_VIDEO_ENDPOINT_AUTH
+        value: legacy-path-disabled
+
+      # Approved project budget policy. Keep WORKER_PIPELINE_READY unset until a
+      # measured GPU run proves the pipeline ready.
+      - key: MODAL_CREDIT_PERIOD_START
+        value: "2026-12-01T00:00:00Z"
+      - key: MODAL_MONTHLY_CAP_USD
+        value: "24"
+      - key: MODAL_PROTECTED_RESERVE_USD
+        value: "6"
+      - key: MODAL_PROJECT_CEILING_USD
+        value: "22"
+
+      # Optional until the matching gate is approved. Leave unset for the
+      # upload-only deployment.
+      # - key: INNGEST_EVENT_KEY
+      #   sync: false
+      # - key: INNGEST_SIGNING_KEY
+      #   sync: false
+      # - key: GEMINI_API_KEY
+      #   sync: false
+      # - key: GEMINI_ANALYSIS_CONSENT
+      #   value: "false"
+      # - key: WORKER_URL
+      #   sync: false
+      # - key: WORKER_TOKEN
+      #   sync: false
+      # - key: CAPTION_FONT_DIR
+      #   value: /app/assets/fonts
